@@ -97,6 +97,8 @@ Catchup은 **조용하지만 한눈에 알아보는** 도구입니다. 화면 �
 | `--tomato-soft` | `rgba(214,58,36,.12)` | `rgba(255,106,82,.24)` |
 | `--on-tomato` | `#FFFFFF` | `#FFFFFF` |
 | `--leaf` | `#3F8A3F` | `#4FA34F` |
+| `--plate` | `#FFFFFF` | `#F4EDE8` |
+| `--plate-line` | `#E3DDD8` | `#CFC5BF` |
 | `--toast-bg` | `#231C1A` | `#F4EDE8` |
 | `--toast-text` | `#FBF8F5` | `#231C1A` |
 | `--switch-off` | `#D9D1CB` | `#4A3F3B` |
