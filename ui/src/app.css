@@ -1,0 +1,21 @@
+:root {
+  --bg: #fbfaf8;
+  --fg: #1f1d1a;
+  --muted: #6f6a63;
+  --border: #e4e0da;
+  --accent: #d9432f;
+  color-scheme: light dark;
+  font-family: "Segoe UI Variable", "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1d1c1a;
+    --fg: #ecebe8;
+    --muted: #a19c94;
+    --border: #34322f;
+    --accent: #ef6a55;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); }
+body { border: 1px solid var(--border); overflow: hidden; user-select: none; }

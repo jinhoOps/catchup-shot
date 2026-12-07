@@ -1,0 +1,9 @@
+/target
+**/target
+node_modules/
+ui/dist/
+app/gen/
+*.log
+.DS_Store
+Thumbs.db
+.env
