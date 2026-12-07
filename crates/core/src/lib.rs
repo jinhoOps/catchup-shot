@@ -18,8 +18,9 @@ pub enum ShotSource {
 }
 
 /// 사용자 설정. 저장된 JSON에 없는 필드는 기본값으로 채웁니다.
+/// IPC와 `settings.json` 모두 camelCase를 씁니다(`ui/src/lib/types.ts`의 `Settings`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     /// 감시할 폴더. 비어 있으면 Known Folder의 Screenshots 폴더를 씁니다.
     pub watch_folders: Vec<PathBuf>,
@@ -29,6 +30,8 @@ pub struct Settings {
     pub gallery_idle_destroy_secs: u64,
     /// 무손실 WebP 변환 옵트인.
     pub webp_opt_in: bool,
+    /// 새 스크린샷이 들어오면 트레이 위에 미니 팝업을 띄웁니다(DESIGN.md §6-3).
+    pub mini_popup: bool,
 }
 
 impl Default for Settings {
@@ -38,6 +41,7 @@ impl Default for Settings {
             gallery_hotkey: "Ctrl+Alt+S".to_owned(),
             gallery_idle_destroy_secs: 300,
             webp_opt_in: false,
+            mini_popup: true,
         }
     }
 }
@@ -192,7 +196,7 @@ mod tests {
 
     #[test]
     fn partial_json_falls_back_to_defaults() {
-        let s: Settings = serde_json::from_str(r#"{"webp_opt_in": true}"#).unwrap();
+        let s: Settings = serde_json::from_str(r#"{"webpOptIn": true}"#).unwrap();
         assert!(s.webp_opt_in);
         assert_eq!(s.gallery_idle_destroy_secs, 300);
     }
