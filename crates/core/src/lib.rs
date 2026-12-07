@@ -2,7 +2,7 @@
 //!
 //! 이 크레이트는 OS 의존성을 두지 않아 어느 플랫폼의 CI에서도 테스트가 돌아갑니다.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -48,9 +48,52 @@ impl Settings {
     }
 }
 
+/// 경로를 DB 키로 쓸 수 있게 정규화합니다.
+///
+/// Windows에서는 `\\?\` 접두어를 떼고, `/`를 `\`로 바꾸고, 드라이브 문자를 대문자로 맞춥니다.
+/// 같은 파일이 `c:/a.png`와 `C:\a.png` 두 행으로 들어가는 것을 막기 위해서입니다.
+/// 다른 OS에서는 그대로 돌려줍니다.
+pub fn normalize_path(path: &Path) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(normalize_windows_str(&path.to_string_lossy()))
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn normalize_windows_str(s: &str) -> String {
+    let s = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else {
+        s.strip_prefix(r"\\?\").unwrap_or(s).to_owned()
+    };
+    let mut s = s.replace('/', r"\");
+    if s.len() >= 2 && s.as_bytes()[1] == b':' {
+        s[..1].make_ascii_uppercase();
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_paths_are_normalized() {
+        assert_eq!(
+            normalize_windows_str("c:/Users/a/shot.png"),
+            r"C:\Users\a\shot.png"
+        );
+        assert_eq!(normalize_windows_str(r"\\?\D:\x\y.png"), r"D:\x\y.png");
+        assert_eq!(
+            normalize_windows_str(r"\\?\UNC\srv\share\a.png"),
+            r"\\srv\share\a.png"
+        );
+        assert_eq!(
+            normalize_windows_str(r"C:\already\ok.png"),
+            r"C:\already\ok.png"
+        );
+    }
 
     #[test]
     fn defaults_match_design_doc() {
