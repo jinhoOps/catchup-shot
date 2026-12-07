@@ -3,7 +3,6 @@
   import { resolution, timeLabel } from "../format";
   import { ko } from "../i18n/ko";
   import type { ShotDto } from "../types";
-  import Mark from "./Mark.svelte";
 
   /** 버튼을 누른 채 이만큼 움직이면 끌기로 봅니다. */
   const DRAG_THRESHOLD_PX = 4;
@@ -127,12 +126,14 @@
     ></div>
 
     {#if shot.isNew}
-      <!-- 새 항목 배지: 흰 원 위 작은 토마토 16px. --on-tomato는 두 테마 모두 흰색입니다. -->
+      <!-- 새 항목 배지: 흰 원(접시) 위 토마토 점 16px. 마크가 아닙니다 (DESIGN.md §1-2, §6-1). -->
       <span
-        class="absolute top-1.5 left-1.5 grid size-4 place-items-center rounded-full bg-on-tomato"
+        class="absolute top-1.5 left-1.5 grid size-4 place-items-center rounded-full bg-plate"
         title={ko.newBadge}
       >
-        <Mark size={12} />
+        <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="7.5" fill="var(--tomato)" />
+        </svg>
       </span>
     {/if}
 
