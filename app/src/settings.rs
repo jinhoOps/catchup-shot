@@ -14,6 +14,7 @@ use catchup_core::{Settings, normalize_path, path_key};
 use tauri::{AppHandle, Manager};
 
 use crate::pipeline::PipelineHandle;
+use crate::scheduler::Scheduler;
 use crate::storage::{self, Storage};
 
 /// `app.manage()`로 등록하는 설정 상태.
@@ -46,7 +47,12 @@ pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Setting
     let mut guard = state.0.write().unwrap_or_else(PoisonError::into_inner);
     save(&storage.settings_path, &settings).context("설정을 저장하지 못했어요")?;
     let folders_changed = guard.watch_folders != settings.watch_folders;
+    let saver_changed = guard.battery_saver != settings.battery_saver;
     *guard = settings.clone();
+    // 잠금 안에서 알려야 동시에 저장해도 Scheduler가 마지막 값을 갖습니다.
+    if saver_changed && let Some(scheduler) = app.try_state::<Scheduler>() {
+        scheduler.set_battery_saver(settings.battery_saver);
+    }
     drop(guard);
 
     if folders_changed {

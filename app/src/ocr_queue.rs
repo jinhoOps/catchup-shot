@@ -1,16 +1,21 @@
-//! OCR 대기열: 전용 스레드 하나가 `ocr_status = pending`인 스크린샷의 글자를 읽어 색인에 넣습니다(M3).
+//! OCR 대기열: 워커 스레드가 `ocr_status = pending`인 스크린샷의 글자를 읽어 색인에 넣습니다(M3, M4).
 //!
-//! - 폴링하지 않습니다. 스레드는 [`Signal`]에서 잠들어 있다가, 시작할 때 한 번과 파이프라인이 새 스크린샷을
-//!   색인할 때마다([`OcrHandle::wake`]) 깨어나 대기열이 빌 때까지 최신순으로 처리합니다.
+//! - 워커 수는 전원 정책을 따릅니다(CLAUDE.md §4-3). 스레드는 [`MAX_WORKERS`]개를 띄워 두고,
+//!   `k`번 워커는 `k < policy.ocr_workers()`일 때만 일합니다. Normal 2개, Throttle 1개(한 장마다
+//!   [`PowerPolicy::pause_between_jobs`]만큼 쉼), Paused 0개(손에 든 한 장은 끝내고 멈춤).
+//! - 폴링하지 않습니다. 워커는 한 `Condvar`에서 잠들어 있다가 시작할 때, 파이프라인이 새 스크린샷을
+//!   색인할 때([`OcrHandle::wake`]), 정책이 바뀔 때([`OcrHandle::set_policy`]) 깨어납니다.
+//!   Throttle의 쉼도 같은 `Condvar`에서 시간 제한으로 기다리므로 정책이 바뀌거나 멈추면 바로 깹니다.
+//! - 두 워커가 같은 장을 읽지 않도록 잠금 안에서 "읽는 중" 목록에 없는 가장 최신 장을 하나씩 집습니다.
+//!   그래서 매번 최신순이고, 처리 중에 들어온 새 스크린샷이 남은 옛 것보다 먼저 읽힙니다.
 //! - 엔진을 쓸 수 없으면(`Unsupported`, `NoLanguage`) 한 번 info로 남기고 모든 스크린샷을 대기로 둡니다.
 //!   OCR 언어를 나중에 설치하면 앱을 다시 켤 때 이어서 읽습니다.
-//! - 진행률(`index:progress`)은 한 "회차"(대기열이 찼다가 빌 때까지) 동안 [`PROGRESS_EVERY`]마다 최대 한 번,
-//!   그리고 끝에 반드시 `done == total`로 한 번 보냅니다. 회차 중에 들어온 스크린샷은 `total`을 늘립니다.
+//! - 진행률(`index:progress`)은 워커 전체가 함께 쓰는 한 "회차"(대기열이 찼다가 빌 때까지) 동안
+//!   [`PROGRESS_EVERY`]마다 최대 한 번, 그리고 끝에 반드시 `done == total`로 한 번 보냅니다. 회차 중에
+//!   들어온 스크린샷은 `total`을 늘립니다. Paused로 멈추면 손에 든 장을 끝낸 뒤 그 회차를 마무리하고
+//!   (`done == total`), 다시 풀리면 새 회차로 셉니다. 멈춘 동안 남은 일이 있으면 트레이가 "쉬는 중"입니다.
 //!
 //! 개인정보: 읽은 텍스트는 로그에 남기지 않습니다. 파일 경로는 `debug!`에서만 남깁니다.
-//!
-//! TODO(M4): 전원 정책 Scheduler가 워커 수(Normal 2 / Throttle 1 + 작업 간 1초 / Paused 0)를 정하고,
-//! 워커 스레드에 EcoQoS를 겁니다. 지금은 워커 하나가 쉬지 않고 처리합니다.
 
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -18,7 +23,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use catchup_core::{IndexProgress, events};
+use catchup_core::{IndexProgress, PowerPolicy, events};
 use catchup_index::{Index, OcrStatus, Shot};
 use catchup_ocr::{Error as OcrError, OcrEngine};
 use tauri::{AppHandle, Emitter};
@@ -26,80 +31,15 @@ use tauri::{AppHandle, Emitter};
 /// 진행률 이벤트 사이의 최소 간격.
 pub const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 
-/// 대기 중인 스크린샷을 한 번에 읽어 오는 개수.
-const BATCH: u32 = 32;
-
-/// 워커에 일을 알리는 신호. 깨움은 쌓이지 않고 "한 번 더 확인하라"는 표시 하나로 합쳐집니다.
-#[derive(Default)]
-struct Signal {
-    state: Mutex<SignalState>,
-    cv: Condvar,
-}
-
-#[derive(Default)]
-struct SignalState {
-    woken: bool,
-    stopped: bool,
-}
-
-impl Signal {
-    fn lock(&self) -> MutexGuard<'_, SignalState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn wake(&self) {
-        self.lock().woken = true;
-        self.cv.notify_one();
-    }
-
-    fn stop(&self) {
-        self.lock().stopped = true;
-        self.cv.notify_one();
-    }
-
-    /// 깨울 때까지 잡니다. 깨움 표시를 지우고 `true`, 멈추라고 했으면 `false`.
-    fn wait(&self) -> bool {
-        let guard = self.lock();
-        let mut guard = self
-            .cv
-            .wait_while(guard, |s| !s.woken && !s.stopped)
-            .unwrap_or_else(PoisonError::into_inner);
-        guard.woken = false;
-        !guard.stopped
-    }
-
-    /// 자지 않고 깨움 표시만 확인하고 지웁니다.
-    fn take_woken(&self) -> bool {
-        std::mem::take(&mut self.lock().woken)
-    }
-
-    fn is_stopped(&self) -> bool {
-        self.lock().stopped
-    }
-}
-
-/// OCR 워커를 깨우는 핸들. `app.manage()`로 등록하고 파이프라인에도 넘깁니다.
-#[derive(Clone)]
-pub struct OcrHandle {
-    signal: Arc<Signal>,
-}
-
-impl OcrHandle {
-    /// 새 스크린샷이 색인됐습니다. 워커가 자고 있으면 깨웁니다. 블로킹하지 않습니다.
-    pub fn wake(&self) {
-        self.signal.wake();
-    }
-
-    /// 워커를 멈춥니다. 지금 읽는 한 장을 끝내고 스레드가 끝납니다.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn stop(&self) {
-        self.signal.stop();
-    }
-}
+/// 띄워 두는 워커 스레드 수. 정책이 허락하는 가장 많은 수(Normal)입니다.
+pub const MAX_WORKERS: usize = PowerPolicy::Normal.ocr_workers();
 
 /// 워커가 밖으로 알리는 일. 테스트에서는 Tauri 없이 기록만 합니다.
-pub trait OcrSink: Send {
+pub trait OcrSink: Send + Sync {
+    /// OCR 진행률(`index:progress`).
     fn progress(&self, progress: IndexProgress);
+    /// 정책 때문에 멈췄는데 읽을 스크린샷이 남았는지(트레이 "쉬는 중"). 바뀔 때만 부릅니다.
+    fn resting(&self, resting: bool);
 }
 
 struct TauriSink(AppHandle);
@@ -109,62 +49,326 @@ impl OcrSink for TauriSink {
         let _ = self.0.emit(events::INDEX_PROGRESS, progress);
         crate::tray::reading(&self.0, progress);
     }
+
+    fn resting(&self, resting: bool) {
+        crate::tray::resting(&self.0, resting);
+    }
 }
 
-/// OCR 워커 스레드를 띄웁니다. 엔진은 그 스레드 안에서 만듭니다(WinRT 객체를 만든 스레드에서 쓰도록).
-pub fn spawn(app: AppHandle, index: Arc<Index>) -> anyhow::Result<OcrHandle> {
+/// 엔진 상태.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Engine {
+    /// 첫 워커 스레드가 엔진을 만드는 중.
+    Starting,
+    Ready,
+    /// 만들 수 없었거나 쓰는 도중 사라졌습니다. 모든 장을 대기로 둡니다.
+    Gone,
+}
+
+/// 워커들이 함께 보는 상태. 모두 [`Shared::state`] 잠금 안에서만 바꿉니다.
+struct State {
+    policy: PowerPolicy,
+    stopped: bool,
+    engine: Engine,
+    /// 아무도 집지 않은 대기 스크린샷이 있을 수 있음. 깨움마다 켜고, 집을 게 없으면 끕니다.
+    has_work: bool,
+    /// 지금 워커가 읽고 있는 스크린샷 id. 다른 워커는 이 장을 집지 않습니다.
+    in_flight: Vec<i64>,
+    /// 지금 회차의 진행률. 회차가 없으면 `None`.
+    run: Option<Run>,
+    /// 마지막으로 알린 "쉬는 중".
+    resting: bool,
+}
+
+struct Run {
+    done: u32,
+    total: u32,
+    progress: Throttle,
+}
+
+struct Shared {
+    index: Arc<Index>,
+    sink: Box<dyn OcrSink>,
+    progress_every: Duration,
+    state: Mutex<State>,
+    /// 깨움, 정책 변경, 멈춤, 엔진 사라짐을 알립니다. 모든 워커가 여기서 기다립니다.
+    cv: Condvar,
+}
+
+/// 한 장을 읽은 결과.
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    /// 기록할 상태와 텍스트.
+    Read(OcrStatus, Option<String>),
+    /// 행이 지워졌거나 이미 처리됐습니다. 기록 없이 끝난 것으로 셉니다.
+    Skip,
+    /// 엔진을 더는 쓸 수 없습니다. 이 장은 대기로 남깁니다.
+    EngineGone,
+    /// DB를 읽지 못했습니다. 같은 장을 계속 다시 집지 않도록 다음 깨움까지 쉽니다.
+    DbFailed,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait<'a>(&self, guard: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        self.cv.wait(guard).unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 아직 아무도 집지 않은 가장 최신 대기 장을 집고, 회차의 `total`을 `done + 남은 수`로 맞춥니다.
+    fn claim(&self, st: &mut State) -> catchup_index::Result<Option<Shot>> {
+        let remaining = self.index.count_pending_ocr()?;
+        if remaining == 0 {
+            return Ok(None);
+        }
+        // 읽는 중인 장도 아직 대기 상태라 그만큼 더 읽으면 집지 않은 장이 반드시 들어 있습니다.
+        let limit = u32::try_from(st.in_flight.len() + 1).unwrap_or(u32::MAX);
+        let Some(shot) = self
+            .index
+            .pending_ocr(limit)?
+            .into_iter()
+            .find(|s| !st.in_flight.contains(&s.id))
+        else {
+            return Ok(None);
+        };
+        let remaining = u32::try_from(remaining).unwrap_or(u32::MAX);
+        match &mut st.run {
+            Some(run) => run.total = run.done.saturating_add(remaining),
+            None => {
+                tracing::info!(total = remaining, "OCR run started");
+                let mut progress = Throttle::new(self.progress_every);
+                progress.emit(&*self.sink, 0, remaining);
+                st.run = Some(Run {
+                    done: 0,
+                    total: remaining,
+                    progress,
+                });
+            }
+        }
+        st.in_flight.push(shot.id);
+        Ok(Some(shot))
+    }
+
+    /// 읽은 결과를 기록하고 진행률을 올립니다.
+    fn record(&self, st: &mut State, shot: &Shot, outcome: Outcome) {
+        st.in_flight.retain(|&id| id != shot.id);
+        let counted = match outcome {
+            Outcome::Read(status, text) => {
+                match self.index.set_ocr(shot.id, status, text.as_deref()) {
+                    Ok(_) => {
+                        tracing::debug!(id = shot.id, ?status, "OCR recorded");
+                        true
+                    }
+                    Err(err) => {
+                        tracing::warn!(id = shot.id, %err, "cannot record OCR result");
+                        st.has_work = false;
+                        false
+                    }
+                }
+            }
+            Outcome::Skip => true,
+            Outcome::EngineGone => {
+                tracing::info!("OCR engine became unavailable; leaving the rest pending");
+                st.engine = Engine::Gone;
+                self.cv.notify_all();
+                false
+            }
+            Outcome::DbFailed => {
+                st.has_work = false;
+                false
+            }
+        };
+        if counted && let Some(run) = &mut st.run {
+            run.done = run.done.saturating_add(1);
+            run.total = run.total.max(run.done);
+            run.progress.maybe_emit(&*self.sink, run.done, run.total);
+        }
+    }
+
+    /// 더 일할 워커가 없으면 회차를 마무리하고, "쉬는 중"이 바뀌었으면 알립니다.
+    fn settle(&self, st: &mut State) {
+        let idle =
+            st.stopped || st.engine == Engine::Gone || !st.has_work || st.policy.ocr_workers() == 0;
+        if idle
+            && st.in_flight.is_empty()
+            && let Some(mut run) = st.run.take()
+        {
+            // 남은 일이 없거나(또는 접었거나) 멈췄으므로 done == total로 마무리합니다.
+            run.progress.finish(&*self.sink, run.done);
+            tracing::info!(done = run.done, policy = ?st.policy, "OCR run finished");
+        }
+
+        let resting = st.policy == PowerPolicy::Paused
+            && st.engine == Engine::Ready
+            && !st.stopped
+            && st.has_work
+            && match self.index.count_pending_ocr() {
+                Ok(0) => {
+                    st.has_work = false;
+                    false
+                }
+                Ok(_) => true,
+                Err(err) => {
+                    tracing::debug!(%err, "cannot count pending OCR");
+                    true
+                }
+            };
+        if resting != st.resting {
+            st.resting = resting;
+            self.sink.resting(resting);
+        }
+    }
+}
+
+/// OCR 워커를 깨우고 정책을 알리는 핸들. `app.manage()`로 등록하고 파이프라인과 Scheduler에도 넘깁니다.
+#[derive(Clone)]
+pub struct OcrHandle {
+    shared: Arc<Shared>,
+}
+
+impl OcrHandle {
+    /// 새 스크린샷이 색인됐습니다. 워커가 자고 있으면 깨웁니다. 블로킹하지 않습니다.
+    pub fn wake(&self) {
+        let mut st = self.shared.lock();
+        st.has_work = true;
+        self.shared.settle(&mut st);
+        self.shared.cv.notify_all();
+    }
+
+    /// 전원 정책이 바뀌었습니다. 쉬던 워커를 깨우거나, 손에 든 장을 끝낸 뒤 멈추게 합니다.
+    pub fn set_policy(&self, policy: PowerPolicy) {
+        let mut st = self.shared.lock();
+        if st.policy == policy {
+            return;
+        }
+        tracing::debug!(
+            ?policy,
+            workers = policy.ocr_workers(),
+            "OCR follows power policy"
+        );
+        st.policy = policy;
+        self.shared.settle(&mut st);
+        self.shared.cv.notify_all();
+    }
+
+    /// 워커를 멈춥니다. 지금 읽는 장을 끝내고 스레드가 끝납니다.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn stop(&self) {
+        let mut st = self.shared.lock();
+        st.stopped = true;
+        self.shared.settle(&mut st);
+        self.shared.cv.notify_all();
+    }
+}
+
+/// 워커 스레드를 띄웁니다. 엔진은 첫 워커 스레드 안에서 만들고 다른 워커와 나눠 씁니다.
+pub fn spawn(app: AppHandle, index: Arc<Index>, policy: PowerPolicy) -> anyhow::Result<OcrHandle> {
     spawn_with(
         index,
         Box::new(TauriSink(app)),
         catchup_ocr::default_engine,
-        PROGRESS_EVERY,
+        Options {
+            policy,
+            progress_every: PROGRESS_EVERY,
+            max_workers: MAX_WORKERS,
+        },
     )
+}
+
+struct Options {
+    policy: PowerPolicy,
+    progress_every: Duration,
+    /// 띄울 스레드 수. 앱은 [`MAX_WORKERS`], 테스트는 순서를 확정하려고 1을 쓰기도 합니다.
+    max_workers: usize,
 }
 
 fn spawn_with<F>(
     index: Arc<Index>,
     sink: Box<dyn OcrSink>,
     make_engine: F,
-    progress_every: Duration,
+    options: Options,
 ) -> anyhow::Result<OcrHandle>
 where
     F: FnOnce() -> catchup_ocr::Result<Box<dyn OcrEngine>> + Send + 'static,
 {
-    let signal = Arc::new(Signal::default());
+    let shared = Arc::new(Shared {
+        index,
+        sink,
+        progress_every: options.progress_every,
+        state: Mutex::new(State {
+            policy: options.policy,
+            stopped: false,
+            engine: Engine::Starting,
+            // 시작할 때 한 번 대기열을 확인합니다.
+            has_work: true,
+            in_flight: Vec::new(),
+            run: None,
+            resting: false,
+        }),
+        cv: Condvar::new(),
+    });
     let handle = OcrHandle {
-        signal: signal.clone(),
+        shared: shared.clone(),
     };
+    let max_workers = options.max_workers.max(1);
     thread::Builder::new()
-        .name("catchup-ocr".into())
+        .name("catchup-ocr-0".into())
         .spawn(move || {
             init_thread();
-            let engine = match make_engine() {
-                Ok(engine) => engine,
+            let engine: Arc<dyn OcrEngine> = match make_engine() {
+                Ok(engine) => Arc::from(engine),
                 Err(err) => {
                     log_unavailable(&err);
+                    let mut st = shared.lock();
+                    st.engine = Engine::Gone;
+                    shared.settle(&mut st);
                     return;
                 }
             };
-            tracing::info!(languages = ?engine.languages(), "OCR worker started");
-            let mut worker = Worker {
-                index,
+            tracing::info!(languages = ?engine.languages(), "OCR engine ready");
+            {
+                let mut st = shared.lock();
+                st.engine = Engine::Ready;
+                // 멈춘 채로 시작했으면 여기서 처음 "쉬는 중"을 정합니다.
+                shared.settle(&mut st);
+            }
+            for k in 1..max_workers {
+                let worker = Worker {
+                    k,
+                    shared: shared.clone(),
+                    engine: engine.clone(),
+                };
+                let spawned = thread::Builder::new()
+                    .name(format!("catchup-ocr-{k}"))
+                    .spawn(move || {
+                        init_thread();
+                        worker.run();
+                    });
+                if let Err(err) = spawned {
+                    tracing::warn!(%err, k, "cannot start an extra OCR worker; continuing with fewer");
+                }
+            }
+            Worker {
+                k: 0,
+                shared,
                 engine,
-                sink,
-                signal,
-                progress_every,
-            };
-            worker.run();
+            }
+            .run();
         })
         .context("OCR 스레드를 시작할 수 없습니다")?;
     Ok(handle)
 }
 
-/// 워커 스레드 초기화. `catchup-ocr`가 요구하는 스레드 초기화(예: COM/WinRT 아파트먼트)를 여기서 합니다.
+/// 워커 스레드 초기화: 전력 효율 모드(EcoQoS)를 겁니다(CLAUDE.md §4-2).
 ///
-/// 지금 `catchup-ocr` 문서에는 별도 요구가 없어 아무것도 하지 않습니다.
-// TODO(ocr): 엔진 구현이 MTA 초기화를 요구하면 여기서 초기화합니다(가드는 스레드 끝까지 살려 둡니다).
-// TODO(M4): 여기서 워커 스레드에 EcoQoS를 겁니다.
-fn init_thread() {}
+/// MTA 초기화는 `catchup-ocr`가 처음 부를 때 스스로 합니다.
+fn init_thread() {
+    if let Err(err) = catchup_platform_win::ecoqos::enable_for_current_thread() {
+        tracing::debug!(%err, "cannot enable EcoQoS for the OCR worker");
+    }
+}
 
 fn log_unavailable(err: &OcrError) {
     match err {
@@ -175,150 +379,87 @@ fn log_unavailable(err: &OcrError) {
     }
 }
 
-/// 한 장을 처리한 결과.
-#[derive(Debug, PartialEq, Eq)]
-enum Step {
-    /// 상태를 기록했습니다(완료든 실패든).
-    Recorded,
-    /// 엔진을 더는 쓸 수 없습니다. 이 장은 대기로 남깁니다.
-    EngineGone,
-    /// DB에 기록하지 못했습니다. 같은 장을 계속 다시 집지 않도록 이번 회차를 멈춥니다.
-    DbFailed,
-}
-
-/// 한 회차를 마친 이유.
-#[derive(Debug, PartialEq, Eq)]
-enum RunEnd {
-    /// 대기열이 비었습니다(또는 DB 오류로 이번 회차를 접음). 다음 깨움을 기다립니다.
-    Idle,
-    /// 엔진을 쓸 수 없거나 멈추라고 했습니다. 스레드를 끝냅니다.
-    Exit,
-}
-
 struct Worker {
-    index: Arc<Index>,
-    engine: Box<dyn OcrEngine>,
-    sink: Box<dyn OcrSink>,
-    signal: Arc<Signal>,
-    progress_every: Duration,
+    /// 워커 번호(0부터). 정책의 워커 수보다 작을 때만 일합니다.
+    k: usize,
+    shared: Arc<Shared>,
+    engine: Arc<dyn OcrEngine>,
 }
 
 impl Worker {
-    fn run(&mut self) {
+    fn run(&self) {
+        let shared = &*self.shared;
+        let mut st = shared.lock();
         loop {
-            if self.drain() == RunEnd::Exit {
+            if st.stopped || st.engine == Engine::Gone {
                 break;
             }
-            if !self.signal.wait() {
-                break;
+            if self.k >= st.policy.ocr_workers() || !st.has_work {
+                st = shared.wait(st);
+                continue;
             }
-        }
-        tracing::info!("OCR worker stopped");
-    }
-
-    /// 대기열이 빌 때까지 최신순으로 처리합니다. 처리 중에 깨움이 오면(새 스크린샷) 목록을 다시 읽어
-    /// 새 스크린샷을 먼저 읽고, `total`도 다시 셉니다.
-    fn drain(&mut self) -> RunEnd {
-        let mut done: u32 = 0;
-        let mut total: u32 = 0;
-        let mut progress = Throttle::new(self.progress_every);
-        let end = loop {
-            let batch = match self.next_batch(done, &mut total) {
-                Ok(batch) => batch,
+            let shot = match shared.claim(&mut st) {
+                Ok(Some(shot)) => shot,
+                Ok(None) => {
+                    st.has_work = false;
+                    shared.settle(&mut st);
+                    continue;
+                }
                 Err(err) => {
                     tracing::warn!("cannot read the OCR queue: {err:#}");
-                    break RunEnd::Idle;
+                    st.has_work = false;
+                    shared.settle(&mut st);
+                    continue;
                 }
             };
-            if batch.is_empty() {
-                break RunEnd::Idle;
-            }
-            if done == 0 {
-                tracing::info!(total, "OCR run started");
-                progress.emit(&*self.sink, done, total);
-            }
-            let mut stop = None;
-            for shot in batch {
-                if self.signal.is_stopped() {
-                    stop = Some(RunEnd::Exit);
-                    break;
-                }
-                match self.process(&shot) {
-                    Step::Recorded => {}
-                    Step::EngineGone => {
-                        stop = Some(RunEnd::Exit);
-                        break;
-                    }
-                    Step::DbFailed => {
-                        stop = Some(RunEnd::Idle);
-                        break;
-                    }
-                }
-                done = done.saturating_add(1);
-                total = total.max(done);
-                progress.maybe_emit(&*self.sink, done, total);
-                if self.signal.take_woken() {
-                    break; // 새 스크린샷: 목록을 다시 읽습니다.
-                }
-            }
-            if let Some(end) = stop {
-                break end;
-            }
-        };
-        if done > 0 {
-            // 회차 끝: 남은 일이 없으므로(또는 접었으므로) done == total로 마무리합니다.
-            progress.finish(&*self.sink, done);
-            tracing::info!(done, "OCR run finished");
-        }
-        end
-    }
+            drop(st);
+            let outcome = read(&shared.index, &*self.engine, &shot);
+            st = shared.lock();
+            shared.record(&mut st, &shot, outcome);
+            shared.settle(&mut st);
 
-    /// 다음 처리할 묶음을 읽고 `total`을 `done + 남은 수`로 맞춥니다.
-    fn next_batch(&self, done: u32, total: &mut u32) -> catchup_index::Result<Vec<Shot>> {
-        let remaining = self.index.count_pending_ocr()?;
-        *total = done.saturating_add(u32::try_from(remaining).unwrap_or(u32::MAX));
-        if remaining == 0 {
-            return Ok(Vec::new());
+            // Throttle: 한 장마다 쉽니다. 정책이 바뀌거나 멈추면 바로 깹니다.
+            let policy = st.policy;
+            let pause = policy.pause_between_jobs();
+            if !pause.is_zero() {
+                st = shared
+                    .cv
+                    .wait_timeout_while(st, pause, |s| {
+                        !s.stopped && s.engine != Engine::Gone && s.policy == policy
+                    })
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
         }
-        self.index.pending_ocr(BATCH)
+        shared.settle(&mut st);
+        drop(st);
+        tracing::info!(k = self.k, "OCR worker stopped");
     }
+}
 
-    fn process(&self, shot: &Shot) -> Step {
-        // 목록을 읽은 뒤에 이름이 바뀌었을 수 있어 파일이 없으면 최신 행을 다시 봅니다.
-        let path = if shot.path.is_file() {
-            shot.path.clone()
-        } else {
-            match self.index.get_shot(shot.id) {
-                Ok(Some(current)) if current.ocr_status == OcrStatus::Pending => current.path,
-                Ok(_) => return Step::Recorded, // 지워졌거나 이미 처리됨
-                Err(err) => {
-                    tracing::warn!(id = shot.id, %err, "cannot re-read shot");
-                    return Step::DbFailed;
-                }
-            }
-        };
-        let (status, text) = match recognize(&*self.engine, &path) {
-            Ok(text) => (OcrStatus::Done, Some(text)),
-            Err(OcrError::Unsupported | OcrError::NoLanguage) => {
-                tracing::info!("OCR engine became unavailable; leaving the rest pending");
-                return Step::EngineGone;
-            }
+/// 한 장을 읽습니다. 잠금 밖에서 부릅니다.
+fn read(index: &Index, engine: &dyn OcrEngine, shot: &Shot) -> Outcome {
+    // 목록을 읽은 뒤에 이름이 바뀌었을 수 있어 파일이 없으면 최신 행을 다시 봅니다.
+    let path = if shot.path.is_file() {
+        shot.path.clone()
+    } else {
+        match index.get_shot(shot.id) {
+            Ok(Some(current)) if current.ocr_status == OcrStatus::Pending => current.path,
+            Ok(_) => return Outcome::Skip, // 지워졌거나 이미 처리됨
             Err(err) => {
-                // 에러 문구에는 읽은 텍스트가 들어가지 않습니다.
-                tracing::warn!(id = shot.id, %err, "OCR failed");
-                tracing::debug!(id = shot.id, path = %path.display(), "OCR failed for this file");
-                (OcrStatus::Failed, None)
+                tracing::warn!(id = shot.id, %err, "cannot re-read shot");
+                return Outcome::DbFailed;
             }
-        };
-        match self.index.set_ocr(shot.id, status, text.as_deref()) {
-            Ok(_) => {
-                tracing::debug!(id = shot.id, ?status, "OCR recorded");
-                Step::Recorded
-            }
-            Err(err) => {
-                tracing::warn!(id = shot.id, %err, "cannot record OCR result");
-                Step::DbFailed
-            }
+        }
+    };
+    match recognize(engine, &path) {
+        Ok(text) => Outcome::Read(OcrStatus::Done, Some(text)),
+        Err(OcrError::Unsupported | OcrError::NoLanguage) => Outcome::EngineGone,
+        Err(err) => {
+            // 에러 문구에는 읽은 텍스트가 들어가지 않습니다.
+            tracing::warn!(id = shot.id, %err, "OCR failed");
+            tracing::debug!(id = shot.id, path = %path.display(), "OCR failed for this file");
+            Outcome::Read(OcrStatus::Failed, None)
         }
     }
 }
@@ -329,6 +470,42 @@ fn recognize(engine: &dyn OcrEngine, path: &Path) -> catchup_ocr::Result<String>
         return Err(OcrError::Image("파일이 없습니다".into()));
     }
     engine.recognize(path)
+}
+
+/// 디버그 빌드 전용: 환경 변수 `CATCHUP_REQUEUE_OCR`가 있으면 색인의 모든 스크린샷을 OCR 대기로 되돌립니다.
+///
+/// 전원 정책별 CPU 사용량을 같은 조건에서 재려고 OCR 밀린 일을 만드는 용도입니다. 앱 자신의 DB
+/// (`ocr_status`, `ocr_text`)만 바꾸고 스크린샷 파일은 건드리지 않습니다.
+#[cfg(debug_assertions)]
+pub fn requeue_all_from_env(index: &Index) {
+    if std::env::var_os("CATCHUP_REQUEUE_OCR").is_none() {
+        return;
+    }
+    let mut cursor = None;
+    let mut count: u64 = 0;
+    loop {
+        let page = match index.list_shots(cursor, 500) {
+            Ok(page) => page,
+            Err(err) => {
+                tracing::warn!(%err, "CATCHUP_REQUEUE_OCR: cannot list shots");
+                return;
+            }
+        };
+        for shot in &page.items {
+            match index.set_ocr(shot.id, OcrStatus::Pending, None) {
+                Ok(_) => count += 1,
+                Err(err) => tracing::warn!(id = shot.id, %err, "CATCHUP_REQUEUE_OCR: cannot reset"),
+            }
+        }
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    tracing::info!(
+        count,
+        "CATCHUP_REQUEUE_OCR: every shot's OCR is pending again"
+    );
 }
 
 /// 진행률 이벤트를 `every`마다 최대 한 번만 보냅니다.
@@ -379,17 +556,19 @@ mod tests {
 
     use super::*;
 
-    /// 파일 이름을 "읽은 글자"로 돌려주는 가짜 엔진. 부른 순서를 기록합니다.
+    /// 파일 이름을 "읽은 글자"로 돌려주는 가짜 엔진. 부른 순서, 시각, 동시 호출 수를 기록합니다.
     #[derive(Clone, Default)]
     struct FakeEngine {
-        calls: Arc<Mutex<Vec<String>>>,
+        calls: Arc<Mutex<Vec<(String, Instant)>>>,
         /// 이 이름이면 이미지 에러.
         broken: Arc<Mutex<HashSet<String>>>,
         /// 이만큼 부른 뒤로는 `NoLanguage`.
         gone_after: Option<usize>,
-        /// 부를 때마다 기다리는 시간(회차 중 깨움 테스트용).
+        /// 부를 때마다 기다리는 시간.
         delay: Duration,
         count: Arc<AtomicUsize>,
+        active: Arc<AtomicUsize>,
+        max_active: Arc<AtomicUsize>,
     }
 
     impl OcrEngine for FakeEngine {
@@ -398,9 +577,15 @@ mod tests {
             if self.gone_after.is_some_and(|limit| n >= limit) {
                 return Err(OcrError::NoLanguage);
             }
-            thread::sleep(self.delay);
+            let now = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_active.fetch_max(now, Ordering::SeqCst);
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            self.calls.lock().unwrap().push(name.clone());
+            self.calls
+                .lock()
+                .unwrap()
+                .push((name.clone(), Instant::now()));
+            thread::sleep(self.delay);
+            self.active.fetch_sub(1, Ordering::SeqCst);
             if self.broken.lock().unwrap().contains(&name) {
                 return Err(OcrError::Image("broken".into()));
             }
@@ -412,28 +597,62 @@ mod tests {
     }
 
     impl FakeEngine {
+        fn with_delay(ms: u64) -> Self {
+            Self {
+                delay: Duration::from_millis(ms),
+                ..Self::default()
+            }
+        }
+
         fn calls(&self) -> Vec<String> {
-            self.calls.lock().unwrap().clone()
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(n, _)| n.clone())
+                .collect()
+        }
+
+        fn times(&self) -> Vec<Instant> {
+            self.calls.lock().unwrap().iter().map(|&(_, t)| t).collect()
+        }
+
+        fn max_active(&self) -> usize {
+            self.max_active.load(Ordering::SeqCst)
         }
     }
 
     #[derive(Clone, Default)]
-    struct Recorder(Arc<Mutex<Vec<IndexProgress>>>);
+    struct Recorder {
+        progress: Arc<Mutex<Vec<IndexProgress>>>,
+        resting: Arc<Mutex<Vec<bool>>>,
+    }
 
     impl OcrSink for Recorder {
         fn progress(&self, progress: IndexProgress) {
-            self.0.lock().unwrap().push(progress);
+            self.progress.lock().unwrap().push(progress);
+        }
+        fn resting(&self, resting: bool) {
+            self.resting.lock().unwrap().push(resting);
         }
     }
 
     impl Recorder {
         fn events(&self) -> Vec<(u32, u32)> {
-            self.0
+            self.progress
                 .lock()
                 .unwrap()
                 .iter()
                 .map(|p| (p.done, p.total))
                 .collect()
+        }
+
+        fn last(&self) -> Option<(u32, u32)> {
+            self.events().last().copied()
+        }
+
+        fn resting(&self) -> Vec<bool> {
+            self.resting.lock().unwrap().clone()
         }
     }
 
@@ -462,33 +681,69 @@ mod tests {
                 .unwrap()
         }
 
-        fn worker(&self, engine: FakeEngine, sink: Recorder, every: Duration) -> Worker {
-            Worker {
-                index: self.index.clone(),
-                engine: Box::new(engine),
-                sink: Box::new(sink),
-                signal: Arc::new(Signal::default()),
-                progress_every: every,
+        fn add_many(&self, n: i64) {
+            for i in 0..n {
+                self.add(&format!("{i:02}.png"), i);
             }
+        }
+
+        fn spawn(
+            &self,
+            engine: &FakeEngine,
+            rec: &Recorder,
+            policy: PowerPolicy,
+            max_workers: usize,
+            every: Duration,
+        ) -> OcrHandle {
+            let e = engine.clone();
+            spawn_with(
+                self.index.clone(),
+                Box::new(rec.clone()),
+                move || Ok(Box::new(e) as Box<dyn OcrEngine>),
+                Options {
+                    policy,
+                    progress_every: every,
+                    max_workers,
+                },
+            )
+            .unwrap()
+        }
+
+        /// 정해진 순서를 보려고 워커 하나, 간격 0으로 띄웁니다.
+        fn spawn_one(&self, engine: &FakeEngine, rec: &Recorder) -> OcrHandle {
+            self.spawn(engine, rec, PowerPolicy::Normal, 1, Duration::ZERO)
         }
 
         fn status(&self, shot: &Shot) -> (OcrStatus, Option<String>) {
             let s = self.index.get_shot(shot.id).unwrap().unwrap();
             (s.ocr_status, s.ocr_text)
         }
+
+        fn pending(&self) -> u64 {
+            self.index.count_pending_ocr().unwrap()
+        }
     }
 
-    /// 조건이 참이 될 때까지 최대 5초 기다립니다.
+    /// 조건이 참이 될 때까지 최대 10초 기다립니다.
     fn eventually(mut cond: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(10);
         while !cond() {
             assert!(Instant::now() < deadline, "timed out");
             thread::sleep(Duration::from_millis(5));
         }
     }
 
+    /// 진행률 이벤트가 한 회차 안에서 줄지 않고, done <= total인지.
+    fn assert_consistent(events: &[(u32, u32)]) {
+        assert!(events.iter().all(|&(d, t)| d <= t), "{events:?}");
+        assert!(
+            events.windows(2).all(|w| w[1].0 == 0 || w[0].0 <= w[1].0),
+            "{events:?}"
+        );
+    }
+
     #[test]
-    fn drain_reads_newest_first_and_records_text() {
+    fn drains_newest_first_and_records_text() {
         let fx = Fixture::new();
         let old = fx.add("old.png", 1);
         let new = fx.add("new.png", 3);
@@ -496,8 +751,9 @@ mod tests {
         let engine = FakeEngine::default();
         let rec = Recorder::default();
 
-        let mut w = fx.worker(engine.clone(), rec.clone(), Duration::ZERO);
-        assert_eq!(w.drain(), RunEnd::Idle);
+        let h = fx.spawn_one(&engine, &rec);
+        eventually(|| rec.last() == Some((3, 3)));
+        h.stop();
 
         assert_eq!(engine.calls(), vec!["new.png", "mid.png", "old.png"]);
         for (shot, name) in [(&old, "old.png"), (&new, "new.png"), (&mid, "mid.png")] {
@@ -506,7 +762,7 @@ mod tests {
                 (OcrStatus::Done, Some(format!("text of {name}")))
             );
         }
-        assert_eq!(fx.index.count_pending_ocr().unwrap(), 0);
+        assert_eq!(fx.pending(), 0);
         // 시작 0/3, 매 장(간격 0). 끝 3/3은 이미 보냈으니 다시 보내지 않습니다.
         assert_eq!(rec.events(), vec![(0, 3), (1, 3), (2, 3), (3, 3)]);
     }
@@ -514,12 +770,17 @@ mod tests {
     #[test]
     fn progress_is_throttled_but_always_ends_complete() {
         let fx = Fixture::new();
-        for i in 0..10 {
-            fx.add(&format!("{i}.png"), i);
-        }
+        fx.add_many(10);
         let rec = Recorder::default();
-        let mut w = fx.worker(FakeEngine::default(), rec.clone(), Duration::from_secs(60));
-        w.drain();
+        let h = fx.spawn(
+            &FakeEngine::default(),
+            &rec,
+            PowerPolicy::Normal,
+            MAX_WORKERS,
+            Duration::from_secs(60),
+        );
+        eventually(|| rec.last() == Some((10, 10)));
+        h.stop();
         assert_eq!(rec.events(), vec![(0, 10), (10, 10)]);
     }
 
@@ -528,10 +789,18 @@ mod tests {
         let fx = Fixture::new();
         let rec = Recorder::default();
         let engine = FakeEngine::default();
-        let mut w = fx.worker(engine.clone(), rec.clone(), Duration::ZERO);
-        assert_eq!(w.drain(), RunEnd::Idle);
+        let h = fx.spawn(
+            &engine,
+            &rec,
+            PowerPolicy::Normal,
+            MAX_WORKERS,
+            Duration::ZERO,
+        );
+        thread::sleep(Duration::from_millis(100));
+        h.stop();
         assert!(rec.events().is_empty());
         assert!(engine.calls().is_empty());
+        assert!(rec.resting().is_empty());
     }
 
     #[test]
@@ -544,8 +813,10 @@ mod tests {
         let engine = FakeEngine::default();
         engine.broken.lock().unwrap().insert("broken.png".into());
 
-        let mut w = fx.worker(engine.clone(), Recorder::default(), Duration::ZERO);
-        assert_eq!(w.drain(), RunEnd::Idle);
+        let rec = Recorder::default();
+        let h = fx.spawn_one(&engine, &rec);
+        eventually(|| rec.last() == Some((3, 3)));
+        h.stop();
 
         // 없는 파일은 엔진을 부르지 않습니다.
         assert_eq!(engine.calls(), vec!["broken.png", "ok.png"]);
@@ -565,13 +836,11 @@ mod tests {
         fx.index.rename_path(&shot.path, &after).unwrap();
 
         let engine = FakeEngine::default();
-        let w = fx.worker(engine.clone(), Recorder::default(), Duration::ZERO);
-        assert_eq!(w.process(&worker_view), Step::Recorded);
-        assert_eq!(engine.calls(), vec!["after.png"]);
         assert_eq!(
-            fx.status(&shot),
-            (OcrStatus::Done, Some("text of after.png".into()))
+            read(&fx.index, &engine, &worker_view),
+            Outcome::Read(OcrStatus::Done, Some("text of after.png".into()))
         );
+        assert_eq!(engine.calls(), vec!["after.png"]);
     }
 
     #[test]
@@ -581,8 +850,7 @@ mod tests {
         std::fs::remove_file(&shot.path).unwrap();
         fx.index.remove_by_path(&shot.path).unwrap();
         let engine = FakeEngine::default();
-        let w = fx.worker(engine.clone(), Recorder::default(), Duration::ZERO);
-        assert_eq!(w.process(&shot), Step::Recorded);
+        assert_eq!(read(&fx.index, &engine, &shot), Outcome::Skip);
         assert!(engine.calls().is_empty());
     }
 
@@ -597,14 +865,12 @@ mod tests {
             ..FakeEngine::default()
         };
         let rec = Recorder::default();
-        let mut w = fx.worker(engine, rec.clone(), Duration::ZERO);
-        assert_eq!(w.drain(), RunEnd::Exit);
+        fx.spawn_one(&engine, &rec);
+        eventually(|| rec.last() == Some((1, 1)));
 
         assert_eq!(fx.status(&a).0, OcrStatus::Done);
         assert_eq!(fx.status(&b), (OcrStatus::Pending, None));
         assert_eq!(fx.status(&c), (OcrStatus::Pending, None));
-        // 진행률은 처리한 만큼으로 마무리합니다.
-        assert_eq!(rec.events().last(), Some(&(1, 1)));
     }
 
     #[test]
@@ -616,13 +882,19 @@ mod tests {
             fx.index.clone(),
             Box::new(rec.clone()),
             || Err(OcrError::Unsupported),
-            Duration::ZERO,
+            Options {
+                policy: PowerPolicy::Paused,
+                progress_every: Duration::ZERO,
+                max_workers: MAX_WORKERS,
+            },
         )
         .unwrap();
         handle.wake();
         thread::sleep(Duration::from_millis(100));
         assert_eq!(fx.status(&shot), (OcrStatus::Pending, None));
         assert!(rec.events().is_empty());
+        // 엔진이 없으면 "쉬는 중"이 아닙니다(쉬어도 읽을 수 없으니까).
+        assert!(rec.resting().is_empty());
     }
 
     #[test]
@@ -631,16 +903,15 @@ mod tests {
         let first = fx.add("first.png", 1);
         let engine = FakeEngine::default();
         let rec = Recorder::default();
-        let e = engine.clone();
-        let handle = spawn_with(
-            fx.index.clone(),
-            Box::new(rec.clone()),
-            move || Ok(Box::new(e) as Box<dyn OcrEngine>),
+        let handle = fx.spawn(
+            &engine,
+            &rec,
+            PowerPolicy::Normal,
+            MAX_WORKERS,
             Duration::ZERO,
-        )
-        .unwrap();
+        );
         eventually(|| fx.status(&first).0 == OcrStatus::Done);
-        eventually(|| rec.events().last() == Some(&(1, 1)));
+        eventually(|| rec.last() == Some((1, 1)));
 
         // 새 스크린샷은 깨워야 읽습니다(폴링 없음).
         let second = fx.add("second.png", 2);
@@ -660,24 +931,14 @@ mod tests {
         for i in 0..4 {
             fx.add(&format!("old{i}.png"), i);
         }
-        let engine = FakeEngine {
-            delay: Duration::from_millis(60),
-            ..FakeEngine::default()
-        };
+        let engine = FakeEngine::with_delay(60);
         let rec = Recorder::default();
-        let e = engine.clone();
-        let handle = spawn_with(
-            fx.index.clone(),
-            Box::new(rec.clone()),
-            move || Ok(Box::new(e) as Box<dyn OcrEngine>),
-            Duration::ZERO,
-        )
-        .unwrap();
+        let handle = fx.spawn_one(&engine, &rec);
         eventually(|| !engine.calls().is_empty());
         let fresh = fx.add("fresh.png", 100);
         handle.wake();
-        eventually(|| fx.index.count_pending_ocr().unwrap() == 0);
-        eventually(|| rec.events().last() == Some(&(5, 5)));
+        eventually(|| fx.pending() == 0);
+        eventually(|| rec.last() == Some((5, 5)));
 
         let calls = engine.calls();
         assert_eq!(calls.len(), 5);
@@ -699,15 +960,196 @@ mod tests {
         handle.stop();
     }
 
+    // --- 전원 정책 (M4) -------------------------------------------------------------------
+
     #[test]
-    fn signal_wakes_once_and_stops() {
-        let s = Signal::default();
-        s.wake();
-        s.wake(); // 합쳐집니다
-        assert!(s.wait());
-        assert!(!s.take_woken());
-        s.stop();
-        assert!(!s.wait());
-        assert!(s.is_stopped());
+    fn normal_runs_two_workers_without_reading_a_shot_twice() {
+        let fx = Fixture::new();
+        fx.add_many(20);
+        let engine = FakeEngine::with_delay(15);
+        let rec = Recorder::default();
+        let h = fx.spawn(
+            &engine,
+            &rec,
+            PowerPolicy::Normal,
+            MAX_WORKERS,
+            Duration::ZERO,
+        );
+        eventually(|| rec.last() == Some((20, 20)));
+        h.stop();
+
+        assert_eq!(engine.max_active(), 2);
+        let calls = engine.calls();
+        let unique: HashSet<&String> = calls.iter().collect();
+        assert_eq!(calls.len(), 20, "{calls:?}");
+        assert_eq!(unique.len(), 20, "a shot was read twice: {calls:?}");
+        assert_eq!(fx.pending(), 0);
+        // 대략 최신순: 두 워커가 번갈아 집으므로 앞의 두 장은 가장 최신 두 장입니다.
+        let mut first_two = calls[..2].to_vec();
+        first_two.sort();
+        assert_eq!(first_two, vec!["18.png", "19.png"]);
+        // 한 회차로 이어지고 끝은 done == total
+        let events = rec.events();
+        assert_eq!(events[0], (0, 20));
+        assert_eq!(events.iter().filter(|&&(d, _)| d == 0).count(), 1);
+        assert_consistent(&events);
+    }
+
+    #[test]
+    fn throttle_runs_one_worker_and_pauses_between_shots() {
+        let fx = Fixture::new();
+        fx.add_many(3);
+        let engine = FakeEngine::default();
+        let rec = Recorder::default();
+        let h = fx.spawn(
+            &engine,
+            &rec,
+            PowerPolicy::Throttle,
+            MAX_WORKERS,
+            Duration::ZERO,
+        );
+        eventually(|| rec.last() == Some((3, 3)));
+        h.stop();
+
+        assert_eq!(engine.max_active(), 1);
+        assert_eq!(engine.calls(), vec!["02.png", "01.png", "00.png"]);
+        let pause = PowerPolicy::Throttle.pause_between_jobs();
+        for w in engine.times().windows(2) {
+            assert!(w[1] - w[0] >= pause, "gap {:?}", w[1] - w[0]);
+        }
+    }
+
+    #[test]
+    fn leaving_throttle_wakes_the_pause_early() {
+        let fx = Fixture::new();
+        fx.add_many(3);
+        let engine = FakeEngine::default();
+        let rec = Recorder::default();
+        let h = fx.spawn(
+            &engine,
+            &rec,
+            PowerPolicy::Throttle,
+            MAX_WORKERS,
+            Duration::ZERO,
+        );
+        eventually(|| engine.calls().len() == 1);
+        let switched = Instant::now();
+        h.set_policy(PowerPolicy::Normal);
+        eventually(|| rec.last() == Some((3, 3)));
+        assert!(switched.elapsed() < Duration::from_millis(900));
+        h.stop();
+    }
+
+    #[test]
+    fn paused_reads_nothing_and_resumes_when_the_policy_changes() {
+        let fx = Fixture::new();
+        fx.add_many(4);
+        let engine = FakeEngine::default();
+        let rec = Recorder::default();
+        let h = fx.spawn(
+            &engine,
+            &rec,
+            PowerPolicy::Paused,
+            MAX_WORKERS,
+            Duration::ZERO,
+        );
+        // 멈춘 동안 남은 일이 있으면 "쉬는 중"
+        eventually(|| rec.resting() == vec![true]);
+        thread::sleep(Duration::from_millis(150));
+        assert!(engine.calls().is_empty());
+        assert!(rec.events().is_empty());
+
+        // 새 스크린샷이 와도 읽지 않습니다.
+        fx.add("new.png", 100);
+        h.wake();
+        thread::sleep(Duration::from_millis(100));
+        assert!(engine.calls().is_empty());
+
+        h.set_policy(PowerPolicy::Normal);
+        eventually(|| rec.last() == Some((5, 5)));
+        assert_eq!(engine.calls()[0], "new.png");
+        assert_eq!(rec.resting(), vec![true, false]);
+        assert_eq!(fx.pending(), 0);
+        h.stop();
+    }
+
+    #[test]
+    fn pausing_mid_run_finishes_the_shot_in_hand_and_closes_the_run() {
+        let fx = Fixture::new();
+        fx.add_many(10);
+        let engine = FakeEngine::with_delay(80);
+        let rec = Recorder::default();
+        let h = fx.spawn(
+            &engine,
+            &rec,
+            PowerPolicy::Normal,
+            MAX_WORKERS,
+            Duration::ZERO,
+        );
+        eventually(|| engine.calls().len() >= 2);
+        h.set_policy(PowerPolicy::Paused);
+        // 손에 든 장(최대 워커 수만큼)을 끝내고 회차를 done == total로 닫습니다.
+        eventually(|| rec.last().is_some_and(|(d, t)| d == t && d > 0));
+        let read_before = engine.calls().len();
+        let (done, _) = rec.last().unwrap();
+        assert_eq!(u64::from(done), 10 - fx.pending());
+        thread::sleep(Duration::from_millis(250));
+        assert_eq!(engine.calls().len(), read_before, "read while paused");
+        assert_eq!(rec.resting(), vec![true]);
+
+        // 다시 풀리면 새 회차로 나머지를 읽습니다.
+        h.set_policy(PowerPolicy::Throttle);
+        eventually(|| rec.resting() == vec![true, false]);
+        h.set_policy(PowerPolicy::Normal);
+        eventually(|| fx.pending() == 0);
+        eventually(|| rec.last().is_some_and(|(d, t)| d == t && t == 10 - done));
+        let calls = engine.calls();
+        let unique: HashSet<&String> = calls.iter().collect();
+        assert_eq!((calls.len(), unique.len()), (10, 10));
+        assert_consistent(&rec.events());
+        h.stop();
+    }
+
+    #[test]
+    fn paused_with_nothing_to_read_is_not_resting() {
+        let fx = Fixture::new();
+        let engine = FakeEngine::default();
+        let rec = Recorder::default();
+        let h = fx.spawn(
+            &engine,
+            &rec,
+            PowerPolicy::Normal,
+            MAX_WORKERS,
+            Duration::ZERO,
+        );
+        thread::sleep(Duration::from_millis(50));
+        h.set_policy(PowerPolicy::Paused);
+        thread::sleep(Duration::from_millis(50));
+        assert!(rec.resting().is_empty());
+        // 멈춘 동안 새 스크린샷이 오면 쉬는 중, 풀리면 읽고 끝
+        fx.add("a.png", 1);
+        h.wake();
+        assert_eq!(rec.resting(), vec![true]);
+        h.set_policy(PowerPolicy::Normal);
+        eventually(|| rec.last() == Some((1, 1)));
+        assert_eq!(rec.resting(), vec![true, false]);
+        h.stop();
+    }
+
+    #[test]
+    fn stop_wakes_parked_workers() {
+        let fx = Fixture::new();
+        fx.add_many(2);
+        let rec = Recorder::default();
+        let h = fx.spawn(
+            &FakeEngine::default(),
+            &rec,
+            PowerPolicy::Paused,
+            MAX_WORKERS,
+            Duration::ZERO,
+        );
+        eventually(|| rec.resting() == vec![true]);
+        h.stop();
+        eventually(|| rec.resting() == vec![true, false]);
     }
 }

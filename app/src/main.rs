@@ -5,6 +5,7 @@ mod commands;
 mod ocr_queue;
 mod pipeline;
 mod popup;
+mod scheduler;
 mod settings;
 mod settings_window;
 mod storage;
@@ -49,9 +50,17 @@ fn main() {
             // 설정은 파이프라인보다 먼저 읽습니다(감시 폴더, 미니 팝업 여부).
             let settings = settings::load(&storage.settings_path);
             let folders = storage::watch_folders(handle, &settings)?;
+            let battery_saver = settings.battery_saver;
             app.manage(settings::SettingsState::new(settings));
+            // 전원 정책은 OCR 워커보다 먼저 정합니다(워커 수가 정책을 따름).
+            let scheduler = scheduler::Scheduler::start(battery_saver);
+            #[cfg(debug_assertions)]
+            ocr_queue::requeue_all_from_env(&storage.index);
             // OCR 워커가 먼저 떠 있어야 파이프라인이 새 스크린샷마다 깨울 수 있습니다.
-            let ocr = ocr_queue::spawn(handle.clone(), storage.index.clone())?;
+            let ocr = ocr_queue::spawn(handle.clone(), storage.index.clone(), scheduler.policy())?;
+            let follower = ocr.clone();
+            scheduler.subscribe(Box::new(move |policy| follower.set_policy(policy)));
+            app.manage(scheduler);
             app.manage(ocr.clone());
             let pipeline = pipeline::spawn(
                 handle.clone(),
