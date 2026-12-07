@@ -12,7 +12,8 @@
   --tomato-soft: rgba(214, 58, 36, 0.12);
   --on-tomato: #ffffff;
   --leaf: #3f8a3f;
-  --mark-ring: #ffe3db;
+  --plate: #ffffff;
+  --plate-line: #e3ddd8;
   --toast-bg: #231c1a;
   --toast-text: #fbf8f5;
   --switch-off: #d9d1cb;
@@ -37,7 +38,8 @@
     --tomato-soft: rgba(255, 106, 82, 0.24);
     --on-tomato: #ffffff;
     --leaf: #4fa34f;
-    --mark-ring: #ffe3db;
+    --plate: #f4ede8;
+    --plate-line: #cfc5bf;
     --toast-bg: #f4ede8;
     --toast-text: #231c1a;
     --switch-off: #4a3f3b;

@@ -69,6 +69,8 @@ pub fn open(app: &AppHandle) {
     let _ = win.show();
     let _ = win.unminimize();
     let _ = win.set_focus();
+    // 갤러리를 열었으면 새 스크린샷을 본 것으로 칩니다. 배지는 각 항목을 쓸 때까지 남습니다.
+    crate::tray::acknowledge(app);
 }
 
 pub fn hide(app: &AppHandle) {

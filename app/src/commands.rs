@@ -1,12 +1,17 @@
 //! IPC 커맨드. 이름과 시그니처는 CLAUDE.md §5 표를 따릅니다.
 
-use catchup_core::{Page, ShotDto};
-use catchup_index::{Cursor, Index};
-use tauri::{AppHandle, State};
+use std::path::PathBuf;
+use std::sync::mpsc;
 
-use crate::pipeline::to_dto;
+use anyhow::Context;
+use catchup_core::{Page, ShotDto, events};
+use catchup_index::{Cursor, Index};
+use catchup_platform_win::drag::DragOutcome;
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
+
+use crate::pipeline::{now_ms, to_dto};
 use crate::storage::Storage;
-use crate::window;
+use crate::{tray, window};
 
 /// 한 번에 돌려줄 수 있는 최대 개수.
 const MAX_LIMIT: u32 = 200;
@@ -18,7 +23,7 @@ pub async fn list_shots(
     cursor: Option<i64>,
     limit: u32,
 ) -> Result<Page<ShotDto>, String> {
-    list_shots_inner(&storage.index, cursor, limit).map_err(|e| format!("{e:#}"))
+    list_shots_inner(&storage.index, cursor, limit).map_err(readable)
 }
 
 fn list_shots_inner(
@@ -40,6 +45,109 @@ fn list_shots_inner(
         items: page.items.iter().map(to_dto).collect(),
         next_cursor: page.next_cursor.map(|c| c.id),
     })
+}
+
+/// 카드를 끌기 시작합니다. UI는 마우스 버튼이 눌린 채 포인터가 움직이면 바로 부릅니다.
+/// 드래그는 OLE 모달 루프라 메인 스레드에서 돌리고, 이 커맨드는 놓거나 취소될 때까지 기다립니다.
+#[tauri::command]
+pub async fn start_drag(
+    app: AppHandle,
+    window: WebviewWindow,
+    storage: State<'_, Storage>,
+    id: i64,
+) -> Result<(), String> {
+    let index = storage.index.clone();
+    let path = original_path(&index, id).map_err(readable)?;
+    let hwnd = window_handle(&window).map_err(readable)?;
+
+    let (tx, rx) = mpsc::channel();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(catchup_platform_win::drag::start_file_drag(hwnd, &path));
+    })
+    .map_err(|e| readable(e.into()))?;
+    let outcome = tauri::async_runtime::spawn_blocking(move || rx.recv())
+        .await
+        .map_err(|e| readable(e.into()))?
+        .map_err(|e| readable(e.into()))?
+        .map_err(|e| readable(e.into()))?;
+
+    if outcome == DragOutcome::Dropped {
+        mark_used(&app, &index, id);
+    }
+    Ok(())
+}
+
+/// 원본을 PNG로 클립보드에 넣습니다. 앱마다 읽는 형식이 달라 PNG와 DIB를 함께 올립니다.
+#[tauri::command]
+pub async fn copy_png(app: AppHandle, storage: State<'_, Storage>, id: i64) -> Result<(), String> {
+    let index = storage.index.clone();
+    let path = original_path(&index, id).map_err(readable)?;
+    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<()> {
+        let image = catchup_imaging::clipboard_image(&path).context("이미지를 읽을 수 없어요")?;
+        catchup_platform_win::clipboard::set_image(
+            &image.png,
+            image.width,
+            image.height,
+            &image.rgba,
+        )
+        .context("클립보드에 넣을 수 없어요")
+    })
+    .await
+    .map_err(|e| readable(e.into()))?
+    .map_err(readable)?;
+    mark_used(&app, &index, id);
+    Ok(())
+}
+
+/// 탐색기에서 원본을 선택한 채로 폴더를 엽니다.
+#[tauri::command]
+pub async fn reveal(app: AppHandle, storage: State<'_, Storage>, id: i64) -> Result<(), String> {
+    let index = storage.index.clone();
+    let path = original_path(&index, id).map_err(readable)?;
+    tauri::async_runtime::spawn_blocking(move || catchup_platform_win::shell::reveal(&path))
+        .await
+        .map_err(|e| readable(e.into()))?
+        .map_err(|e| readable(anyhow::Error::new(e).context("폴더를 열 수 없어요")))?;
+    mark_used(&app, &index, id);
+    Ok(())
+}
+
+/// 원본 파일 경로. 행이 없거나 파일이 지워졌으면 사람이 읽을 수 있는 에러를 냅니다.
+fn original_path(index: &Index, id: i64) -> anyhow::Result<PathBuf> {
+    let shot = index
+        .get_shot(id)?
+        .ok_or_else(|| anyhow::anyhow!("목록에서 사라진 스크린샷이에요"))?;
+    anyhow::ensure!(shot.path.is_file(), "원본을 찾을 수 없어요");
+    Ok(shot.path)
+}
+
+/// 사용 시각을 남기고(새 항목 배지가 사라짐) UI와 트레이에 알립니다. 실패해도 사용자 동작은 성공으로 둡니다.
+fn mark_used(app: &AppHandle, index: &Index, id: i64) {
+    let result = index
+        .mark_used(id, now_ms())
+        .and_then(|_| index.get_shot(id));
+    match result {
+        Ok(Some(shot)) => {
+            let _ = app.emit(events::SHOT_UPDATED, to_dto(&shot));
+        }
+        Ok(None) => {}
+        Err(err) => tracing::warn!(%err, "failed to mark shot used"),
+    }
+    tray::acknowledge(app);
+}
+
+#[cfg(windows)]
+fn window_handle(window: &WebviewWindow) -> anyhow::Result<isize> {
+    Ok(window.hwnd().context("창 핸들을 얻을 수 없어요")?.0 as isize)
+}
+
+#[cfg(not(windows))]
+fn window_handle(_window: &WebviewWindow) -> anyhow::Result<isize> {
+    anyhow::bail!("이 OS에서는 지원하지 않습니다")
+}
+
+fn readable(err: anyhow::Error) -> String {
+    format!("{err:#}")
 }
 
 /// Esc를 누르면 UI가 호출합니다.
@@ -89,6 +197,24 @@ mod tests {
         unique.dedup();
         assert_eq!(seen.len(), 7);
         assert_eq!(unique.len(), 7);
+    }
+
+    #[test]
+    fn original_path_reports_missing_row_and_missing_file() {
+        let index = Index::open_in_memory().unwrap();
+        let err = original_path(&index, 7).unwrap_err();
+        assert!(err.to_string().contains("사라진"));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = tmp.path().join("gone.png");
+        let shot = index
+            .insert_shot(&NewShot::new(gone.clone(), ShotSource::File, 1))
+            .unwrap();
+        let err = original_path(&index, shot.id).unwrap_err();
+        assert!(err.to_string().contains("원본을 찾을 수 없어요"));
+
+        std::fs::write(&gone, b"x").unwrap();
+        assert_eq!(original_path(&index, shot.id).unwrap(), gone);
     }
 
     #[test]

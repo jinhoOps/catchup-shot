@@ -1,24 +1,259 @@
-use tauri::AppHandle;
+//! 트레이 아이콘: 메뉴, 좌클릭, 상태 아이콘(DESIGN.md §9, §5 "익음").
+//!
+//! - 대기: 단색 윤곽. 작업 표시줄이 밝으면 Soil 선, 어두우면 흰 선.
+//! - 새 스크린샷: 토마토로 채워지고 고리 한 줄이 600ms 동안 한 번 퍼집니다(100ms × 6프레임).
+//!   30초 뒤 또는 [`acknowledge`]하면 대기로 돌아갑니다. 반복해서 깜빡이지 않습니다.
+//!
+//! 아이콘 PNG는 `tools/make_icons.py`가 만들고 `include_bytes!`로 넣습니다.
+//! 아이콘을 바꾸는 일은 모두 메인 스레드에서, 세대(generation)가 그대로일 때만 합니다.
+//! 그래서 늦게 도착한 프레임이 더 새로운 상태를 덮어쓰지 않습니다.
+
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager};
 
 use crate::window;
 
+// --- 트레이 문자열 (툴팁·메뉴는 여기에만 둡니다) -----------------------------------------
+const TOOLTIP_IDLE: &str = "Catchup";
+const MENU_OPEN: &str = "갤러리 열기";
+const MENU_QUIT: &str = "종료";
+
+/// 새 스크린샷 상태의 툴팁. `count`는 마지막 [`acknowledge`] 뒤로 쌓인 수입니다.
+fn tooltip_new(count: u32) -> String {
+    format!("{TOOLTIP_IDLE} — 새 스크린샷 {count}개")
+}
+// TODO(M3): "글자 읽는 중 120/340", TODO(M4): "쉬는 중" 상태와 툴팁.
+
 pub const TRAY_ID: &str = "main";
 
+/// 퍼짐 모션의 프레임 간격. 6프레임 × 100ms = 600ms.
+const PULSE_FRAME: Duration = Duration::from_millis(100);
+/// 새 스크린샷 상태를 유지하는 시간(알림 시점부터).
+const NEW_HOLD: Duration = Duration::from_secs(30);
+
+// --- 아이콘 PNG ------------------------------------------------------------------------
+/// 준비된 픽셀 크기. 트레이는 어느 배율에서든 논리 16px로 보입니다.
+const SIZES: [u32; 4] = [16, 20, 24, 32];
+
+type PngSet = [&'static [u8]; SIZES.len()];
+
+macro_rules! tray_pngs {
+    ($name:literal) => {
+        [
+            include_bytes!(concat!("../icons/tray/", $name, "-16.png")).as_slice(),
+            include_bytes!(concat!("../icons/tray/", $name, "-20.png")).as_slice(),
+            include_bytes!(concat!("../icons/tray/", $name, "-24.png")).as_slice(),
+            include_bytes!(concat!("../icons/tray/", $name, "-32.png")).as_slice(),
+        ]
+    };
+}
+
+static IDLE_DARK: PngSet = tray_pngs!("idle-dark");
+static IDLE_LIGHT: PngSet = tray_pngs!("idle-light");
+static NEW: PngSet = tray_pngs!("new");
+static PULSE: [PngSet; 6] = [
+    tray_pngs!("new-pulse-1"),
+    tray_pngs!("new-pulse-2"),
+    tray_pngs!("new-pulse-3"),
+    tray_pngs!("new-pulse-4"),
+    tray_pngs!("new-pulse-5"),
+    tray_pngs!("new-pulse-6"),
+];
+
+/// 트레이 아이콘 모양.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Look {
+    Idle,
+    New,
+    /// 퍼짐 모션의 프레임 번호(0부터).
+    Pulse(usize),
+}
+
+/// 화면 배율(1.0 = 100%)에 맞는 [`SIZES`] 위치. 16 @100%, 20 @125%, 24 @150%, 32 @175% 이상.
+/// 중간 배율은 가까운 쪽을 고르고, 175%처럼 딱 중간이면 큰 쪽을 골라 줄여서 보이게 합니다.
+fn size_index(scale: f64) -> usize {
+    if !scale.is_finite() || scale < 1.125 {
+        0
+    } else if scale < 1.375 {
+        1
+    } else if scale < 1.75 {
+        2
+    } else {
+        3
+    }
+}
+
+fn png(look: Look, taskbar_light: bool, size: usize) -> &'static [u8] {
+    let set = match look {
+        Look::Idle if taskbar_light => &IDLE_LIGHT,
+        Look::Idle => &IDLE_DARK,
+        Look::New => &NEW,
+        Look::Pulse(frame) => &PULSE[frame.min(PULSE.len() - 1)],
+    };
+    set[size.min(SIZES.len() - 1)]
+}
+
+/// 지금 화면 배율과 작업 표시줄 테마에 맞는 아이콘을 만듭니다. 테마는 부를 때마다 새로 읽습니다.
+// TODO(M6): 배율·테마가 바뀌면 다음 상태 전환 때 반영됩니다. 즉시 반영하려면 WM_SETTINGCHANGE 구독이 필요합니다.
+fn icon(app: &AppHandle, look: Look) -> tauri::Result<Image<'static>> {
+    let scale = match app.primary_monitor() {
+        Ok(Some(monitor)) => monitor.scale_factor(),
+        _ => 1.0,
+    };
+    let light = look == Look::Idle && catchup_platform_win::theme::taskbar_is_light();
+    Image::from_bytes(png(look, light, size_index(scale)))
+}
+
+/// 알림 뒤에 바꿀 모양과, 그 직전에 기다릴 시간. 첫 프레임(`Pulse(0)`)은 [`notify_new`]가 바로 그립니다.
+fn new_timeline() -> Vec<(Duration, Look)> {
+    let pulse = PULSE_FRAME * PULSE.len() as u32;
+    (1..PULSE.len())
+        .map(|frame| (PULSE_FRAME, Look::Pulse(frame)))
+        .chain([
+            (PULSE_FRAME, Look::New),
+            (NEW_HOLD.saturating_sub(pulse), Look::Idle),
+        ])
+        .collect()
+}
+
+// --- 상태 ------------------------------------------------------------------------------
+/// 트레이 상태의 순수 부분. Tauri 없이 테스트합니다.
+#[derive(Debug, Default)]
+struct Model {
+    /// 상태가 바뀔 때마다 올립니다. 예약된 프레임·되돌리기는 자기 세대가 그대로일 때만 그립니다.
+    generation: u64,
+    /// 마지막 acknowledge 뒤로 쌓인 새 스크린샷 수.
+    pending: u32,
+}
+
+impl Model {
+    /// 새 스크린샷 알림. 새 세대와 누적 수를 돌려줍니다.
+    fn notify(&mut self, added: u32) -> (u64, u32) {
+        self.pending = self.pending.saturating_add(added);
+        self.generation += 1;
+        (self.generation, self.pending)
+    }
+
+    /// 사용자가 확인함. 수를 비우고 새 세대를 돌려줍니다.
+    fn acknowledge(&mut self) -> u64 {
+        self.pending = 0;
+        self.generation += 1;
+        self.generation
+    }
+
+    fn is_current(&self, generation: u64) -> bool {
+        self.generation == generation
+    }
+}
+
+/// 트레이 상태. `main.rs`에서 `manage`합니다.
+#[derive(Default)]
+pub struct TrayState {
+    model: Mutex<Model>,
+    /// 세대가 바뀌면 깨워서, 밀려난 타이머 스레드가 바로 끝나게 합니다.
+    changed: Condvar,
+}
+
+impl TrayState {
+    fn lock(&self) -> MutexGuard<'_, Model> {
+        self.model.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `generation`이 그대로인 동안 최대 `timeout`만큼 기다립니다. 다 기다렸으면 `true`,
+    /// 그사이 새 알림이나 확인으로 밀려났으면 `false`.
+    fn wait_while_current(&self, generation: u64, timeout: Duration) -> bool {
+        let guard = self.lock();
+        let (guard, _) = self
+            .changed
+            .wait_timeout_while(guard, timeout, |m| m.is_current(generation))
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.is_current(generation)
+    }
+}
+
+// --- 공개 API --------------------------------------------------------------------------
+/// 새 스크린샷 `added`개를 알립니다. 아이콘을 "새 스크린샷"으로 바꾸고 고리 퍼짐을 한 번 보여 준 뒤,
+/// 30초가 지나면 대기로 돌아갑니다. 그사이 또 알리면 모션과 30초를 처음부터 다시 셉니다.
+pub fn notify_new(app: &AppHandle, added: u32) {
+    if added == 0 {
+        return;
+    }
+    let state = app.state::<TrayState>();
+    let (generation, pending) = state.lock().notify(added);
+    state.changed.notify_all();
+
+    paint(app, generation, Look::Pulse(0), Some(tooltip_new(pending)));
+
+    let handle = app.clone();
+    let spawned = thread::Builder::new()
+        .name("tray-pulse".into())
+        .spawn(move || {
+            let state = handle.state::<TrayState>();
+            for (wait, look) in new_timeline() {
+                if !state.wait_while_current(generation, wait) {
+                    return; // 더 새로운 알림이나 확인이 이어받음
+                }
+                let tooltip = (look == Look::Idle).then(|| TOOLTIP_IDLE.to_owned());
+                paint(&handle, generation, look, tooltip);
+            }
+        });
+    if let Err(err) = spawned {
+        tracing::warn!(%err, "failed to start tray pulse timer");
+        paint(app, generation, Look::New, None);
+    }
+}
+
+/// 사용자가 새 스크린샷을 봤습니다. 바로 대기 아이콘으로 돌리고 누적 수를 비웁니다.
+pub fn acknowledge(app: &AppHandle) {
+    let state = app.state::<TrayState>();
+    let generation = state.lock().acknowledge();
+    state.changed.notify_all();
+    paint(app, generation, Look::Idle, Some(TOOLTIP_IDLE.to_owned()));
+}
+
+/// 메인 스레드에서, `generation`이 아직 현재일 때만 아이콘(과 툴팁)을 바꿉니다.
+fn paint(app: &AppHandle, generation: u64, look: Look, tooltip: Option<String>) {
+    let handle = app.clone();
+    let queued = app.run_on_main_thread(move || {
+        if !handle.state::<TrayState>().lock().is_current(generation) {
+            return;
+        }
+        let Some(tray) = handle.tray_by_id(TRAY_ID) else {
+            return;
+        };
+        match icon(&handle, look) {
+            Ok(image) => {
+                if let Err(err) = tray.set_icon(Some(image)) {
+                    tracing::warn!(%err, ?look, "failed to set tray icon");
+                }
+            }
+            Err(err) => tracing::warn!(%err, ?look, "failed to decode tray icon"),
+        }
+        if let Some(text) = tooltip
+            && let Err(err) = tray.set_tooltip(Some(text))
+        {
+            tracing::warn!(%err, "failed to set tray tooltip");
+        }
+    });
+    if let Err(err) = queued {
+        tracing::warn!(%err, "failed to queue tray icon change");
+    }
+}
+
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "갤러리 열기", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", MENU_OPEN, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", MENU_QUIT, true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &PredefinedMenuItem::separator(app)?, &quit])?;
 
-    let icon = app
-        .default_window_icon()
-        .cloned()
-        .expect("bundle icon is embedded at build time");
-
     TrayIconBuilder::with_id(TRAY_ID)
-        .icon(icon)
-        .tooltip("Catchup")
+        .icon(icon(app, Look::Idle)?)
+        .tooltip(TOOLTIP_IDLE)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -42,4 +277,126 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         .build(app)?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn size_follows_scale_factor() {
+        let px = |scale: f64| SIZES[size_index(scale)];
+        assert_eq!(px(1.0), 16);
+        assert_eq!(px(1.25), 20);
+        assert_eq!(px(1.5), 24);
+        assert_eq!(px(1.75), 32);
+        assert_eq!(px(2.0), 32);
+        assert_eq!(px(3.0), 32);
+        // 이상한 값은 가장 작은 크기로
+        assert_eq!(px(0.5), 16);
+        assert_eq!(px(f64::NAN), 16);
+        assert_eq!(px(f64::INFINITY), 16);
+        // 가까운 쪽
+        assert_eq!(px(1.1), 16);
+        assert_eq!(px(1.3), 20);
+        assert_eq!(px(1.6), 24);
+    }
+
+    #[test]
+    fn tooltip_texts() {
+        assert_eq!(TOOLTIP_IDLE, "Catchup");
+        assert_eq!(tooltip_new(1), "Catchup — 새 스크린샷 1개");
+        assert_eq!(tooltip_new(3), "Catchup — 새 스크린샷 3개");
+    }
+
+    #[test]
+    fn notify_accumulates_until_acknowledged() {
+        let mut m = Model::default();
+        let (g1, n1) = m.notify(1);
+        let (g2, n2) = m.notify(2);
+        assert_eq!((n1, n2), (1, 3));
+        assert!(g2 > g1);
+        let g3 = m.acknowledge();
+        assert_eq!(m.pending, 0);
+        assert!(g3 > g2);
+        assert_eq!(m.notify(1).1, 1);
+    }
+
+    #[test]
+    fn newer_notify_or_acknowledge_cancels_pending_revert() {
+        let mut m = Model::default();
+        let (first, _) = m.notify(1);
+        assert!(m.is_current(first));
+        // 새 알림이 오면 앞선 알림의 프레임·30초 되돌리기는 무효
+        let (second, _) = m.notify(1);
+        assert!(!m.is_current(first));
+        assert!(m.is_current(second));
+        // 확인하면 진행 중인 모션도 무효
+        m.acknowledge();
+        assert!(!m.is_current(second));
+    }
+
+    #[test]
+    fn notify_count_saturates() {
+        let mut m = Model::default();
+        m.notify(u32::MAX);
+        assert_eq!(m.notify(5).1, u32::MAX);
+    }
+
+    #[test]
+    fn timeline_pulses_once_for_600ms_then_reverts_at_30s() {
+        let steps = new_timeline();
+        let looks: Vec<Look> = steps.iter().map(|&(_, look)| look).collect();
+        let mut expected: Vec<Look> = (1..6).map(Look::Pulse).collect();
+        expected.extend([Look::New, Look::Idle]);
+        assert_eq!(looks, expected);
+
+        // Pulse(0)는 바로, 이후 100ms 간격으로 5프레임 + New = 600ms
+        let pulse: Duration = steps[..6].iter().map(|&(wait, _)| wait).sum();
+        assert_eq!(pulse, Duration::from_millis(600));
+        assert!(steps[..6].iter().all(|&(wait, _)| wait == PULSE_FRAME));
+        let total: Duration = steps.iter().map(|&(wait, _)| wait).sum();
+        assert_eq!(total, NEW_HOLD);
+    }
+
+    #[test]
+    fn wait_returns_early_when_superseded() {
+        let state = std::sync::Arc::new(TrayState::default());
+        let (generation, _) = state.lock().notify(1);
+        // 그대로면 끝까지 기다리고 true
+        assert!(state.wait_while_current(generation, Duration::from_millis(10)));
+
+        let waiter = {
+            let state = state.clone();
+            thread::spawn(move || state.wait_while_current(generation, Duration::from_secs(30)))
+        };
+        thread::sleep(Duration::from_millis(50));
+        state.lock().acknowledge();
+        state.changed.notify_all();
+        let started = std::time::Instant::now();
+        assert!(!waiter.join().expect("waiter thread"));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn embedded_pngs_decode_at_their_size() {
+        let mut sets: Vec<&PngSet> = vec![&IDLE_DARK, &IDLE_LIGHT, &NEW];
+        sets.extend(PULSE.iter());
+        for set in sets {
+            for (bytes, &size) in set.iter().zip(SIZES.iter()) {
+                let image = Image::from_bytes(bytes).expect("embedded PNG decodes");
+                assert_eq!((image.width(), image.height()), (size, size));
+            }
+        }
+    }
+
+    #[test]
+    fn png_choice() {
+        assert!(std::ptr::eq(png(Look::Idle, false, 0), IDLE_DARK[0]));
+        assert!(std::ptr::eq(png(Look::Idle, true, 3), IDLE_LIGHT[3]));
+        assert!(std::ptr::eq(png(Look::New, true, 1), NEW[1]));
+        assert!(std::ptr::eq(png(Look::Pulse(2), false, 2), PULSE[2][2]));
+        // 범위를 넘으면 끝 값으로
+        assert!(std::ptr::eq(png(Look::Pulse(99), false, 99), PULSE[5][3]));
+    }
 }
