@@ -468,6 +468,7 @@ dependencies = [
  "catchup-core",
  "catchup-imaging",
  "catchup-index",
+ "catchup-platform-win",
  "catchup-watcher",
  "image",
  "serde",
@@ -509,6 +510,14 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "catchup-platform-win"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+ "windows",
 ]
 
 [[package]]
@@ -3976,6 +3985,7 @@ dependencies = [
  "heck 0.5.0",
  "http",
  "http-range",
+ "image",
  "jni",
  "libc",
  "log",

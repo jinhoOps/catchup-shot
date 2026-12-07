@@ -14,12 +14,13 @@ tauri-build = { version = "2", features = [] }
 catchup-core.workspace = true
 catchup-imaging.workspace = true
 catchup-index.workspace = true
+catchup-platform-win.workspace = true
 catchup-watcher.workspace = true
 anyhow = "1"
 serde.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
+tauri = { version = "2", features = ["tray-icon", "protocol-asset", "image-png"] }
 tauri-plugin-single-instance = "2"
 
 [dev-dependencies]

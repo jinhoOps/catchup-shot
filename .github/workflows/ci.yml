@@ -34,6 +34,7 @@ jobs:
       - run: cargo test --workspace
 
   # OS 의존성이 없는 크레이트는 리눅스에서도 돌려 inotify 경로와 이식성을 확인합니다.
+  # platform-win은 비 Windows 스텁이 컴파일되는지만 봅니다.
   portable:
     runs-on: ubuntu-latest
     steps:
@@ -42,5 +43,5 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy -p catchup-core -p catchup-watcher -p catchup-index -p catchup-imaging --all-targets -- -D warnings
-      - run: cargo test -p catchup-core -p catchup-watcher -p catchup-index -p catchup-imaging
+      - run: cargo clippy -p catchup-core -p catchup-watcher -p catchup-index -p catchup-imaging -p catchup-platform-win --all-targets -- -D warnings
+      - run: cargo test -p catchup-core -p catchup-watcher -p catchup-index -p catchup-imaging -p catchup-platform-win

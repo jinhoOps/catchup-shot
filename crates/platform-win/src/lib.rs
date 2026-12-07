@@ -1,0 +1,25 @@
+//! Windows 전용 연동: 파일 드래그 아웃, 클립보드 이미지, 탐색기에서 보기, 작업 표시줄 테마.
+//!
+//! `windows` 크레이트는 이 크레이트(와 `ocr`)에서만, `#[cfg(windows)]` 뒤에서만 씁니다.
+//! 다른 OS에서는 모든 함수가 [`PlatformError::Unsupported`]를 돌려주거나 기본값을 냅니다.
+
+pub mod clipboard;
+pub mod drag;
+pub mod shell;
+pub mod theme;
+
+/// 이 크레이트의 에러.
+#[derive(Debug, thiserror::Error)]
+pub enum PlatformError {
+    /// 이 OS에서는 지원하지 않습니다.
+    #[error("이 OS에서는 지원하지 않습니다")]
+    Unsupported,
+    /// 잘못된 입력(빈 이미지, 크기가 맞지 않는 버퍼 등).
+    #[error("잘못된 입력: {0}")]
+    InvalidInput(&'static str),
+    /// Win32/COM 호출 실패. 메시지에는 호출 이름과 HRESULT를 담습니다.
+    #[error("{0}")]
+    Os(String),
+}
+
+pub type Result<T> = std::result::Result<T, PlatformError>;

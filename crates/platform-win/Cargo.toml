@@ -1,0 +1,25 @@
+[package]
+name = "catchup-platform-win"
+description = "Windows integration for Catchup: drag out, clipboard, Explorer, taskbar theme"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+# Tauri가 이미 windows 0.62를 쓰므로 같은 버전을 맞춰 중복 빌드를 피합니다.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_System_Com",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_System_Registry",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+] }
