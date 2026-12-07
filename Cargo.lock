@@ -499,6 +499,7 @@ dependencies = [
  "catchup-core",
  "rusqlite",
  "rusqlite_migration",
+ "serde",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
