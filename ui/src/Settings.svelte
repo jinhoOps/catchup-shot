@@ -30,8 +30,10 @@
 
   let foldersMessage = $state<SectionMessage | null>(null);
   let behaviorMessage = $state<SectionMessage | null>(null);
+  let powerMessage = $state<SectionMessage | null>(null);
   let foldersBusy = $state(false);
   let miniPopupBusy = false;
+  let batterySaverBusy = false;
   let launchBusy = false;
 
   let folderList = $state<ReturnType<typeof FolderList>>();
@@ -118,6 +120,21 @@
     }
   }
 
+  async function setBatterySaver(on: boolean) {
+    if (!settings || batterySaverBusy) return;
+    batterySaverBusy = true;
+    powerMessage = null;
+    settings.batterySaver = on;
+    try {
+      await save({ batterySaver: on });
+    } catch (err) {
+      if (settings) settings.batterySaver = !on;
+      powerMessage = error(err, t.saveFailed);
+    } finally {
+      batterySaverBusy = false;
+    }
+  }
+
   async function setLaunch(on: boolean) {
     if (launchAtLogin === null || launchBusy) return;
     launchBusy = true;
@@ -162,6 +179,7 @@
       // 설정이 없으면 어느 쪽도 저장할 수 없습니다.
       foldersMessage = error(s.reason, t.loadFailed);
       behaviorMessage = error(s.reason, t.loadFailed);
+      powerMessage = error(s.reason, t.loadFailed);
     } else if (f.status === "rejected") {
       foldersMessage = error(f.reason, t.loadFailed);
     }
@@ -204,7 +222,7 @@
       </Section>
 
       <Section id="behavior" title={t.behaviorTitle} message={behaviorMessage}>
-        <!-- TODO(M6): 갤러리 단축키(kbd), 클립보드 캡처. TODO(M4/M5): "저장 공간과 전원" 섹션(WebP 옵트인, 배터리 절약). -->
+        <!-- TODO(M6): 갤러리 단축키(kbd), 클립보드 캡처. -->
         <ToggleRow
           id="mini-popup"
           label={t.miniPopup}
@@ -221,6 +239,18 @@
           checked={launchAtLogin ?? false}
           disabled={launchAtLogin === null}
           onchange={setLaunch}
+        />
+      </Section>
+
+      <Section id="storage-power" title={t.storagePowerTitle} message={powerMessage}>
+        <!-- TODO(M5): WebP 옵트인 스위치를 이 섹션 위쪽에 둡니다. -->
+        <ToggleRow
+          id="battery-saver"
+          label={t.batterySaver}
+          caption={t.batterySaverCaption}
+          checked={settings?.batterySaver ?? false}
+          disabled={settings === null}
+          onchange={setBatterySaver}
         />
       </Section>
     </div>
