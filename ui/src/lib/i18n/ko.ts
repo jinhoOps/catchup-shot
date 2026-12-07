@@ -7,7 +7,9 @@ export const ko = {
   freshToday: (n: number) => `새로 딴 스크린샷 ${n}`,
   emptyTitle: "아직 딴 스크린샷이 없어요.",
   emptyHint: "Win + Shift + S로 하나 찍어 보세요",
-  indexing: (done: number, total: number) => `불러오는 중 ${done}/${total}`,
+  /** `index:progress` = OCR 진행률 (DESIGN.md §2 "OCR 진행") */
+  ocrProgress: (done: number, total: number) => `글자 읽는 중 ${done}/${total}`,
+  ocrProgressLabel: "글자 읽기 진행률",
   loadFailed: "목록을 불러오지 못했어요",
   thumbLoading: "썸네일 준비 중",
   shotList: "스크린샷 목록",
@@ -22,6 +24,20 @@ export const ko = {
   hintReveal: "폴더에서 보기",
   hintDrag: "끌어서 바로 붙여넣기",
   openSettings: "설정",
+
+  // 검색 (DESIGN.md §6-2, §7)
+  search: {
+    label: "스크린샷 검색",
+    placeholder: "스크린샷 속 글자까지 찾아보세요",
+    clear: "검색어 지우기",
+    results: "검색 결과",
+    /** "**결제 완료**가 보이는 스크린샷 4개"에서 굵은 검색어 뒤에 붙는 부분. 조사는 받침에 따라 이/가. */
+    countTail: (particle: string, n: number) => `${particle} 보이는 스크린샷 ${n}개`,
+    /** DESIGN.md §2 "검색 결과 없음" */
+    empty: (query: string, particle: string) => `'${query}'${particle} 보이는 스크린샷이 없어요`,
+    failed: "검색하지 못했어요",
+    hintClear: "검색 지우기",
+  },
 
   // 설정 창 (DESIGN.md §6-4)
   settings: {

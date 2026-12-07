@@ -1,15 +1,19 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { copyPng, hideGallery, listShots, openSettings, reveal, startDrag } from "../api";
   import { groupByDay, insertionIndex } from "../format";
   import { ko } from "../i18n/ko";
   import { press } from "../motion";
-  import { nextId, type NavKey } from "../nav";
+  import { COLS, nextId, SEARCH_COLS, type NavGroup, type NavKey } from "../nav";
+  import { ShotSearch } from "../search/search.svelte";
+  import { subjectParticle } from "../search/text";
   import { showError, showToast } from "../toast.svelte";
   import { EVENTS, type IndexProgress, type ShotDto, type ShotRemoved } from "../types";
   import IconButton from "./IconButton.svelte";
   import Mark from "./Mark.svelte";
+  import OcrProgress from "./OcrProgress.svelte";
+  import SearchField from "./SearchField.svelte";
   import ShotCard from "./ShotCard.svelte";
   import Toast from "./Toast.svelte";
 
@@ -25,14 +29,30 @@
   let failed = $state(false);
   let progress = $state<IndexProgress | null>(null);
   let sentinel = $state<HTMLDivElement>();
+  let scroller = $state<HTMLDivElement>();
+  let searchInput = $state<HTMLInputElement>();
+
+  const finder = new ShotSearch();
 
   /** 선택된 카드. 처음에는 없고, ↓/→ 또는 클릭으로 고릅니다. */
   let selectedId = $state<number | null>(null);
 
   const groups = $derived(groupByDay(shots));
   const isEmpty = $derived(shots.length === 0 && !hasMore && !failed);
+
+  /** 검색 상태: 결과를 받은 뒤부터 날짜 그룹 대신 3열 결과를 보여 줍니다 (DESIGN.md §6-2). */
+  const results = $derived(finder.results);
+  const searching = $derived(results !== null);
+  /** 화살표 이동과 Enter가 보는 지금 화면의 카드 */
+  const navGroups = $derived<NavGroup[]>(results ? [{ items: results.items }] : groups);
+  const navCols = $derived(results ? SEARCH_COLS : COLS);
+  const visible = $derived(results ? results.items : shots);
+  /** 지금 화면에 있는 선택. 검색으로 가려진 카드는 선택이 아닌 것으로 봅니다. */
+  const activeId = $derived(
+    selectedId !== null && visible.some((s) => s.id === selectedId) ? selectedId : null,
+  );
   // 로빙 tabindex: 선택된 카드, 없으면 첫 카드만 Tab으로 들어올 수 있습니다.
-  const tabbableId = $derived(selectedId ?? shots[0]?.id ?? null);
+  const tabbableId = $derived(activeId ?? visible[0]?.id ?? null);
 
   const cardEl = (id: number) => document.getElementById(`shot-${id}`);
 
@@ -46,7 +66,9 @@
     const el = cardEl(id);
     if (!el) return;
     el.focus({ preventScroll: true });
-    el.scrollIntoView({ block: "nearest" });
+    // 맨 윗줄이면 위의 결과 줄이나 날짜 헤더까지 보이도록 끝까지 올립니다.
+    if (scroller && visible.findIndex((s) => s.id === id) < navCols) scroller.scrollTop = 0;
+    else el.scrollIntoView({ block: "nearest" });
   }
 
   async function copy(id: number, hideAfter = false) {
@@ -76,6 +98,28 @@
     }
   }
 
+  /** 검색창에 포커스. `selectAll`이면 다시 열었을 때 바로 새 검색어를 칠 수 있게 전체 선택합니다. */
+  function focusSearch(selectAll = false) {
+    const el = searchInput;
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    if (selectAll) el.select();
+    else el.setSelectionRange(el.value.length, el.value.length);
+  }
+
+  function clearSearch() {
+    finder.clear();
+    focusSearch();
+  }
+
+  /** Enter(복사 후 닫기) / Ctrl+Enter(폴더에서 보기) */
+  function activate(id: number, e: KeyboardEvent) {
+    e.preventDefault();
+    if (e.repeat) return;
+    if (e.ctrlKey) revealShot(id);
+    else copy(id, true);
+  }
+
   function isEditable(t: EventTarget | null) {
     return t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
   }
@@ -89,21 +133,54 @@
     openSettings().catch(showError);
   }
 
-  // DESIGN.md §8. Esc(창 닫기)는 App이 받습니다.
-  // TODO(M3): 글자 입력 → 검색창, 검색창에서 ↓ → 그리드. TODO(M3+): Space 미리보기, Ctrl+C 원본 복사.
-  function onKeydown(e: KeyboardEvent) {
-    if (e.defaultPrevented || e.isComposing || e.altKey || e.metaKey || isEditable(e.target)) return;
-    if (NAV_KEYS.has(e.key) && !e.ctrlKey && !e.shiftKey) {
-      const id = nextId(groups, selectedId, e.key as NavKey);
+  /** 다른 곳에 포커스가 있을 때 검색창으로 넘길 키: 글자 한 개, Backspace, IME 처리 중. Space는 미리보기 몫. */
+  const isTypingKey = (e: KeyboardEvent) =>
+    !e.ctrlKey &&
+    (e.key === "Backspace" || e.key === "Process" || ([...e.key].length === 1 && e.key !== " "));
+
+  // 검색창 키 (DESIGN.md §8): ↓ 그리드로, Enter 선택(없으면 첫 결과) 복사, Ctrl+Enter 폴더에서 보기.
+  function onSearchKeydown(e: KeyboardEvent) {
+    if (e.isComposing || e.altKey || e.metaKey) return;
+    if (e.key === "ArrowDown" && !e.ctrlKey && !e.shiftKey) {
+      const id = activeId ?? visible[0]?.id;
+      if (id === undefined) return;
       e.preventDefault();
-      if (id !== null) selectAndReveal(id);
+      selectAndReveal(id);
       return;
     }
-    if (e.key === "Enter" && !e.shiftKey && selectedId !== null && !isHeaderButton(e.target)) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      // 갤러리(검색어 없음)에서는 고른 카드가 있을 때만. 검색 중이면 맨 위 결과가 기본입니다.
+      const id = activeId ?? (searching ? visible[0]?.id : undefined);
+      if (id !== undefined) activate(id, e);
+    }
+  }
+
+  // DESIGN.md §8. TODO(M6): Space 미리보기, Ctrl+C 원본 복사.
+  function onKeydown(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.isComposing || e.altKey || e.metaKey) return;
+    // Esc: 검색어 지우기 → 창 닫기 (미리보기 닫기는 M6)
+    if (e.key === "Escape") {
       e.preventDefault();
-      if (e.repeat) return;
-      if (e.ctrlKey) revealShot(selectedId);
-      else copy(selectedId, true);
+      if (finder.query) clearSearch();
+      else hideGallery().catch(showError);
+      return;
+    }
+    if (isEditable(e.target)) return;
+    // 글자 입력 → 바로 검색: 포커스만 옮기면 이 키의 글자는 검색창에 들어갑니다.
+    if (isTypingKey(e)) {
+      focusSearch();
+      return;
+    }
+    if (NAV_KEYS.has(e.key) && !e.ctrlKey && !e.shiftKey) {
+      const id = nextId(navGroups, activeId, e.key as NavKey, navCols);
+      e.preventDefault();
+      // 맨 윗줄에서 ↑는 검색창으로 돌아갑니다.
+      if (e.key === "ArrowUp" && (id === null || id === activeId)) focusSearch();
+      else if (id !== null) selectAndReveal(id);
+      return;
+    }
+    if (e.key === "Enter" && !e.shiftKey && activeId !== null && !isHeaderButton(e.target)) {
+      activate(activeId, e);
     }
   }
 
@@ -147,17 +224,45 @@
   onMount(() => {
     const unlisten: Promise<UnlistenFn>[] = [
       listen<ShotDto>(EVENTS.shotNew, (e) => upsert(e.payload)),
-      listen<ShotDto>(EVENTS.shotUpdated, (e) => upsert(e.payload)),
+      listen<ShotDto>(EVENTS.shotUpdated, (e) => {
+        upsert(e.payload);
+        finder.update(e.payload);
+      }),
       listen<ShotRemoved>(EVENTS.shotRemoved, (e) => {
         shots = shots.filter((s) => s.id !== e.payload.id);
+        finder.remove(e.payload.id);
         if (selectedId === e.payload.id) selectedId = null;
       }),
       listen<IndexProgress>(EVENTS.indexProgress, (e) => {
         progress = e.payload.done < e.payload.total ? e.payload : null;
+        // 새로 읽은 스크린샷이 결과에 나타나도록 (1.5초에 한 번, 마지막 진행도 반영)
+        finder.refresh();
       }),
     ];
     loadMore();
-    return () => unlisten.forEach((p) => p.then((off) => off()));
+    focusSearch();
+    // 갤러리는 숨겼다가 다시 보여 줍니다. 다시 열 때마다 검색창으로 돌아옵니다 (DESIGN.md §6-1 자동 포커스).
+    const onWindowFocus = () => focusSearch(true);
+    window.addEventListener("focus", onWindowFocus);
+    return () => {
+      unlisten.forEach((p) => p.then((off) => off()));
+      window.removeEventListener("focus", onWindowFocus);
+      finder.dispose();
+    };
+  });
+
+  // 검색에 들어갈 때 갤러리 스크롤 위치를 기억했다가 검색어를 지우면 되돌립니다.
+  // 다른 검색어의 결과가 오면 맨 위부터 보여 줍니다(같은 검색어의 OCR 갱신은 그대로).
+  let galleryScroll = 0;
+  let shownQuery: string | null = null;
+  $effect.pre(() => {
+    const q = results?.query ?? null;
+    if (q === shownQuery || !scroller) return;
+    const el = scroller;
+    if (shownQuery === null) galleryScroll = el.scrollTop;
+    const target = q === null ? galleryScroll : 0;
+    shownQuery = q;
+    tick().then(() => (el.scrollTop = target));
   });
 
   // 목록 끝이 보이면 다음 페이지를 받습니다.
@@ -178,22 +283,67 @@
 
 <div class="relative flex h-screen flex-col">
   <header
-    class="flex h-[50px] shrink-0 items-center gap-2.5 border-b border-divider pr-2.5 pl-4"
+    class="flex h-[52px] shrink-0 items-center gap-3 border-b border-divider pr-2.5 pl-4"
     data-tauri-drag-region
   >
     <Mark size={22} />
-    <span class="flex-1" data-tauri-drag-region></span>
-    {#if progress}
-      <span class="text-xs text-text-muted tabular-nums">
-        {ko.indexing(progress.done, progress.total)}
-      </span>
-    {/if}
+    <SearchField
+      bind:value={finder.query}
+      bind:input={searchInput}
+      oninput={() => finder.changed()}
+      onclear={clearSearch}
+      onkeydown={onSearchKeydown}
+    />
     <IconButton icon="settings" label={ko.openSettings} onclick={openSettingsWindow} />
   </header>
 
   <main class="relative min-h-0 flex-1">
-    <div class="h-full overflow-y-auto px-4 pt-3 pb-14">
-      {#if isEmpty}
+    <div bind:this={scroller} class="h-full overflow-y-auto px-4 pt-3 pb-14">
+      {#if results}
+        {@const particle = subjectParticle(results.query)}
+        {#if results.failed}
+          <p class="m-0 text-xs text-tomato-text">{ko.search.failed}</p>
+        {:else if results.items.length === 0}
+          <div class="flex h-full flex-col items-center justify-center gap-3 text-center">
+            <p class="m-0 text-text-muted">{ko.search.empty(results.query, particle)}</p>
+            {#if progress}
+              <OcrProgress done={progress.done} total={progress.total} />
+            {/if}
+          </div>
+        {:else}
+          <!-- 결과 줄: "**결제 완료**가 보이는 스크린샷 4개" + OCR 진행 (DESIGN.md §6-2) -->
+          <div class="mb-3 flex min-h-[18px] items-center gap-2.5 text-xs text-text-muted">
+            <p class="m-0 min-w-0 truncate" role="status">
+              <strong class="font-bold text-text">{results.query}</strong>{ko.search.countTail(
+                particle,
+                results.items.length,
+              )}
+            </p>
+            {#if progress}
+              <span class="ml-auto"><OcrProgress done={progress.done} total={progress.total} /></span>
+            {/if}
+          </div>
+          <div
+            role="listbox"
+            aria-label={ko.search.results}
+            aria-orientation="vertical"
+            class="-mx-1 grid grid-cols-3 gap-x-3 gap-y-3.5 px-1"
+          >
+            {#each results.items as shot (shot.id)}
+              <ShotCard
+                {shot}
+                query={results.query}
+                selected={shot.id === activeId}
+                tabbable={shot.id === tabbableId}
+                onselect={select}
+                oncopy={(id) => copy(id)}
+                onactivate={(id) => copy(id)}
+                ondrag={drag}
+              />
+            {/each}
+          </div>
+        {/if}
+      {:else if isEmpty}
         <div class="flex h-full flex-col items-center justify-center gap-3 text-center">
           <div class="flex items-center gap-2">
             <Mark size={28} />
@@ -225,7 +375,7 @@
                 {#each group.items as shot (shot.id)}
                   <ShotCard
                     {shot}
-                    selected={shot.id === selectedId}
+                    selected={shot.id === activeId}
                     tabbable={shot.id === tabbableId}
                     onselect={select}
                     oncopy={(id) => copy(id)}
@@ -255,9 +405,19 @@
       <span aria-hidden="true">·</span>
       <kbd>Ctrl</kbd><kbd>Enter</kbd>
       {ko.hintReveal}
-      <!-- TODO(M3+): Space 미리보기 힌트는 미리보기를 만들 때 넣습니다. -->
+      {#if searching}
+        <span aria-hidden="true">·</span>
+        <kbd>Esc</kbd>
+        {ko.search.hintClear}
+      {/if}
+      <!-- TODO(M6): Space 미리보기 힌트는 미리보기를 만들 때 넣습니다. -->
     </span>
-    <span class="ml-auto truncate">{ko.hintDrag}</span>
+    <!-- OCR 진행은 검색 중이면 결과 줄에, 아니면 여기(끌기 힌트 자리)에 둡니다. -->
+    {#if progress && !searching}
+      <span class="ml-auto"><OcrProgress done={progress.done} total={progress.total} /></span>
+    {:else}
+      <span class="ml-auto truncate">{ko.hintDrag}</span>
+    {/if}
   </footer>
 
   <Toast />

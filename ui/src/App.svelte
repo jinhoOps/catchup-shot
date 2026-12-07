@@ -1,13 +1,7 @@
 <script lang="ts">
-  import { hideGallery } from "./lib/api";
+  // Esc(검색어 지우기 → 창 닫기)는 Gallery가 받습니다 (DESIGN.md §8).
   import Gallery from "./lib/components/Gallery.svelte";
-
-  function onKeydown(e: KeyboardEvent) {
-    if (e.key === "Escape") hideGallery();
-  }
 </script>
-
-<svelte:window onkeydown={onKeydown} />
 
 <div class="window-enter h-screen">
   <Gallery />
