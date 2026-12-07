@@ -13,6 +13,8 @@ export interface ShotDto {
   usedAt: number | null;
   /** 새 항목 배지 표시 여부 (사용하지 않았고 24시간 이내) */
   isNew: boolean;
+  /** 검색 결과에서만: 검색어가 들어 있는 OCR 문구 한 줄. 목록과 이벤트에서는 null */
+  snippet: string | null;
 }
 
 /** Rust `catchup_core::Settings` (camelCase). */
@@ -37,6 +39,7 @@ export interface Page<T> {
   nextCursor: number | null;
 }
 
+/** `index:progress`: OCR(글자 읽기) 진행률. 대기열이 비면 done === total. */
 export interface IndexProgress {
   done: number;
   total: number;

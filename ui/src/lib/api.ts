@@ -35,3 +35,6 @@ export const setLaunchAtLogin = (on: boolean) => invoke<void>("set_launch_at_log
 
 /** 실제로 감시 중인 폴더와 상태(설정이 비어 있으면 기본 Screenshots 폴더 하나). */
 export const getWatchFolders = () => invoke<WatchFolder[]>("get_watch_folders");
+
+/** OCR 텍스트 검색. 결과는 최신순이고 각 항목에 snippet이 채워집니다. */
+export const search = (query: string, limit: number) => invoke<ShotDto[]>("search", { query, limit });

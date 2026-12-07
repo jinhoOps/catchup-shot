@@ -59,6 +59,7 @@ export function installMock(params: URLSearchParams) {
       thumbPath: k === 1 ? null : thumb(id), // 하나는 스켈레톤 상태
       usedAt: null,
       isNew: k < 3,
+      snippet: null,
     };
   });
 
@@ -153,6 +154,7 @@ function installPopupMock(shots: ShotDto[], params: URLSearchParams) {
         thumbPath: null,
         usedAt: null,
         isNew: true,
+        snippet: null,
       };
       shots.unshift(shot);
       void emit(EVENTS.shotNew, { ...shot }).then(() => lateThumb(shot, 600));

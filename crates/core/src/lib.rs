@@ -73,6 +73,8 @@ pub struct ShotDto {
     pub used_at: Option<i64>,
     /// 새 항목 배지를 보일지. [`is_new`]로 계산합니다.
     pub is_new: bool,
+    /// 검색 결과에서만 채우는, 검색어가 들어 있는 OCR 문구 한 줄(DESIGN.md §6-2). 목록과 이벤트에서는 `None`.
+    pub snippet: Option<String>,
 }
 
 /// 새 항목으로 보는 기간. 이보다 오래된 스크린샷에는 배지를 달지 않습니다.
@@ -190,6 +192,7 @@ mod tests {
                 thumb_path: None,
                 used_at: None,
                 is_new: true,
+                snippet: None,
             }],
             next_cursor: Some(1),
         };

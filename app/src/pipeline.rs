@@ -440,6 +440,7 @@ fn start_watcher(folders: &[PathBuf], tx: &Sender<Msg>) -> Option<ShotWatcher> {
 pub fn to_dto(shot: &Shot) -> ShotDto {
     ShotDto {
         is_new: catchup_core::is_new(shot.created_at, shot.used_at, now_ms()),
+        snippet: None,
         id: shot.id,
         path: shot.path.to_string_lossy().into_owned(),
         file_name: shot
