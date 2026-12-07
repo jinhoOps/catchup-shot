@@ -1,1 +1,387 @@
-//! SQLite, 마이그레이션, FTS 검색. (M1 — 구현 예정)
+//! SQLite 저장소, 마이그레이션, OCR 텍스트 전문 검색.
+//!
+//! 검색은 FTS5 `trigram` 토크나이저를 써서 띄어쓰기 없는 한국어도 부분 문자열로 찾습니다.
+//! trigram은 3글자 미만을 색인하지 못하므로 1–2글자 질의는 `LIKE`로 대신합니다.
+
+mod model;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use rusqlite::types::Type;
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite_migration::{M, Migrations};
+
+pub use model::{Cursor, NewShot, OcrStatus, Page, Shot};
+use model::{source_from_str, source_to_str};
+
+/// 잠긴 DB를 기다리는 최대 시간.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 이 길이(글자 수) 이상인 질의는 FTS5로, 미만은 `LIKE`로 찾습니다.
+const FTS_MIN_CHARS: usize = 3;
+
+const SHOT_COLUMNS: &str = "id, folder_id, path, source, created_at, width, height, bytes, \
+     hash, format, thumb_path, ocr_status, ocr_text, used_at";
+
+/// 이 크레이트의 오류.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("SQLite 오류: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("마이그레이션 실패: {0}")]
+    Migration(#[from] rusqlite_migration::Error),
+    #[error("UTF-8로 표현할 수 없는 경로는 저장할 수 없습니다: {0:?}")]
+    NonUtf8Path(PathBuf),
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// 스키마 마이그레이션 목록. 순서를 바꾸거나 기존 항목을 고치지 말고 뒤에 추가만 합니다.
+fn migrations() -> Migrations<'static> {
+    Migrations::new(vec![M::up(include_str!("migrations/0001_init.sql"))])
+}
+
+/// 스크린샷 색인. 내부에서 연결 하나를 `Mutex`로 감싸므로 `Send + Sync`이고 스레드 간에 공유할 수 있습니다.
+#[derive(Debug)]
+pub struct Index {
+    conn: Mutex<Connection>,
+}
+
+impl Index {
+    /// 파일 DB를 열고(없으면 만들고) 마이그레이션을 최신으로 올립니다.
+    pub fn open(path: &Path) -> Result<Self> {
+        Self::init(Connection::open(path)?)
+    }
+
+    /// 메모리 DB를 열고 마이그레이션합니다. 테스트용.
+    pub fn open_in_memory() -> Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(mut conn: Connection) -> Result<Self> {
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        // 메모리 DB는 WAL을 지원하지 않아 "memory"가 돌아오지만 오류는 아닙니다.
+        let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        migrations().to_latest(&mut conn)?;
+        tracing::debug!(journal_mode = %mode, "index opened");
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    /// 연결을 잠급니다. 다른 스레드가 패닉해 잠금이 오염돼도 SQLite 상태는 일관되므로 그대로 씁니다.
+    fn conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 감시 폴더를 등록하고 id를 돌려줍니다. 이미 있으면 기존 id(`enabled`는 그대로).
+    pub fn upsert_folder(&self, path: &Path) -> Result<i64> {
+        let path = path_str(path)?;
+        let conn = self.conn();
+        let id = conn
+            .prepare_cached(
+                "INSERT INTO folders (path) VALUES (?1)
+                 ON CONFLICT(path) DO UPDATE SET path = excluded.path
+                 RETURNING id",
+            )?
+            .query_row([path], |r| r.get(0))?;
+        Ok(id)
+    }
+
+    /// 스크린샷을 추가합니다. 같은 `path`가 이미 있으면 오류 없이 기존 행을 돌려줍니다.
+    pub fn insert_shot(&self, new: &NewShot) -> Result<Shot> {
+        let path = path_str(&new.path)?;
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let inserted = tx
+            .prepare_cached(
+                "INSERT INTO shots
+                   (folder_id, path, source, created_at, width, height, bytes, hash, format)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(path) DO NOTHING",
+            )?
+            .execute(params![
+                new.folder_id,
+                path,
+                source_to_str(new.source),
+                new.created_at,
+                new.width,
+                new.height,
+                new.bytes,
+                new.hash,
+                new.format,
+            ])?;
+        if inserted == 0 {
+            tracing::debug!(path, "shot already indexed");
+        }
+        let shot = tx
+            .prepare_cached(&format!("SELECT {SHOT_COLUMNS} FROM shots WHERE path = ?1"))?
+            .query_row([path], shot_from_row)?;
+        tx.commit()?;
+        Ok(shot)
+    }
+
+    /// id로 스크린샷 하나를 찾습니다.
+    pub fn get_shot(&self, id: i64) -> Result<Option<Shot>> {
+        let conn = self.conn();
+        let shot = conn
+            .prepare_cached(&format!("SELECT {SHOT_COLUMNS} FROM shots WHERE id = ?1"))?
+            .query_row([id], shot_from_row)
+            .optional()?;
+        Ok(shot)
+    }
+
+    /// 경로로 스크린샷을 지웁니다. 지운 행이 있으면 `true`.
+    pub fn remove_by_path(&self, path: &Path) -> Result<bool> {
+        let path = path_str(path)?;
+        let n = self
+            .conn()
+            .prepare_cached("DELETE FROM shots WHERE path = ?1")?
+            .execute([path])?;
+        Ok(n > 0)
+    }
+
+    /// 파일 이름 변경을 반영합니다. `from`이 색인에 있으면 `true`.
+    ///
+    /// `to`에 이미 다른 행이 있으면 그 파일은 덮어써진 것이므로 기존 행을 지우고 옮깁니다.
+    pub fn rename_path(&self, from: &Path, to: &Path) -> Result<bool> {
+        let from = path_str(from)?;
+        let to = path_str(to)?;
+        let conn = self.conn();
+        if from == to {
+            let exists = conn
+                .prepare_cached("SELECT 1 FROM shots WHERE path = ?1")?
+                .exists([from])?;
+            return Ok(exists);
+        }
+        let tx = conn.unchecked_transaction()?;
+        let exists = tx
+            .prepare_cached("SELECT 1 FROM shots WHERE path = ?1")?
+            .exists([from])?;
+        if !exists {
+            return Ok(false);
+        }
+        let replaced = tx
+            .prepare_cached("DELETE FROM shots WHERE path = ?1")?
+            .execute([to])?;
+        if replaced > 0 {
+            tracing::debug!(from, to, "rename replaced an indexed shot");
+        }
+        tx.prepare_cached("UPDATE shots SET path = ?2 WHERE path = ?1")?
+            .execute([from, to])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// 썸네일 경로를 기록합니다. 행이 있으면 `true`.
+    pub fn set_thumb(&self, id: i64, thumb_path: &Path) -> Result<bool> {
+        let thumb = path_str(thumb_path)?;
+        let n = self
+            .conn()
+            .prepare_cached("UPDATE shots SET thumb_path = ?2 WHERE id = ?1")?
+            .execute(params![id, thumb])?;
+        Ok(n > 0)
+    }
+
+    /// OCR 상태와 텍스트를 함께 기록합니다. FTS 색인은 트리거가 갱신합니다. 행이 있으면 `true`.
+    pub fn set_ocr(&self, id: i64, status: OcrStatus, text: Option<&str>) -> Result<bool> {
+        let n = self
+            .conn()
+            .prepare_cached("UPDATE shots SET ocr_status = ?2, ocr_text = ?3 WHERE id = ?1")?
+            .execute(params![id, status, text])?;
+        Ok(n > 0)
+    }
+
+    /// 마지막 사용 시각(unix ms)을 기록합니다. 행이 있으면 `true`.
+    pub fn mark_used(&self, id: i64, ts_ms: i64) -> Result<bool> {
+        let n = self
+            .conn()
+            .prepare_cached("UPDATE shots SET used_at = ?2 WHERE id = ?1")?
+            .execute([id, ts_ms])?;
+        Ok(n > 0)
+    }
+
+    /// OCR 대기 중인 스크린샷을 최신순으로 최대 `limit`개 돌려줍니다.
+    pub fn pending_ocr(&self, limit: u32) -> Result<Vec<Shot>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT {SHOT_COLUMNS} FROM shots
+             WHERE ocr_status = 0 OR ocr_status IS NULL
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?1"
+        ))?;
+        let rows = stmt.query_map([limit], shot_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// 최신순 목록 한 페이지. `(created_at, id)` 키셋 페이지네이션이라 `created_at`이 같은 행도
+    /// 빠지거나 겹치지 않습니다. 첫 페이지는 `cursor = None`, 다음 페이지는 받은 `next_cursor`를 넘깁니다.
+    pub fn list_shots(&self, cursor: Option<Cursor>, limit: u32) -> Result<Page> {
+        if limit == 0 {
+            return Ok(Page {
+                items: Vec::new(),
+                next_cursor: None,
+            });
+        }
+        // 한 행 더 읽어 다음 페이지가 있는지 판단합니다.
+        let fetch = i64::from(limit) + 1;
+        let conn = self.conn();
+        let mut items: Vec<Shot> = match cursor {
+            None => {
+                let mut stmt = conn.prepare_cached(&format!(
+                    "SELECT {SHOT_COLUMNS} FROM shots
+                     ORDER BY created_at DESC, id DESC
+                     LIMIT ?1"
+                ))?;
+                stmt.query_map([fetch], shot_from_row)?
+                    .collect::<rusqlite::Result<_>>()?
+            }
+            Some(c) => {
+                let mut stmt = conn.prepare_cached(&format!(
+                    "SELECT {SHOT_COLUMNS} FROM shots
+                     WHERE created_at < ?1 OR (created_at = ?1 AND id < ?2)
+                     ORDER BY created_at DESC, id DESC
+                     LIMIT ?3"
+                ))?;
+                stmt.query_map([c.created_at, c.id, fetch], shot_from_row)?
+                    .collect::<rusqlite::Result<_>>()?
+            }
+        };
+        let next_cursor = if items.len() > limit as usize {
+            items.truncate(limit as usize);
+            items.last().map(Cursor::from)
+        } else {
+            None
+        };
+        Ok(Page { items, next_cursor })
+    }
+
+    /// OCR 텍스트 검색. 결과는 최신순이며 중복이 없습니다.
+    ///
+    /// 앞뒤 공백을 뺀 질의가 3글자 이상이면 FTS5 구문(phrase) 검색, 1–2글자면 `LIKE` 부분 일치,
+    /// 비어 있으면 빈 결과입니다. 질의의 특수문자는 모두 이스케이프하므로 문법 오류가 나지 않습니다.
+    pub fn search(&self, query: &str, limit: u32) -> Result<Vec<Shot>> {
+        let q = query.trim();
+        if q.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn();
+        let shots = if q.chars().count() >= FTS_MIN_CHARS {
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT {SHOT_COLUMNS} FROM shots
+                 WHERE id IN (SELECT rowid FROM shots_fts WHERE shots_fts MATCH ?1)
+                 ORDER BY created_at DESC, id DESC
+                 LIMIT ?2"
+            ))?;
+            stmt.query_map(params![fts_phrase(q), limit], shot_from_row)?
+                .collect::<rusqlite::Result<_>>()?
+        } else {
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT {SHOT_COLUMNS} FROM shots
+                 WHERE ocr_text LIKE ?1 ESCAPE '\\'
+                 ORDER BY created_at DESC, id DESC
+                 LIMIT ?2"
+            ))?;
+            stmt.query_map(params![like_pattern(q), limit], shot_from_row)?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        Ok(shots)
+    }
+}
+
+/// 경로를 DB에 저장할 문자열로 바꿉니다.
+fn path_str(path: &Path) -> Result<&str> {
+    path.to_str()
+        .ok_or_else(|| Error::NonUtf8Path(path.to_path_buf()))
+}
+
+/// 질의를 FTS5 구문 하나로 감쌉니다. 안쪽 큰따옴표는 두 번 써서 이스케이프합니다.
+fn fts_phrase(q: &str) -> String {
+    format!("\"{}\"", q.replace('"', "\"\""))
+}
+
+/// `LIKE ... ESCAPE '\'`용 부분 일치 패턴. `\`, `%`, `_`를 이스케이프합니다.
+fn like_pattern(q: &str) -> String {
+    let mut out = String::with_capacity(q.len() + 2);
+    out.push('%');
+    for ch in q.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out.push('%');
+    out
+}
+
+fn shot_from_row(row: &Row<'_>) -> rusqlite::Result<Shot> {
+    let source: String = row.get(3)?;
+    let source = source_from_str(&source).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            3,
+            Type::Text,
+            format!("알 수 없는 source 값: {source:?}").into(),
+        )
+    })?;
+    Ok(Shot {
+        id: row.get(0)?,
+        folder_id: row.get(1)?,
+        path: PathBuf::from(row.get::<_, String>(2)?),
+        source,
+        created_at: row.get(4)?,
+        width: row.get(5)?,
+        height: row.get(6)?,
+        bytes: row.get(7)?,
+        hash: row.get(8)?,
+        format: row.get(9)?,
+        thumb_path: row.get::<_, Option<String>>(10)?.map(PathBuf::from),
+        ocr_status: row.get(11)?,
+        ocr_text: row.get(12)?,
+        used_at: row.get(13)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrations_are_valid() {
+        assert!(migrations().validate().is_ok());
+    }
+
+    #[test]
+    fn fts_phrase_doubles_quotes() {
+        assert_eq!(fts_phrase("abc"), "\"abc\"");
+        assert_eq!(fts_phrase("a\"b"), "\"a\"\"b\"");
+    }
+
+    #[test]
+    fn like_pattern_escapes_wildcards() {
+        assert_eq!(like_pattern("결제"), "%결제%");
+        assert_eq!(like_pattern("%_"), "%\\%\\_%");
+        assert_eq!(like_pattern("a\\"), "%a\\\\%");
+    }
+
+    #[test]
+    fn ocr_status_round_trips() {
+        for s in [
+            OcrStatus::Pending,
+            OcrStatus::Done,
+            OcrStatus::Failed,
+            OcrStatus::Skipped,
+        ] {
+            assert_eq!(OcrStatus::from_i64(s.as_i64()), Some(s));
+        }
+        assert_eq!(OcrStatus::from_i64(4), None);
+    }
+
+    #[test]
+    fn index_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Index>();
+    }
+}

@@ -1,0 +1,361 @@
+//! `catchup-index` 통합 테스트.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use catchup_core::ShotSource;
+use catchup_index::{Cursor, Index, NewShot, OcrStatus, Shot};
+
+fn shot(path: &str, created_at: i64) -> NewShot {
+    NewShot::new(PathBuf::from(path), ShotSource::File, created_at)
+}
+
+fn add_with_text(index: &Index, path: &str, created_at: i64, text: &str) -> Shot {
+    let s = index.insert_shot(&shot(path, created_at)).unwrap();
+    assert!(index.set_ocr(s.id, OcrStatus::Done, Some(text)).unwrap());
+    s
+}
+
+fn ids(shots: &[Shot]) -> Vec<i64> {
+    shots.iter().map(|s| s.id).collect()
+}
+
+#[test]
+fn fresh_db_migrates_and_reopen_is_noop() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("catchup.db");
+
+    let first_id = {
+        let index = Index::open(&db).unwrap();
+        index.insert_shot(&shot("C:/s/a.png", 1)).unwrap().id
+    };
+
+    // 다시 열어도 마이그레이션이 다시 돌지 않고 데이터가 그대로 남아야 합니다.
+    let index = Index::open(&db).unwrap();
+    let got = index.get_shot(first_id).unwrap().unwrap();
+    assert_eq!(got.path, Path::new("C:/s/a.png"));
+    drop(index);
+
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 1);
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+}
+
+#[test]
+fn insert_shot_round_trips_all_fields() {
+    let index = Index::open_in_memory().unwrap();
+    let folder = index.upsert_folder(Path::new("C:/shots")).unwrap();
+    assert_eq!(index.upsert_folder(Path::new("C:/shots")).unwrap(), folder);
+    assert_ne!(index.upsert_folder(Path::new("D:/other")).unwrap(), folder);
+
+    let new = NewShot {
+        folder_id: Some(folder),
+        path: PathBuf::from("C:/shots/x.png"),
+        source: ShotSource::Clipboard,
+        created_at: 1_700_000_000_000,
+        width: Some(1920),
+        height: Some(1080),
+        bytes: Some(123_456),
+        hash: Some(vec![7; 32]),
+        format: Some("png".to_owned()),
+    };
+    let s = index.insert_shot(&new).unwrap();
+    assert_eq!(s.folder_id, Some(folder));
+    assert_eq!(s.source, ShotSource::Clipboard);
+    assert_eq!(s.width, Some(1920));
+    assert_eq!(s.height, Some(1080));
+    assert_eq!(s.bytes, Some(123_456));
+    assert_eq!(s.hash.as_deref(), Some(&[7u8; 32][..]));
+    assert_eq!(s.format.as_deref(), Some("png"));
+    assert_eq!(s.ocr_status, OcrStatus::Pending);
+    assert_eq!(s.thumb_path, None);
+    assert_eq!(s.used_at, None);
+
+    assert!(
+        index
+            .set_thumb(s.id, Path::new("C:/thumbs/1.webp"))
+            .unwrap()
+    );
+    assert!(index.mark_used(s.id, 42).unwrap());
+    let got = index.get_shot(s.id).unwrap().unwrap();
+    assert_eq!(
+        got.thumb_path.as_deref(),
+        Some(Path::new("C:/thumbs/1.webp"))
+    );
+    assert_eq!(got.used_at, Some(42));
+
+    assert!(!index.set_thumb(9999, Path::new("x")).unwrap());
+    assert!(!index.mark_used(9999, 1).unwrap());
+    assert!(!index.set_ocr(9999, OcrStatus::Done, None).unwrap());
+    assert!(index.get_shot(9999).unwrap().is_none());
+}
+
+#[test]
+fn duplicate_path_insert_returns_same_row() {
+    let index = Index::open_in_memory().unwrap();
+    let a = index.insert_shot(&shot("C:/s/a.png", 10)).unwrap();
+    let b = index.insert_shot(&shot("C:/s/a.png", 99)).unwrap();
+    assert_eq!(a.id, b.id);
+    // 기존 행을 그대로 돌려주므로 새 값으로 덮어쓰지 않습니다.
+    assert_eq!(b.created_at, 10);
+}
+
+#[test]
+fn pagination_with_duplicate_created_at() {
+    let index = Index::open_in_memory().unwrap();
+    // 25행, created_at은 5개씩 같은 값.
+    for i in 0..25 {
+        index
+            .insert_shot(&shot(&format!("C:/s/{i:02}.png"), 1_000 + (i / 5)))
+            .unwrap();
+    }
+
+    let mut all = Vec::new();
+    let mut cursor: Option<Cursor> = None;
+    let mut pages = 0;
+    loop {
+        let page = index.list_shots(cursor, 10).unwrap();
+        pages += 1;
+        assert!(page.items.len() <= 10);
+        all.extend(page.items);
+        match page.next_cursor {
+            Some(c) => cursor = Some(c),
+            None => break,
+        }
+        assert!(pages < 10, "pagination did not terminate");
+    }
+    assert_eq!(pages, 3);
+    assert_eq!(all.len(), 25);
+
+    let unique: HashSet<i64> = all.iter().map(|s| s.id).collect();
+    assert_eq!(unique.len(), 25);
+
+    // (created_at, id) 내림차순.
+    for w in all.windows(2) {
+        assert!((w[0].created_at, w[0].id) > (w[1].created_at, w[1].id));
+    }
+}
+
+#[test]
+fn exact_page_size_has_no_trailing_cursor() {
+    let index = Index::open_in_memory().unwrap();
+    for i in 0..10 {
+        index
+            .insert_shot(&shot(&format!("C:/s/{i}.png"), i))
+            .unwrap();
+    }
+    let page = index.list_shots(None, 10).unwrap();
+    assert_eq!(page.items.len(), 10);
+    assert_eq!(page.next_cursor, None);
+    assert!(index.list_shots(None, 0).unwrap().items.is_empty());
+}
+
+#[test]
+fn korean_search_fts_and_like() {
+    let index = Index::open_in_memory().unwrap();
+    let s = add_with_text(&index, "C:/s/receipt.png", 1, "결제완료 영수증");
+    add_with_text(&index, "C:/s/other.png", 2, "hello world");
+
+    assert_eq!(ids(&index.search("결제완", 10).unwrap()), vec![s.id]); // FTS
+    assert_eq!(ids(&index.search("결제", 10).unwrap()), vec![s.id]); // LIKE
+    assert_eq!(ids(&index.search("영수증", 10).unwrap()), vec![s.id]);
+    assert_eq!(ids(&index.search("  영수증  ", 10).unwrap()), vec![s.id]);
+    assert!(index.search("없음", 10).unwrap().is_empty());
+    assert!(index.search("", 10).unwrap().is_empty());
+    assert!(index.search("   ", 10).unwrap().is_empty());
+}
+
+#[test]
+fn search_results_are_newest_first_and_limited() {
+    let index = Index::open_in_memory().unwrap();
+    let old = add_with_text(&index, "C:/s/1.png", 100, "영수증 하나");
+    let new = add_with_text(&index, "C:/s/2.png", 200, "영수증 영수증 둘");
+    let mid = add_with_text(&index, "C:/s/3.png", 150, "또 영수증");
+
+    assert_eq!(
+        ids(&index.search("영수증", 10).unwrap()),
+        vec![new.id, mid.id, old.id]
+    );
+    assert_eq!(
+        ids(&index.search("영수", 10).unwrap()),
+        vec![new.id, mid.id, old.id]
+    );
+    assert_eq!(
+        ids(&index.search("영수증", 2).unwrap()),
+        vec![new.id, mid.id]
+    );
+}
+
+#[test]
+fn updating_ocr_text_updates_search() {
+    let index = Index::open_in_memory().unwrap();
+    let s = add_with_text(&index, "C:/s/a.png", 1, "결제완료 영수증");
+    assert_eq!(ids(&index.search("영수증", 10).unwrap()), vec![s.id]);
+
+    index
+        .set_ocr(s.id, OcrStatus::Done, Some("배송 조회"))
+        .unwrap();
+    assert!(index.search("영수증", 10).unwrap().is_empty());
+    assert!(index.search("결제", 10).unwrap().is_empty());
+    assert_eq!(ids(&index.search("배송 조회", 10).unwrap()), vec![s.id]);
+
+    index.set_ocr(s.id, OcrStatus::Failed, None).unwrap();
+    assert!(index.search("배송 조회", 10).unwrap().is_empty());
+}
+
+#[test]
+fn remove_by_path_removes_from_search() {
+    let index = Index::open_in_memory().unwrap();
+    let s = add_with_text(&index, "C:/s/a.png", 1, "결제완료 영수증");
+    assert!(index.remove_by_path(Path::new("C:/s/a.png")).unwrap());
+    assert!(!index.remove_by_path(Path::new("C:/s/a.png")).unwrap());
+    assert!(index.get_shot(s.id).unwrap().is_none());
+    assert!(index.search("영수증", 10).unwrap().is_empty());
+    assert!(index.search("결제", 10).unwrap().is_empty());
+
+    // FTS 인덱스가 깨지지 않았는지 확인합니다.
+    let other = add_with_text(&index, "C:/s/b.png", 2, "영수증 다시");
+    assert_eq!(ids(&index.search("영수증", 10).unwrap()), vec![other.id]);
+}
+
+#[test]
+fn special_characters_do_not_error() {
+    let index = Index::open_in_memory().unwrap();
+    let s = add_with_text(&index, "C:/s/a.png", 1, r#"100% "quoted" a_b c\d"#);
+    add_with_text(&index, "C:/s/b.png", 2, "100 percent axb");
+
+    for q in [
+        "\"",
+        "\"\"",
+        "\"\"\"",
+        "%",
+        "_",
+        "%%",
+        "__",
+        "\\",
+        "a\"b",
+        "OR",
+        "a*",
+        "NEAR(",
+        "-x",
+        "\"quoted\"",
+        "'; DROP TABLE shots; --",
+    ] {
+        index.search(q, 10).unwrap();
+    }
+
+    // 와일드카드가 아니라 글자 그대로 매칭돼야 합니다.
+    assert_eq!(ids(&index.search("%", 10).unwrap()), vec![s.id]);
+    assert_eq!(ids(&index.search("_", 10).unwrap()), vec![s.id]);
+    assert_eq!(ids(&index.search("a_", 10).unwrap()), vec![s.id]);
+    assert_eq!(ids(&index.search("\\", 10).unwrap()), vec![s.id]);
+    assert_eq!(ids(&index.search("0% \"q", 10).unwrap()), vec![s.id]);
+    assert_eq!(ids(&index.search("\"quoted\"", 10).unwrap()), vec![s.id]);
+}
+
+#[test]
+fn rename_path_moves_row_and_replaces_target() {
+    let index = Index::open_in_memory().unwrap();
+    let a = add_with_text(&index, "C:/s/a.png", 1, "영수증");
+    let b = index.insert_shot(&shot("C:/s/b.png", 2)).unwrap();
+
+    assert!(
+        index
+            .rename_path(Path::new("C:/s/a.png"), Path::new("C:/s/c.png"))
+            .unwrap()
+    );
+    let got = index.get_shot(a.id).unwrap().unwrap();
+    assert_eq!(got.path, Path::new("C:/s/c.png"));
+    assert_eq!(ids(&index.search("영수증", 10).unwrap()), vec![a.id]);
+
+    assert!(
+        !index
+            .rename_path(Path::new("C:/s/missing.png"), Path::new("C:/s/z.png"))
+            .unwrap()
+    );
+    assert!(
+        index
+            .rename_path(Path::new("C:/s/c.png"), Path::new("C:/s/c.png"))
+            .unwrap()
+    );
+
+    // 덮어쓰기 rename: 대상 경로의 기존 행은 지워집니다.
+    assert!(
+        index
+            .rename_path(Path::new("C:/s/c.png"), Path::new("C:/s/b.png"))
+            .unwrap()
+    );
+    assert!(index.get_shot(b.id).unwrap().is_none());
+    let got = index.get_shot(a.id).unwrap().unwrap();
+    assert_eq!(got.path, Path::new("C:/s/b.png"));
+    assert_eq!(ids(&index.search("영수증", 10).unwrap()), vec![a.id]);
+}
+
+#[test]
+fn pending_ocr_lists_only_pending_newest_first() {
+    let index = Index::open_in_memory().unwrap();
+    let a = index.insert_shot(&shot("C:/s/a.png", 1)).unwrap();
+    let b = index.insert_shot(&shot("C:/s/b.png", 2)).unwrap();
+    let c = index.insert_shot(&shot("C:/s/c.png", 3)).unwrap();
+    index
+        .set_ocr(b.id, OcrStatus::Done, Some("텍스트"))
+        .unwrap();
+
+    assert_eq!(ids(&index.pending_ocr(10).unwrap()), vec![c.id, a.id]);
+    assert_eq!(ids(&index.pending_ocr(1).unwrap()), vec![c.id]);
+
+    index.set_ocr(a.id, OcrStatus::Skipped, None).unwrap();
+    index.set_ocr(c.id, OcrStatus::Failed, None).unwrap();
+    assert!(index.pending_ocr(10).unwrap().is_empty());
+    assert_eq!(
+        index.get_shot(a.id).unwrap().unwrap().ocr_status,
+        OcrStatus::Skipped
+    );
+}
+
+#[test]
+fn shot_and_page_are_serde() {
+    let index = Index::open_in_memory().unwrap();
+    let s = index.insert_shot(&shot("C:/s/a.png", 1)).unwrap();
+    let page = index.list_shots(None, 10).unwrap();
+    assert_eq!(page.items, vec![s]);
+    // Shot/Page가 serde로 UI에 넘어갈 수 있는지 컴파일 타임에 확인합니다.
+    fn assert_serde<T: serde::Serialize + serde::de::DeserializeOwned>() {}
+    assert_serde::<catchup_index::Page>();
+    assert_serde::<Shot>();
+}
+
+#[test]
+fn fts_index_stays_consistent_after_mutations() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("catchup.db");
+    {
+        let index = Index::open(&db).unwrap();
+        let a = add_with_text(&index, "C:/s/a.png", 1, "결제완료 영수증");
+        let b = index.insert_shot(&shot("C:/s/b.png", 2)).unwrap();
+        add_with_text(&index, "C:/s/c.png", 3, "배송 조회");
+        index
+            .set_ocr(a.id, OcrStatus::Done, Some("수정된 텍스트"))
+            .unwrap();
+        index
+            .set_ocr(b.id, OcrStatus::Done, Some("새 텍스트"))
+            .unwrap();
+        index
+            .rename_path(Path::new("C:/s/a.png"), Path::new("C:/s/b.png"))
+            .unwrap();
+        index.remove_by_path(Path::new("C:/s/c.png")).unwrap();
+    }
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    // 외부 콘텐츠 테이블과 FTS 색인이 어긋나면 오류를 냅니다.
+    conn.execute(
+        "INSERT INTO shots_fts(shots_fts, rank) VALUES ('integrity-check', 1)",
+        [],
+    )
+    .unwrap();
+}
