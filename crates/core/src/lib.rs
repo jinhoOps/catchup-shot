@@ -7,6 +7,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+mod power;
+pub use power::{LOW_BATTERY_PERCENT, PowerPolicy, PowerStatus};
+
 pub const APP_NAME: &str = "Catchup";
 
 /// 스크린샷이 들어온 경로. DB의 `shots.source` 컬럼과 같은 문자열을 씁니다.
@@ -32,6 +35,8 @@ pub struct Settings {
     pub webp_opt_in: bool,
     /// 새 스크린샷이 들어오면 트레이 위에 미니 팝업을 띄웁니다(DESIGN.md §6-3).
     pub mini_popup: bool,
+    /// 배터리 절약: 배터리·절전 모드일 때 OCR을 줄이거나 멈춥니다([`PowerPolicy`]). 끄면 항상 Normal.
+    pub battery_saver: bool,
 }
 
 impl Default for Settings {
@@ -42,6 +47,7 @@ impl Default for Settings {
             gallery_idle_destroy_secs: 300,
             webp_opt_in: false,
             mini_popup: true,
+            battery_saver: true,
         }
     }
 }

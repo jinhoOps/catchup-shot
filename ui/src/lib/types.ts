@@ -24,6 +24,8 @@ export interface Settings {
   galleryIdleDestroySecs: number;
   webpOptIn: boolean;
   miniPopup: boolean;
+  /** 배터리·절전 모드일 때 OCR을 줄이거나 멈춤 (기본 true) */
+  batterySaver: boolean;
 }
 
 /** Rust `catchup_core::WatchFolderDto`. */

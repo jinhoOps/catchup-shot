@@ -28,6 +28,7 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
     galleryIdleDestroySecs: 300,
     webpOptIn: false,
     miniPopup: true,
+    batterySaver: true,
   };
   let launchAtLogin = false;
   let picked = 0;

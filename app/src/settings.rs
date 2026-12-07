@@ -155,6 +155,7 @@ mod tests {
             watch_folders: vec![abs("shots")],
             mini_popup: false,
             webp_opt_in: true,
+            battery_saver: false,
             ..Settings::default()
         };
         save(&path, &settings).unwrap();
