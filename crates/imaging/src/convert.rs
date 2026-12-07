@@ -401,8 +401,10 @@ fn libwebp_matches(bytes: &[u8], expected: &RgbaImage) -> bool {
     } else {
         image.len() / 3 == raw.len() / 4
             && image
-                .chunks_exact(3)
-                .zip(raw.chunks_exact(4))
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(raw.as_chunks::<4>().0)
                 .all(|(rgb, rgba)| rgb == &rgba[..3] && rgba[3] == u8::MAX)
     }
 }
@@ -511,7 +513,9 @@ fn scan_png(bytes: &[u8]) -> Option<PngFacts> {
                     return None;
                 }
                 let is_srgb = data
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .zip(SRGB_CHRM)
                     .all(|(v, want)| be_u32(v) == Some(want));
                 chrm_is_srgb = Some(is_srgb);
