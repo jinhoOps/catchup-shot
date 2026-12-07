@@ -15,6 +15,15 @@ export interface ShotDto {
   isNew: boolean;
 }
 
+/** Rust `catchup_core::Settings` (camelCase). */
+export interface Settings {
+  watchFolders: string[];
+  galleryHotkey: string;
+  galleryIdleDestroySecs: number;
+  webpOptIn: boolean;
+  miniPopup: boolean;
+}
+
 export interface Page<T> {
   items: T[];
   /** 다음 요청에 넘길 마지막 항목 id */

@@ -14,5 +14,13 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     target: "chrome120",
+    // 창마다 페이지 하나: 갤러리(index), 미니 팝업, 설정.
+    rollupOptions: {
+      input: {
+        index: "index.html",
+        popup: "popup.html",
+        settings: "settings.html",
+      },
+    },
   },
 });
