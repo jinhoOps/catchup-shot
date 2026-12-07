@@ -11,9 +11,8 @@
     cy="12"
     r="6.6"
     fill="none"
-    stroke="var(--on-tomato)"
+    stroke="var(--mark-ring)"
     stroke-width={small ? 1.8 : 1.3}
-    opacity="0.92"
   />
   {#if small}
     <circle cx="12" cy="12" r="2.2" fill="var(--leaf)" />
