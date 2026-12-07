@@ -1,0 +1,17 @@
+[package]
+name = "catchup-watcher"
+description = "Screenshot folder watching, debouncing and write-completion detection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+notify = "8"
+notify-debouncer-full = "0.6"
+tracing.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

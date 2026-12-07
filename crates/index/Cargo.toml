@@ -1,0 +1,18 @@
+[package]
+name = "catchup-index"
+description = "SQLite store, migrations and FTS search for Catchup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+catchup-core.workspace = true
+rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite_migration = "2"
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
