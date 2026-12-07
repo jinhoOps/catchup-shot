@@ -13,6 +13,8 @@
     퍼지며 사라집니다(100ms × 6 = 600ms).
   - `reading-dark-{0,10,..,100}` / `reading-light-{..}`: "글자 읽는 중". 대기 접시 안쪽에 2px 고리를 두고,
     12시 방향부터 시계 방향으로 Tomato 호가 진행률(10% 단위)만큼 찹니다. 나머지는 rim 색 트랙입니다.
+  - `resting-dark` / `resting-light`: "쉬는 중"(전원 정책으로 글자 읽기를 멈춤). 접시를 채우지 않고 바깥 원을
+    점선으로, 안쪽 rim은 대기와 같게 그린 뒤 전체를 50% 투명하게 합니다.
   `-light`는 밝은 작업 표시줄용입니다. 흰 접시가 묻히지 않게 Soil 윤곽을 두르고 rim을 진하게 합니다.
   `new`, `new-pulse-N`처럼 접미사가 없는 이름은 어두운 작업 표시줄용입니다.
 """
@@ -74,6 +76,26 @@ class Canvas:
             layer.putalpha(ImageChops.multiply(layer.getchannel("A"), mask))
         self.img.alpha_composite(layer)
 
+    def dashed_ring(self, r, w, color, dashes):
+        """ring과 같은 고리를 dashes개의 점선으로(선과 틈 절반씩). 12시 방향에 선 하나가 가운데 옵니다."""
+        layer = Image.new("RGBA", self.img.size, (0, 0, 0, 0))
+        d = ImageDraw.Draw(layer)
+        d.ellipse(self.box(r + w / 2), fill=color)
+        d.ellipse(self.box(max(r - w / 2, 0)), fill=(0, 0, 0, 0))
+        mask = Image.new("L", self.img.size, 0)
+        md = ImageDraw.Draw(mask)
+        step = 360 / dashes
+        for i in range(dashes):
+            start = -90 - step / 4 + i * step
+            md.pieslice(self.box(r + w), start, start + step / 2, fill=255)
+        layer.putalpha(ImageChops.multiply(layer.getchannel("A"), mask))
+        self.img.alpha_composite(layer)
+
+    def fade(self, opacity):
+        """그림 전체의 불투명도를 opacity(0~1)배로 줄입니다."""
+        a = self.img.getchannel("A").point(lambda v: round(v * opacity))
+        self.img.putalpha(a)
+
     def star(self, color, stroke):
         d = ImageDraw.Draw(self.img)
         pts = [self.P(x, y) for x, y in STAR]
@@ -124,6 +146,9 @@ T_READ_W = 3.0
 T_READ_DARK = 6.0   # 16px에서 3~5px (접시 가장자리 6px)
 T_READ_LIGHT = 4.5  # 16px에서 2~4px (Soil 윤곽 5~6px)
 READING_STEPS = 10  # 0%, 10%, …, 100%
+# 쉬는 중: 접시 가장자리(16px에서 5~6px)에 1px 점선 8개, 전체 50% 투명.
+RESTING_DASHES = 8
+RESTING_OPACITY = 0.5
 
 def tray_plate(c: Canvas, light: bool):
     if light:
@@ -144,6 +169,13 @@ def tray_reading(size: int, light: bool, frac: float) -> Image.Image:
     r = T_READ_LIGHT if light else T_READ_DARK
     c.ring(r, T_READ_W, RIM_LIGHT if light else RIM_DARK)
     c.arc(r, T_READ_W, TOMATO, frac)
+    return c.done()
+
+def tray_resting(size: int, light: bool) -> Image.Image:
+    c = Canvas(size)
+    c.dashed_ring(T_PLATE - T_LINE / 2, T_LINE, SOIL if light else WHITE, RESTING_DASHES)
+    c.ring(T_RIM_LIGHT if light else T_RIM_DARK, T_LINE, RIM_LIGHT if light else RIM_DARK)
+    c.fade(RESTING_OPACITY)
     return c.done()
 
 def tray_new(size: int, light: bool, pulse: float | None = None) -> Image.Image:
@@ -175,6 +207,7 @@ def write_tray(out: Path):
                 pct = step * 100 // READING_STEPS
                 tray_reading(size, light, step / READING_STEPS).save(
                     out / f"reading-{theme}-{pct}-{size}.png")
+            tray_resting(size, light).save(out / f"resting-{theme}-{size}.png")
 
 out = Path(sys.argv[1])
 out.mkdir(parents=True, exist_ok=True)

@@ -7,6 +7,8 @@
 //! - 글자 읽는 중: 대기 모양 + 안쪽 고리에 Tomato 진행률 호(10% 단위로 미리 그린 11장). OCR 회차에 남은
 //!   스크린샷이 [`READING_MIN`]장 이상일 때 나타나 회차가 끝날 때까지 유지합니다. 새 스크린샷 한 장마다
 //!   깜빡이지 않게 하려는 것입니다. 새 스크린샷 상태가 우선이고, 그 상태가 끝나면 읽는 중으로 돌아옵니다.
+//! - 쉬는 중: 대기 모양의 바깥 원을 점선으로, 전체를 50% 투명하게. 전원 정책이 Paused인데 읽을 스크린샷이
+//!   남았을 때(OCR 대기열이 [`resting`]으로 알림) 보입니다. 새 스크린샷 상태가 우선입니다.
 //!
 //! 아이콘 PNG는 `tools/make_icons.py`가 만들고 `include_bytes!`로 넣습니다.
 //! 아이콘을 바꾸는 일은 모두 메인 스레드에서, 세대(generation)가 그대로일 때만 합니다.
@@ -41,7 +43,10 @@ fn tooltip_reading(progress: IndexProgress) -> String {
         progress.done, progress.total
     )
 }
-// TODO(M4): "쉬는 중" 상태와 툴팁.
+/// 쉬는 중 툴팁(전원 정책 때문에 글자 읽기를 멈춤).
+fn tooltip_resting() -> String {
+    format!("{TOOLTIP_IDLE} — 쉬는 중")
+}
 
 pub const TRAY_ID: &str = "main";
 
@@ -113,6 +118,8 @@ macro_rules! reading_pngs {
 static READING_DARK: [PngSet; 11] = reading_pngs!("dark");
 static READING_LIGHT: [PngSet; 11] = reading_pngs!("light");
 const READING_STEPS: usize = READING_DARK.len();
+static RESTING_DARK: PngSet = tray_pngs!("resting-dark");
+static RESTING_LIGHT: PngSet = tray_pngs!("resting-light");
 
 /// 트레이 아이콘 모양.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +130,8 @@ enum Look {
     Pulse(usize),
     /// 글자 읽는 중. 진행률 단계(0 = 0%, 10 = 100%).
     Reading(usize),
+    /// 쉬는 중(전원 정책 Paused + 남은 OCR).
+    Resting,
 }
 
 /// 진행률을 10% 단위 단계로 내림합니다(0..=10).
@@ -149,16 +158,29 @@ fn size_index(scale: f64) -> usize {
 }
 
 fn png(look: Look, taskbar_light: bool, size: usize) -> &'static [u8] {
-    let (idle, new, pulse, reading) = if taskbar_light {
-        (&IDLE_LIGHT, &NEW_LIGHT, &PULSE_LIGHT, &READING_LIGHT)
+    let (idle, new, pulse, reading, resting) = if taskbar_light {
+        (
+            &IDLE_LIGHT,
+            &NEW_LIGHT,
+            &PULSE_LIGHT,
+            &READING_LIGHT,
+            &RESTING_LIGHT,
+        )
     } else {
-        (&IDLE_DARK, &NEW_DARK, &PULSE_DARK, &READING_DARK)
+        (
+            &IDLE_DARK,
+            &NEW_DARK,
+            &PULSE_DARK,
+            &READING_DARK,
+            &RESTING_DARK,
+        )
     };
     let set = match look {
         Look::Idle => idle,
         Look::New => new,
         Look::Pulse(frame) => &pulse[frame.min(PULSE_LEN - 1)],
         Look::Reading(step) => &reading[step.min(READING_STEPS - 1)],
+        Look::Resting => resting,
     };
     set[size.min(SIZES.len() - 1)]
 }
@@ -175,7 +197,8 @@ fn icon(app: &AppHandle, look: Look) -> tauri::Result<Image<'static>> {
 }
 
 /// 알림 뒤에 바꿀 모양과, 그 직전에 기다릴 시간. 첫 프레임(`Pulse(0)`)은 [`notify_new`]가 바로 그립니다.
-/// 마지막 `Idle`은 "새 스크린샷 상태 끝"을 뜻하고, 실제로는 [`Model::rest`] 모양(대기 또는 읽는 중)을 그립니다.
+/// 마지막 `Idle`은 "새 스크린샷 상태 끝"을 뜻하고, 실제로는 [`Model::rest`] 모양(대기, 읽는 중 또는 쉬는 중)을
+/// 그립니다.
 fn new_timeline() -> Vec<(Duration, Look)> {
     let pulse = PULSE_FRAME * PULSE_LEN as u32;
     (1..PULSE_LEN)
@@ -188,6 +211,9 @@ fn new_timeline() -> Vec<(Duration, Look)> {
 }
 
 // --- 상태 ------------------------------------------------------------------------------
+/// 지금 그릴 변경: (세대, 바뀐 아이콘(그대로면 `None`), 툴팁).
+type Change = (u64, Option<Look>, String);
+
 /// 트레이 상태의 순수 부분. Tauri 없이 테스트합니다.
 #[derive(Debug, Default)]
 struct Model {
@@ -199,6 +225,8 @@ struct Model {
     new_active: bool,
     /// 트레이에 보여 줄 OCR 진행률. 회차가 충분히 클 때만 채웁니다.
     reading: Option<IndexProgress>,
+    /// 전원 정책 때문에 멈췄고 읽을 스크린샷이 남았는지.
+    resting: bool,
 }
 
 impl Model {
@@ -227,8 +255,11 @@ impl Model {
         Some(self.rest())
     }
 
-    /// 새 스크린샷 상태가 아닐 때의 모양과 툴팁.
+    /// 새 스크린샷 상태가 아닐 때의 모양과 툴팁. 쉬는 중 > 읽는 중 > 대기 순입니다.
     fn rest(&self) -> (Look, String) {
+        if self.resting {
+            return (Look::Resting, tooltip_resting());
+        }
         match self.reading {
             Some(p) => (Look::Reading(reading_step(p)), tooltip_reading(p)),
             None => (Look::Idle, TOOLTIP_IDLE.to_owned()),
@@ -237,7 +268,7 @@ impl Model {
 
     /// OCR 진행률을 반영합니다. 지금 그려야 하면 (세대, 바뀐 아이콘, 툴팁)을 돌려줍니다.
     /// 아이콘이 그대로면 `None`이라 툴팁만 바꿉니다.
-    fn set_reading(&mut self, progress: IndexProgress) -> Option<(u64, Option<Look>, String)> {
+    fn set_reading(&mut self, progress: IndexProgress) -> Option<Change> {
         let before = self.rest();
         let remaining = progress.total.saturating_sub(progress.done);
         self.reading = if remaining == 0 {
@@ -247,6 +278,18 @@ impl Model {
         } else {
             None
         };
+        self.change_from(before)
+    }
+
+    /// "쉬는 중"을 반영합니다. 반환값은 [`Model::set_reading`]과 같습니다.
+    fn set_resting(&mut self, resting: bool) -> Option<Change> {
+        let before = self.rest();
+        self.resting = resting;
+        self.change_from(before)
+    }
+
+    /// 쉬는 모양이 `before`에서 바뀌었고 새 스크린샷 상태가 아니면 그릴 것을 돌려줍니다.
+    fn change_from(&self, before: (Look, String)) -> Option<Change> {
         let (look, tooltip) = self.rest();
         if self.new_active || (look, &tooltip) == (before.0, &before.1) {
             return None;
@@ -345,6 +388,18 @@ pub fn reading(app: &AppHandle, progress: IndexProgress) {
         return;
     };
     let change = state.lock().set_reading(progress);
+    if let Some((generation, look, tooltip)) = change {
+        paint(app, generation, look, Some(tooltip));
+    }
+}
+
+/// 전원 정책 때문에 글자 읽기를 멈췄고 남은 스크린샷이 있는지 반영합니다("쉬는 중").
+/// 새 스크린샷 상태 중이면 기억만 해 두고, 그 상태가 끝날 때 반영합니다.
+pub fn resting(app: &AppHandle, resting: bool) {
+    let Some(state) = app.try_state::<TrayState>() else {
+        return;
+    };
+    let change = state.lock().set_resting(resting);
     if let Some((generation, look, tooltip)) = change {
         paint(app, generation, look, Some(tooltip));
     }
@@ -452,6 +507,7 @@ mod tests {
         assert_eq!(TOOLTIP_IDLE, "Catchup");
         assert_eq!(tooltip_new(1), "Catchup — 새 스크린샷 1개");
         assert_eq!(tooltip_new(3), "Catchup — 새 스크린샷 3개");
+        assert_eq!(tooltip_resting(), "Catchup — 쉬는 중");
     }
 
     #[test]
@@ -579,6 +635,42 @@ mod tests {
     }
 
     #[test]
+    fn resting_shows_over_reading_and_yields_to_new_screenshots() {
+        let mut m = Model::default();
+        let g = m.generation;
+        assert_eq!(
+            m.set_resting(true),
+            Some((g, Some(Look::Resting), "Catchup — 쉬는 중".into()))
+        );
+        // 같은 값이면 다시 그리지 않음
+        assert_eq!(m.set_resting(true), None);
+        // 쉬는 동안 진행률이 와도 쉬는 중 유지
+        assert_eq!(m.set_reading(p(0, 100)), None);
+        assert_eq!(m.rest().0, Look::Resting);
+
+        // 새 스크린샷이 우선하고, 끝나면 쉬는 중으로 돌아옴
+        let (g, _) = m.notify(1);
+        assert_eq!(m.set_resting(true), None);
+        assert_eq!(
+            m.finish_new(g),
+            Some((Look::Resting, "Catchup — 쉬는 중".into()))
+        );
+
+        // 풀리면 읽는 중(남은 진행률) 또는 대기로
+        assert_eq!(
+            m.set_resting(false).map(|c| c.1),
+            Some(Some(Look::Reading(0)))
+        );
+        m.set_reading(p(100, 100));
+        assert_eq!(m.rest().0, Look::Idle);
+        m.set_resting(true);
+        assert_eq!(
+            m.set_resting(false),
+            Some((m.generation, Some(Look::Idle), TOOLTIP_IDLE.into()))
+        );
+    }
+
+    #[test]
     fn notify_count_saturates() {
         let mut m = Model::default();
         m.notify(u32::MAX);
@@ -625,6 +717,7 @@ mod tests {
         let mut sets: Vec<&PngSet> = vec![&IDLE_DARK, &IDLE_LIGHT, &NEW_DARK, &NEW_LIGHT];
         sets.extend(PULSE_DARK.iter().chain(PULSE_LIGHT.iter()));
         sets.extend(READING_DARK.iter().chain(READING_LIGHT.iter()));
+        sets.extend([&RESTING_DARK, &RESTING_LIGHT]);
         for set in sets {
             for (bytes, &size) in set.iter().zip(SIZES.iter()) {
                 let image = Image::from_bytes(bytes).expect("embedded PNG decodes");
@@ -659,6 +752,8 @@ mod tests {
             png(Look::Reading(42), true, 1),
             READING_LIGHT[10][1]
         ));
+        assert!(std::ptr::eq(png(Look::Resting, false, 2), RESTING_DARK[2]));
+        assert!(std::ptr::eq(png(Look::Resting, true, 0), RESTING_LIGHT[0]));
         // 범위를 넘으면 끝 값으로
         assert!(std::ptr::eq(
             png(Look::Pulse(99), false, 99),

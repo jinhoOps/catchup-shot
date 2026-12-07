@@ -57,6 +57,9 @@ export const ko = {
     miniPopupCaption: "새로 찍으면 트레이 위에 바로 띄워요",
     launchAtLogin: "로그인할 때 실행",
     launchAtLoginCaption: "Windows에 로그인하면 트레이에서 기다려요",
+    storagePowerTitle: "저장 공간과 전원",
+    batterySaver: "배터리 절약",
+    batterySaverCaption: "배터리로 쓸 때는 글자 읽기를 천천히, 절전 모드나 배터리 20% 미만이면 멈춰요",
     footer: (version: string | null) =>
       [version && `v${version}`, "MIT OR Apache-2.0", "Inspired by Sukurini"].filter(Boolean).join(" · "),
   },
