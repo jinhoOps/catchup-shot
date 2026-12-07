@@ -5,10 +5,11 @@ use std::sync::mpsc;
 
 use anyhow::Context;
 use catchup_core::{Page, Settings, ShotDto, WatchFolderDto, events, normalize_path, same_path};
-use catchup_index::{Cursor, Index};
+use catchup_index::{Cursor, Index, Shot};
 use catchup_platform_win::drag::DragOutcome;
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
+use crate::drag_cache::DragCache;
 use crate::pipeline::{now_ms, to_dto};
 use crate::storage::Storage;
 use crate::{settings, storage, tray, window};
@@ -83,6 +84,9 @@ fn search_inner(index: &Index, query: &str, limit: u32) -> anyhow::Result<Vec<Sh
 
 /// 카드를 끌기 시작합니다. UI는 마우스 버튼이 눌린 채 포인터가 움직이면 바로 부릅니다.
 /// 드래그는 OLE 모달 루프라 메인 스레드에서 돌리고, 이 커맨드는 놓거나 취소될 때까지 기다립니다.
+///
+/// WebP 스크린샷은 받는 앱(카카오톡, 슬랙 등)이 이미지가 아닌 파일로 보낼 수 있어 PNG 사본을 끕니다
+/// ([`DragCache`]). 처음 끌 때 디코딩·인코딩하는 만큼 늦어지고, 다음부터는 사본을 그대로 씁니다.
 #[tauri::command]
 pub async fn start_drag(
     app: AppHandle,
@@ -91,8 +95,13 @@ pub async fn start_drag(
     id: i64,
 ) -> Result<(), String> {
     let index = storage.index.clone();
-    let path = original_path(&index, id).map_err(readable)?;
+    let shot = original_shot(&index, id).map_err(readable)?;
     let hwnd = window_handle(&window).map_err(readable)?;
+    let drag_dir = storage.drag_dir.clone();
+    let path = tauri::async_runtime::spawn_blocking(move || drag_path(&drag_dir, &shot))
+        .await
+        .map_err(|e| readable(e.into()))?
+        .map_err(readable)?;
 
     let (tx, rx) = mpsc::channel();
     app.run_on_main_thread(move || {
@@ -148,11 +157,32 @@ pub async fn reveal(app: AppHandle, storage: State<'_, Storage>, id: i64) -> Res
 
 /// 원본 파일 경로. 행이 없거나 파일이 지워졌으면 사람이 읽을 수 있는 에러를 냅니다.
 fn original_path(index: &Index, id: i64) -> anyhow::Result<PathBuf> {
+    Ok(original_shot(index, id)?.path)
+}
+
+/// 원본 파일이 있는 스크린샷 행.
+fn original_shot(index: &Index, id: i64) -> anyhow::Result<Shot> {
     let shot = index
         .get_shot(id)?
         .ok_or_else(|| anyhow::anyhow!("목록에서 사라진 스크린샷이에요"))?;
     anyhow::ensure!(shot.path.is_file(), "원본을 찾을 수 없어요");
-    Ok(shot.path)
+    Ok(shot)
+}
+
+/// 끌 파일. WebP면 PNG 사본, 아니면 원본 그대로.
+fn drag_path(drag_dir: &Path, shot: &Shot) -> anyhow::Result<PathBuf> {
+    let is_webp = shot.format.as_deref() == Some("webp")
+        || shot
+            .path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("webp"));
+    if !is_webp {
+        return Ok(shot.path.clone());
+    }
+    let started = std::time::Instant::now();
+    let png = DragCache::new(drag_dir.to_path_buf()).png_for(shot.id, &shot.path)?;
+    tracing::debug!(id = shot.id, elapsed = ?started.elapsed(), "drag PNG ready");
+    Ok(png)
 }
 
 /// 사용 시각을 남기고(새 항목 배지가 사라짐) UI와 트레이에 알립니다. 실패해도 사용자 동작은 성공으로 둡니다.

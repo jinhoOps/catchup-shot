@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod drag_cache;
 mod ocr_queue;
 mod pipeline;
 mod popup;
@@ -87,6 +88,7 @@ fn main() {
             let follower = webp.clone();
             scheduler.subscribe(Box::new(move |policy| follower.set_policy(policy)));
             app.manage(webp);
+            drag_cache::DragCache::new(storage.drag_dir.clone()).clear();
             app.manage(scheduler);
             app.manage(ocr.clone());
             let pipeline = pipeline::spawn(

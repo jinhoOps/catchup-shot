@@ -12,6 +12,8 @@ use tauri::{AppHandle, Manager};
 pub struct Storage {
     pub index: Arc<Index>,
     pub thumbs_dir: PathBuf,
+    /// WebP 스크린샷을 끌 때 쓰는 PNG 사본 폴더(`drag`). [`crate::drag_cache`].
+    pub drag_dir: PathBuf,
     /// `settings.json` 경로. DB와 같은 폴더에 둡니다.
     pub settings_path: PathBuf,
 }
@@ -30,6 +32,7 @@ impl Storage {
         Ok(Self {
             index: Arc::new(index),
             thumbs_dir,
+            drag_dir: data_dir.join("drag"),
             settings_path: data_dir.join("settings.json"),
         })
     }
