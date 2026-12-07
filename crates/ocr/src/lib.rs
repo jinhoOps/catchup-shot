@@ -8,6 +8,8 @@
 use std::path::Path;
 
 mod normalize;
+#[cfg(windows)]
+mod win;
 
 pub use normalize::{merge_lines, normalize_line};
 
@@ -28,6 +30,7 @@ pub enum Error {
     Os(String),
 }
 
+/// 이 크레이트의 `Result`.
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// 글자 인식 엔진. 한 인스턴스를 여러 스레드에서 같이 쓸 수 있어야 합니다.
@@ -43,7 +46,47 @@ pub trait OcrEngine: Send + Sync {
 
 /// 이 PC에서 쓸 수 있는 기본 엔진을 만듭니다.
 ///
-/// TODO(ocr worker): Windows 구현. 지금은 스텁입니다.
+/// Windows에서는 `Windows.Media.Ocr`을 씁니다. 설치된 OCR 언어 중 한국어(`ko`)와 일본어(`ja`)마다
+/// 엔진을 하나씩 만들고, 둘 다 없을 때만 영어(`en`) 엔진을 씁니다. 셋 다 없으면 [`Error::NoLanguage`],
+/// 다른 OS에서는 [`Error::Unsupported`]입니다.
+///
+/// # 스레드
+/// 돌려준 엔진은 어느 스레드에서 불러도 되지만, [`OcrEngine::recognize`]는 WinRT 비동기 작업을
+/// 블로킹으로 기다립니다. 그래서 처음 부르는 스레드를 MTA로 초기화합니다(`RoInitialize`).
+/// 이미 STA로 초기화된 스레드(UI 스레드, Tauri 메인 스레드)에서는 부르지 마세요.
+/// 전용 `std::thread` 워커나 `spawn_blocking` 스레드면 됩니다.
 pub fn default_engine() -> Result<Box<dyn OcrEngine>> {
-    Err(Error::Unsupported)
+    #[cfg(windows)]
+    {
+        Ok(Box::new(win::WinOcr::new()?))
+    }
+    #[cfg(not(windows))]
+    {
+        Err(Error::Unsupported)
+    }
+}
+
+/// 이 PC에 설치된 OCR 인식 언어 태그 전체(예: `["ko", "en-US"]`). 대상 언어가 아닌 것도 포함합니다.
+///
+/// 설정 화면에서 "일본어 OCR 팩 없음" 같은 안내를 띄울 때 씁니다. 다른 OS에서는 [`Error::Unsupported`]입니다.
+pub fn installed_languages() -> Result<Vec<String>> {
+    #[cfg(windows)]
+    {
+        win::installed_languages()
+    }
+    #[cfg(not(windows))]
+    {
+        Err(Error::Unsupported)
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stub_is_unsupported() {
+        assert!(matches!(default_engine(), Err(Error::Unsupported)));
+        assert!(matches!(installed_languages(), Err(Error::Unsupported)));
+    }
 }
