@@ -5,7 +5,7 @@ Drag out, OCR search (ko/en/ja), lossless WebP, power-aware indexing.
 
 Inspired by [ssut/Sukurini](https://github.com/ssut/Sukurini) (macOS). Written from scratch in Rust + Tauri.
 
-> **Status:** M1 — 스크린샷 폴더 감시, 색인, 썸네일, 갤러리 목록.
+> **Status:** M2 — 폴더 감시, 색인, 썸네일, 갤러리에 더해 드래그 아웃, PNG 복사, 탐색기에서 보기, 트레이 알림.
 
 - 설계 규칙과 작업 방식: [`CLAUDE.md`](CLAUDE.md)
 - UI/디자인 규칙: [`DESIGN.md`](DESIGN.md)
