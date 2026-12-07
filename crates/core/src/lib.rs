@@ -67,6 +67,17 @@ pub struct ShotDto {
     pub thumb_path: Option<String>,
     /// 마지막으로 사용한 시각(unix ms).
     pub used_at: Option<i64>,
+    /// 새 항목 배지를 보일지. [`is_new`]로 계산합니다.
+    pub is_new: bool,
+}
+
+/// 새 항목으로 보는 기간. 이보다 오래된 스크린샷에는 배지를 달지 않습니다.
+pub const NEW_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// 새 항목 배지 판정(DESIGN.md §6-1). 아직 쓰지 않았고 최근 24시간 안에 생긴 스크린샷이면 새 항목입니다.
+/// 사용(드래그, 복사, 폴더에서 보기)하면 `used_at`이 채워져 배지가 사라집니다.
+pub fn is_new(created_at: i64, used_at: Option<i64>, now_ms: i64) -> bool {
+    used_at.is_none() && now_ms.saturating_sub(created_at) < NEW_WINDOW_MS
 }
 
 /// 커서 페이지네이션 결과. `next_cursor`는 다음 요청에 넘길 마지막 항목의 id입니다.
@@ -141,11 +152,13 @@ mod tests {
                 format: Some("png".into()),
                 thumb_path: None,
                 used_at: None,
+                is_new: true,
             }],
             next_cursor: Some(1),
         };
         let json = serde_json::to_value(&page).unwrap();
         assert_eq!(json["nextCursor"], 1);
+        assert_eq!(json["items"][0]["isNew"], true);
         assert_eq!(json["items"][0]["fileName"], "a.png");
         assert_eq!(json["items"][0]["createdAt"], 5);
         assert!(json["items"][0]["thumbPath"].is_null());
@@ -194,5 +207,15 @@ mod tests {
             serde_json::from_str::<ShotSource>(r#""file""#).unwrap(),
             ShotSource::File
         );
+    }
+
+    #[test]
+    fn new_badge_needs_unused_and_recent() {
+        let now = 10 * NEW_WINDOW_MS;
+        assert!(is_new(now - 1_000, None, now));
+        assert!(!is_new(now - 1_000, Some(now), now));
+        assert!(!is_new(now - NEW_WINDOW_MS, None, now));
+        // 시계가 뒤로 가도(미래 시각) 새 항목으로 봅니다.
+        assert!(is_new(now + 5_000, None, now));
     }
 }

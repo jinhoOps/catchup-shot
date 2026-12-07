@@ -11,6 +11,8 @@ export interface ShotDto {
   format: string | null;
   thumbPath: string | null;
   usedAt: number | null;
+  /** 새 항목 배지 표시 여부 (사용하지 않았고 24시간 이내) */
+  isNew: boolean;
 }
 
 export interface Page<T> {

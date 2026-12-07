@@ -239,6 +239,7 @@ impl Pipeline {
 /// 색인 행을 UI DTO로 바꿉니다.
 pub fn to_dto(shot: &Shot) -> ShotDto {
     ShotDto {
+        is_new: catchup_core::is_new(shot.created_at, shot.used_at, now_ms()),
         id: shot.id,
         path: shot.path.to_string_lossy().into_owned(),
         file_name: shot

@@ -33,6 +33,7 @@ export function installMock(params: URLSearchParams) {
       format: "png",
       thumbPath: k === 1 ? null : thumb(id), // 하나는 스켈레톤 상태
       usedAt: null,
+      isNew: k < 3,
     };
   });
 
