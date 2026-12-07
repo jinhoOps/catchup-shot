@@ -155,6 +155,18 @@ pub struct WatchFolderDto {
     pub accessible: bool,
 }
 
+/// 설정 창의 WebP 변환 통계(`get_webp_stats`). `ui/src/lib/types.ts`의 `WebpStats`와 같은 모양입니다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebpStatsDto {
+    /// WebP로 바꾼 장 수.
+    pub converted: u32,
+    /// 줄인 저장 공간(바이트).
+    pub saved_bytes: u64,
+    /// 아직 바꾸지 않은 PNG 장 수(조건이 맞으면 바꿀 장).
+    pub pending: u32,
+}
+
 /// 커서 페이지네이션 결과. `next_cursor`는 다음 요청에 넘길 마지막 항목의 id입니다.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -259,6 +271,20 @@ mod tests {
         assert_eq!(json["items"][0]["fileName"], "a.png");
         assert_eq!(json["items"][0]["createdAt"], 5);
         assert!(json["items"][0]["thumbPath"].is_null());
+    }
+
+    #[test]
+    fn webp_stats_dto_uses_camel_case() {
+        let json = serde_json::to_value(WebpStatsDto {
+            converted: 12,
+            saved_bytes: 3_400_000,
+            pending: 3,
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "converted": 12, "savedBytes": 3_400_000, "pending": 3 })
+        );
     }
 
     #[test]
