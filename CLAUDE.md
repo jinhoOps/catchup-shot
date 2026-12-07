@@ -78,6 +78,16 @@ cargo tauri build
 - **사용자 원본 파일은 절대 삭제하지 않습니다.** 원본을 치워야 할 때는 `trash` 크레이트로 휴지통에 보냅니다.
 - WebP 변환은 이 순서를 그대로 지킵니다: 디코딩 → `.tmp`에 인코딩 → 재디코딩 후 RGBA 바이트 비교 → fsync → 원자적 rename → 원본 휴지통 → DB 갱신. 비교가 하나라도 다르면 중단하고 `.tmp`만 지웁니다.
 - 이 경로에는 반드시 테스트를 둡니다: 검증 실패 시 원본이 그대로 남는지, 중간에 실패해도 원본과 DB가 일관적인지 확인합니다.
+- 변환은 `webp_conversions` 저널에 단계를 남기고, 앱 시작 시 끝나지 않은 기록을 복구합니다. 앱이 지울 수 있는 파일은 저널로 우리 것임을 확인한 `.webp`, `.tmp`, 앱 데이터 폴더(썸네일, `drag\` PNG 사본)뿐입니다.
+
+### 개발용 환경 변수 (디버그 빌드 전용)
+| 변수 | 용도 |
+|---|---|
+| `CATCHUP_FORCE_POWER=ac\|battery\|low\|saver` | 전원 상태를 흉내 냄 |
+| `CATCHUP_REQUEUE_OCR=1` | 시작할 때 모든 행의 OCR을 다시 대기로 |
+| `CATCHUP_DATA_DIR=<폴더>` | DB·썸네일을 격리된 폴더에 둠(실데이터를 건드리지 않는 시험용) |
+| `CATCHUP_WEBP_MIN_AGE_SECS=<초>` | WebP 변환 대상의 "1시간 지남" 규칙을 줄임 |
+| `CATCHUP_DRAG_SAMPLE=<파일>` | 드래그용 PNG 사본 생성 시간 측정 테스트 입력 |
 
 ### 4-2. 성능 예산
 | 항목 | 목표 |
@@ -124,6 +134,7 @@ cargo tauri build
 | `pick_folder()` | `Option<String>` |
 | `get_watch_folders()` | `Vec<WatchFolderDto>` |
 | `get_launch_at_login()` / `set_launch_at_login(on: bool)` | `bool` / `()` |
+| `get_webp_stats()` | `WebpStatsDto { converted, savedBytes, pending }` |
 
 | Event | Payload |
 |---|---|
@@ -166,7 +177,7 @@ cargo tauri build
 | M5 | WebP 옵트인 변환 | 검증 실패 시 원본 보존 테스트 통과 |
 | M6 | 클립보드 캡처, 전역 단축키, 설정 UI 완성, 첫 실행 온보딩(설정 가이드, 끝에 GitHub ⭐), 인스톨러, 업데이터 | 다른 PC에 설치해서 사용 가능 |
 
-**현재 단계: M5** — WebP 옵트인 변환 진행 중(imaging의 무손실 변환·검증 완료, 앱 연결 진행 중). M4는 전원 정책 Scheduler 완료(같은 OCR 작업에서 배터리 시 CPU 약 8.6배 감소 측정). M3는 한·영 검색 확인으로 마무리했고, 일본어 검색은 일본어 OCR 언어팩을 설치한 PC에서 확인할 예정입니다. M2는 슬랙 드래그 전송 확인만 남았습니다. 알려진 문제: OCR을 한 번 돌린 뒤 대기 메모리가 약 50MB로 예산(30MB)을 넘습니다. (진행 상황이 바뀌면 이 줄을 갱신합니다.)
+**현재 단계: M6** 준비. M5는 WebP 옵트인 변환 완료(libwebp 무손실, 실제 스크린샷 약 60% 절약, 검증 실패·크래시 복구 테스트 통과, WebP는 끌어낼 때 PNG 사본으로 넘김). M4는 전원 정책 Scheduler 완료(같은 OCR 작업에서 배터리 시 CPU 약 8.6배 감소 측정). M3는 한·영 검색 확인으로 마무리했고, 일본어 검색은 일본어 OCR 언어팩을 설치한 PC에서 확인할 예정입니다. M2는 슬랙 드래그 전송 확인만 남았습니다. 알려진 문제: OCR을 한 번 돌린 뒤 대기 메모리가 약 36MB로 예산(30MB)을 조금 넘습니다(OCR 엔진을 쉴 때 해제해 50MB에서 줄임). (진행 상황이 바뀌면 이 줄을 갱신합니다.)
 
 마일스톤 범위 밖의 기능을 미리 만들지 않습니다. 필요해 보이면 TODO 주석이나 이슈로 남깁니다.
 
