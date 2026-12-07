@@ -472,6 +472,7 @@ dependencies = [
  "catchup-watcher",
  "image",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",

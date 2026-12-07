@@ -138,6 +138,27 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     }
 }
 
+/// 경로 비교용 키. [`normalize_path`]로 정규화하고, 끝의 구분자를 떼고, 소문자로 바꿉니다.
+///
+/// Windows 경로는 대소문자를 가리지 않으므로(CLAUDE.md §4-4) 같은 폴더인지 볼 때 이 키를 비교합니다.
+pub fn path_key(path: &Path) -> String {
+    let normalized = normalize_path(path);
+    let s = normalized.to_string_lossy();
+    // `C:\`나 `/` 같은 루트는 구분자를 남깁니다.
+    let mut key = s.trim_end_matches(['\\', '/']).to_owned();
+    if (key.is_empty() || key.ends_with(':'))
+        && let Some(sep) = s[key.len()..].chars().next()
+    {
+        key.push(sep);
+    }
+    key.to_lowercase()
+}
+
+/// 두 경로가 같은 위치를 가리키는지(대소문자, 끝 구분자 무시). [`path_key`]를 비교합니다.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    path_key(a) == path_key(b)
+}
+
 fn normalize_windows_str(s: &str) -> String {
     let s = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{rest}")
@@ -195,6 +216,22 @@ mod tests {
             normalize_windows_str(r"C:\already\ok.png"),
             r"C:\already\ok.png"
         );
+    }
+
+    #[test]
+    fn path_keys_ignore_case_and_trailing_separators() {
+        assert!(same_path(Path::new("/Shots/A"), Path::new("/shots/a/")));
+        assert!(!same_path(Path::new("/shots/a"), Path::new("/shots/ab")));
+        if cfg!(windows) {
+            assert_eq!(path_key(Path::new("/")), r"\");
+            assert!(same_path(
+                Path::new(r"c:/Users/A/"),
+                Path::new(r"C:\users\a")
+            ));
+            assert_eq!(path_key(Path::new(r"C:\")), r"c:\");
+        } else {
+            assert_eq!(path_key(Path::new("/")), "/");
+        }
     }
 
     #[test]
