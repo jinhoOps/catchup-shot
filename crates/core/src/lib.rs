@@ -48,6 +48,56 @@ impl Settings {
     }
 }
 
+/// UI로 보내는 스크린샷 한 장. `ui/src/lib/types.ts`의 `ShotDto`와 모양을 맞춥니다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShotDto {
+    pub id: i64,
+    /// 원본 파일의 절대 경로.
+    pub path: String,
+    /// 표시용 파일 이름.
+    pub file_name: String,
+    /// 생성 시각(unix ms).
+    pub created_at: i64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// `"png"`, `"jpg"`, `"webp"`.
+    pub format: Option<String>,
+    /// 썸네일 절대 경로. 아직 만들지 않았으면 `None`.
+    pub thumb_path: Option<String>,
+    /// 마지막으로 사용한 시각(unix ms).
+    pub used_at: Option<i64>,
+}
+
+/// 커서 페이지네이션 결과. `next_cursor`는 다음 요청에 넘길 마지막 항목의 id입니다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub next_cursor: Option<i64>,
+}
+
+/// `index:progress` 이벤트 페이로드.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexProgress {
+    pub done: u32,
+    pub total: u32,
+}
+
+/// `shot:removed` 이벤트 페이로드.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShotRemoved {
+    pub id: i64,
+}
+
+/// IPC 이벤트 이름. CLAUDE.md §5 표와 같아야 합니다.
+pub mod events {
+    pub const SHOT_NEW: &str = "shot:new";
+    pub const SHOT_UPDATED: &str = "shot:updated";
+    pub const SHOT_REMOVED: &str = "shot:removed";
+    pub const INDEX_PROGRESS: &str = "index:progress";
+}
+
 /// 경로를 DB 키로 쓸 수 있게 정규화합니다.
 ///
 /// Windows에서는 `\\?\` 접두어를 떼고, `/`를 `\`로 바꾸고, 드라이브 문자를 대문자로 맞춥니다.
@@ -77,6 +127,29 @@ fn normalize_windows_str(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dto_uses_camel_case() {
+        let page = Page {
+            items: vec![ShotDto {
+                id: 1,
+                path: "C:\\s\\a.png".into(),
+                file_name: "a.png".into(),
+                created_at: 5,
+                width: Some(10),
+                height: Some(20),
+                format: Some("png".into()),
+                thumb_path: None,
+                used_at: None,
+            }],
+            next_cursor: Some(1),
+        };
+        let json = serde_json::to_value(&page).unwrap();
+        assert_eq!(json["nextCursor"], 1);
+        assert_eq!(json["items"][0]["fileName"], "a.png");
+        assert_eq!(json["items"][0]["createdAt"], 5);
+        assert!(json["items"][0]["thumbPath"].is_null());
+    }
 
     #[test]
     fn windows_paths_are_normalized() {
