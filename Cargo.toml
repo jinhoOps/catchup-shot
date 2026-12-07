@@ -12,6 +12,9 @@ repository = "https://github.com/jinhoOps/catchup-shot"
 
 [workspace.dependencies]
 catchup-core = { path = "crates/core" }
+catchup-imaging = { path = "crates/imaging" }
+catchup-index = { path = "crates/index" }
+catchup-watcher = { path = "crates/watcher" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

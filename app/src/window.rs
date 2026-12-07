@@ -13,8 +13,9 @@ use tauri::{
 
 pub const GALLERY: &str = "gallery";
 
-const WIDTH: f64 = 420.0;
-const HEIGHT: f64 = 560.0;
+/// DESIGN.md §6-1 갤러리 크기.
+const WIDTH: f64 = 720.0;
+const HEIGHT: f64 = 520.0;
 const MARGIN: i32 = 12;
 
 /// 트레이를 클릭하면 먼저 창이 포커스를 잃어 숨겨지고, 그다음 클릭 이벤트가 옵니다.
@@ -89,6 +90,7 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .resizable(false)
         .skip_taskbar(true)
         .always_on_top(true)
+        .shadow(true) // Windows 11에서 둥근 모서리와 그림자
         .visible(false)
         .build()?;
 

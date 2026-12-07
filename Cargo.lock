@@ -464,11 +464,17 @@ dependencies = [
 name = "catchup"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "catchup-core",
+ "catchup-imaging",
+ "catchup-index",
+ "catchup-watcher",
+ "image",
  "serde",
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
 ]
@@ -1695,6 +1701,12 @@ dependencies = [
  "http-body",
  "pin-project-lite",
 ]
+
+[[package]]
+name = "http-range"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2149c4b4b83390c71fab669730347d578ec6bdf759f2160c581ad8b8819733b4"
 
 [[package]]
 name = "httparse"
@@ -3963,6 +3975,7 @@ dependencies = [
  "gtk",
  "heck 0.5.0",
  "http",
+ "http-range",
  "jni",
  "libc",
  "log",

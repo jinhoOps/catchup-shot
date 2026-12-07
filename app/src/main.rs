@@ -2,9 +2,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod pipeline;
+mod storage;
 mod tray;
 mod window;
 
+use tauri::Manager;
 use tracing_subscriber::EnvFilter;
 
 fn main() {
@@ -21,11 +24,22 @@ fn main() {
         .manage(catchup_core::Settings::default())
         .manage(window::GalleryState::default())
         .invoke_handler(tauri::generate_handler![
+            commands::list_shots,
             commands::hide_gallery,
             commands::app_version
         ])
         .setup(|app| {
-            tray::build(app.handle())?;
+            let handle = app.handle();
+            let storage = storage::Storage::open(handle)?;
+            let folders = storage::watch_folders(handle, &app.state::<catchup_core::Settings>())?;
+            pipeline::spawn(
+                handle.clone(),
+                storage.index.clone(),
+                storage.thumbs_dir.clone(),
+                folders,
+            )?;
+            app.manage(storage);
+            tray::build(handle)?;
             tracing::info!("{} started (tray only)", catchup_core::APP_NAME);
             Ok(())
         })
