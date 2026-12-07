@@ -21,4 +21,16 @@ export const ko = {
   hintCopy: "PNG 복사",
   hintReveal: "폴더에서 보기",
   hintDrag: "끌어서 바로 붙여넣기",
+  // 미니 팝업 (DESIGN.md §6-3)
+  popup: {
+    title: "방금 딴 스크린샷",
+    justNow: "방금 전",
+    minutesAgo: (n: number) => `${n}분 전`,
+    dragHint: "끌어서 붙여넣기",
+    thumbLabel: "끌어서 붙여넣기. 클릭하면 PNG로 복사해요",
+    copy: "복사",
+    copied: "복사했어요",
+    copyFailed: "복사하지 못했어요",
+    dragFailed: "끌어 놓지 못했어요",
+  },
 } as const;
