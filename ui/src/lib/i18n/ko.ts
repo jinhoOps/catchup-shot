@@ -10,4 +10,15 @@ export const ko = {
   indexing: (done: number, total: number) => `불러오는 중 ${done}/${total}`,
   loadFailed: "목록을 불러오지 못했어요",
   thumbLoading: "썸네일 준비 중",
+  shotList: "스크린샷 목록",
+  shotLabel: (fileName: string, time: string, size: string) =>
+    [fileName, time, size].filter(Boolean).join(", "),
+  newBadge: "새 스크린샷",
+  copyButton: "PNG로 복사",
+  copied: "쏙! PNG로 복사했어요",
+  commandFailed: "작업을 끝내지 못했어요",
+  // 푸터 단축키 힌트 (DESIGN.md §6-1)
+  hintCopy: "PNG 복사",
+  hintReveal: "폴더에서 보기",
+  hintDrag: "끌어서 바로 붙여넣기",
 } as const;
