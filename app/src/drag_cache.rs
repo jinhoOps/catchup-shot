@@ -98,7 +98,7 @@ impl DragCache {
         if slots.len() < KEEP {
             return;
         }
-        slots.sort_by(|a, b| b.0.cmp(&a.0));
+        slots.sort_by_key(|slot| std::cmp::Reverse(slot.0));
         for (_, old) in slots.drain(KEEP - 1..) {
             let _ = fs::remove_dir_all(old);
         }
