@@ -1,13 +1,14 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-  import { copyPng, hideGallery, listShots, reveal, startDrag } from "../api";
+  import { copyPng, hideGallery, listShots, openSettings, reveal, startDrag } from "../api";
   import { groupByDay, insertionIndex } from "../format";
   import { ko } from "../i18n/ko";
   import { press } from "../motion";
   import { nextId, type NavKey } from "../nav";
   import { showError, showToast } from "../toast.svelte";
   import { EVENTS, type IndexProgress, type ShotDto, type ShotRemoved } from "../types";
+  import IconButton from "./IconButton.svelte";
   import Mark from "./Mark.svelte";
   import ShotCard from "./ShotCard.svelte";
   import Toast from "./Toast.svelte";
@@ -79,6 +80,15 @@
     return t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
   }
 
+  /** 헤더 버튼(설정)에 포커스가 있으면 Enter는 그 버튼의 것입니다. */
+  const isHeaderButton = (t: EventTarget | null) =>
+    t instanceof HTMLButtonElement && t.closest('[role="option"]') === null;
+
+  function openSettingsWindow() {
+    // 갤러리는 포커스를 잃으면 스스로 숨습니다.
+    openSettings().catch(showError);
+  }
+
   // DESIGN.md §8. Esc(창 닫기)는 App이 받습니다.
   // TODO(M3): 글자 입력 → 검색창, 검색창에서 ↓ → 그리드. TODO(M3+): Space 미리보기, Ctrl+C 원본 복사.
   function onKeydown(e: KeyboardEvent) {
@@ -89,7 +99,7 @@
       if (id !== null) selectAndReveal(id);
       return;
     }
-    if (e.key === "Enter" && !e.shiftKey && selectedId !== null) {
+    if (e.key === "Enter" && !e.shiftKey && selectedId !== null && !isHeaderButton(e.target)) {
       e.preventDefault();
       if (e.repeat) return;
       if (e.ctrlKey) revealShot(selectedId);
@@ -168,7 +178,7 @@
 
 <div class="relative flex h-screen flex-col">
   <header
-    class="flex h-[50px] shrink-0 items-center gap-2.5 border-b border-divider px-4"
+    class="flex h-[50px] shrink-0 items-center gap-2.5 border-b border-divider pr-2.5 pl-4"
     data-tauri-drag-region
   >
     <Mark size={22} />
@@ -178,6 +188,7 @@
         {ko.indexing(progress.done, progress.total)}
       </span>
     {/if}
+    <IconButton icon="settings" label={ko.openSettings} onclick={openSettingsWindow} />
   </header>
 
   <main class="relative min-h-0 flex-1">
@@ -218,6 +229,7 @@
                     tabbable={shot.id === tabbableId}
                     onselect={select}
                     oncopy={(id) => copy(id)}
+                    onactivate={(id) => copy(id)}
                     ondrag={drag}
                   />
                 {/each}

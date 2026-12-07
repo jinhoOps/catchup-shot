@@ -13,6 +13,7 @@
     tabbable = false,
     onselect,
     oncopy,
+    onactivate,
     ondrag,
   }: {
     shot: ShotDto;
@@ -21,7 +22,10 @@
     /** 로빙 tabindex: 목록에서 Tab으로 들어올 카드 하나만 true */
     tabbable?: boolean;
     onselect: (id: number) => void;
+    /** 복사 버튼(hover)을 눌렀을 때 */
     oncopy: (id: number) => void;
+    /** 카드를 클릭했을 때(끌기가 아니었을 때). 갤러리는 PNG 복사를 하고 창은 그대로 둡니다. */
+    onactivate: (id: number) => void;
     /** 끌기를 시작합니다. 놓거나 취소할 때까지 pending인 Promise를 돌려줍니다. */
     ondrag: (id: number) => Promise<void>;
   } = $props();
@@ -72,6 +76,8 @@
     }
     (e.currentTarget as HTMLElement).focus({ preventScroll: true });
     onselect(shot.id);
+    // 더블클릭의 두 번째 click(detail 2)으로 한 번 더 복사하지 않습니다.
+    if (e.detail <= 1) onactivate(shot.id);
   }
 
   function onCopyClick(e: MouseEvent) {
