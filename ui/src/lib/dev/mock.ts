@@ -2,6 +2,8 @@
 // 프로덕션 번들에는 들어가지 않습니다(main.ts에서 import.meta.env.DEV일 때만 동적 import).
 //   ?n=1000  항목 수 (기본 40)    ?n=0  빈 갤러리    ?fail=1  copy_png/reveal/start_drag가 에러를 냄
 //   설정 창: ?bad=1  접근할 수 없는 폴더 예시    ?fail=1  set_settings/set_launch_at_login가 에러를 냄
+// 미니 팝업(popup.html) 전용:
+//   ?thumb=late  최신 항목의 썸네일이 1.2초 뒤에 shot:updated로 옴    ?live=5  5초마다 새 스크린샷(shot:new)
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { settingsMock } from "../settings/mock";
@@ -104,4 +106,56 @@ export function installMock(params: URLSearchParams) {
   const internals = (window as unknown as { __TAURI_INTERNALS__: { convertFileSrc: (p: string) => string } })
     .__TAURI_INTERNALS__;
   internals.convertFileSrc = (p) => p;
+
+  if (location.pathname.endsWith("/popup.html")) installPopupMock(shots, params);
+}
+
+/** 미니 팝업: 포커스 이벤트, 늦게 오는 썸네일, 연달아 들어오는 새 스크린샷을 흉내 냅니다. */
+function installPopupMock(shots: ShotDto[], params: URLSearchParams) {
+  // 실제 팝업은 포커스 없이 뜨고, 사용자가 누르면 그때 포커스를 얻습니다. 브라우저 탭은 열리자마자
+  // 포커스를 받기도 하므로, 처음 누르기 전의 focus/blur는 보내지 않습니다.
+  let touched = false;
+  window.addEventListener(
+    "pointerdown",
+    () => {
+      if (!touched) void emit("tauri://focus");
+      touched = true;
+    },
+    true,
+  );
+  window.addEventListener("focus", () => void (touched && emit("tauri://focus")));
+  window.addEventListener("blur", () => void (touched && emit("tauri://blur")));
+
+  const lateThumb = async (shot: ShotDto, ms: number) => {
+    const path = thumb(shot.id);
+    shot.thumbPath = null;
+    await sleep(ms);
+    shot.thumbPath = path;
+    await emit(EVENTS.shotUpdated, { ...shot });
+  };
+
+  const latest = shots[0];
+  if (latest && params.get("thumb") === "late") void lateThumb(latest, 1200);
+
+  const every = Number(params.get("live") ?? 0);
+  if (every > 0) {
+    setInterval(() => {
+      const prev = shots[0];
+      const id = (prev?.id ?? 0) + 1;
+      const shot: ShotDto = {
+        id,
+        path: `C:/Users/me/Pictures/Screenshots/스크린샷 ${id}.png`,
+        fileName: `스크린샷 ${id}.png`,
+        createdAt: Date.now(),
+        width: id % 2 ? 2560 : 1920,
+        height: id % 2 ? 1440 : 1080,
+        format: "png",
+        thumbPath: null,
+        usedAt: null,
+        isNew: true,
+      };
+      shots.unshift(shot);
+      void emit(EVENTS.shotNew, { ...shot }).then(() => lateThumb(shot, 600));
+    }, every * 1000);
+  }
 }
