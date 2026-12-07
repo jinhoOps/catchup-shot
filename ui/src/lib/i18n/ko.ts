@@ -15,7 +15,6 @@ export const ko = {
   shotList: "스크린샷 목록",
   shotLabel: (fileName: string, time: string, size: string) =>
     [fileName, time, size].filter(Boolean).join(", "),
-  newBadge: "새 스크린샷",
   copyButton: "PNG로 복사",
   copied: "쏙! PNG로 복사했어요",
   commandFailed: "작업을 끝내지 못했어요",

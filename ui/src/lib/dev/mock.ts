@@ -65,7 +65,7 @@ export function installMock(params: URLSearchParams) {
     };
   });
 
-  // 사용한 항목은 usedAt이 생기고 배지가 사라집니다(백엔드의 shot:updated를 흉내 냄).
+  // 사용한 항목은 usedAt이 생기고 isNew가 꺼집니다(백엔드의 shot:updated를 흉내 냄).
   async function markUsed(id: number) {
     const shot = shots.find((s) => s.id === id);
     if (!shot) throw "원본을 찾을 수 없어요";

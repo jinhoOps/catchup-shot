@@ -11,7 +11,7 @@ export interface ShotDto {
   format: string | null;
   thumbPath: string | null;
   usedAt: number | null;
-  /** 새 항목 배지 표시 여부 (사용하지 않았고 24시간 이내) */
+  /** 사용하지 않았고 24시간 이내인지. 갤러리 배지는 없앴고(DESIGN.md §6-1), 백엔드 판정만 남아 있습니다. */
   isNew: boolean;
   /** 검색 결과에서만: 검색어가 들어 있는 OCR 문구 한 줄. 목록과 이벤트에서는 null */
   snippet: string | null;

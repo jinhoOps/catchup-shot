@@ -142,18 +142,6 @@
       class="pointer-events-none absolute inset-0 bg-text/4 opacity-0 transition-opacity duration-100 group-hover:opacity-100"
     ></div>
 
-    {#if shot.isNew}
-      <!-- 새 항목 배지: 흰 원(접시) 위 토마토 점 16px. 마크가 아닙니다 (DESIGN.md §1-2, §6-1). -->
-      <span
-        class="absolute top-1.5 left-1.5 grid size-4 place-items-center rounded-full bg-plate"
-        title={ko.newBadge}
-      >
-        <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="12" cy="12" r="7.5" fill="var(--tomato)" />
-        </svg>
-      </span>
-    {/if}
-
     <!-- 마우스 전용 빠른 복사. 키보드는 Enter로 같은 일을 합니다. -->
     <button
       type="button"
