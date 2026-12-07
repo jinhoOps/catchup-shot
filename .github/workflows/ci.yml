@@ -17,12 +17,18 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: ui/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
-      - run: npm ci
-      - run: npm run build
+      - name: UI install, check, lint, build
+        working-directory: ui
+        run: |
+          npm ci
+          npm run check
+          npm run lint
+          npm run build
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
