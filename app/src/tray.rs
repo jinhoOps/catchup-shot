@@ -1,7 +1,8 @@
 //! 트레이 아이콘: 메뉴, 좌클릭, 상태 아이콘(DESIGN.md §9, §5 "익음").
 //!
-//! - 대기: 단색 윤곽. 작업 표시줄이 밝으면 Soil 선, 어두우면 흰 선.
-//! - 새 스크린샷: 토마토로 채워지고 고리 한 줄이 600ms 동안 한 번 퍼집니다(100ms × 6프레임).
+//! - 대기 "빈 접시": 흰 접시 + rim. 작업 표시줄이 밝으면 접시에 Soil 윤곽을 두른 `-light` 벌을 씁니다.
+//! - 새 스크린샷 "접시에 올라옴": 접시에 토마토가 올라오고, 고리 한 줄이 600ms 동안 한 번 퍼집니다
+//!   (100ms × 6프레임). 밝은 작업 표시줄용 벌이 따로 있습니다.
 //!   30초 뒤 또는 [`acknowledge`]하면 대기로 돌아갑니다. 반복해서 깜빡이지 않습니다.
 //!
 //! 아이콘 PNG는 `tools/make_icons.py`가 만들고 `include_bytes!`로 넣습니다.
@@ -56,8 +57,9 @@ macro_rules! tray_pngs {
 
 static IDLE_DARK: PngSet = tray_pngs!("idle-dark");
 static IDLE_LIGHT: PngSet = tray_pngs!("idle-light");
-static NEW: PngSet = tray_pngs!("new");
-static PULSE: [PngSet; 6] = [
+static NEW_DARK: PngSet = tray_pngs!("new");
+static NEW_LIGHT: PngSet = tray_pngs!("new-light");
+static PULSE_DARK: [PngSet; 6] = [
     tray_pngs!("new-pulse-1"),
     tray_pngs!("new-pulse-2"),
     tray_pngs!("new-pulse-3"),
@@ -65,6 +67,15 @@ static PULSE: [PngSet; 6] = [
     tray_pngs!("new-pulse-5"),
     tray_pngs!("new-pulse-6"),
 ];
+static PULSE_LIGHT: [PngSet; 6] = [
+    tray_pngs!("new-light-pulse-1"),
+    tray_pngs!("new-light-pulse-2"),
+    tray_pngs!("new-light-pulse-3"),
+    tray_pngs!("new-light-pulse-4"),
+    tray_pngs!("new-light-pulse-5"),
+    tray_pngs!("new-light-pulse-6"),
+];
+const PULSE_LEN: usize = PULSE_DARK.len();
 
 /// 트레이 아이콘 모양.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,11 +101,15 @@ fn size_index(scale: f64) -> usize {
 }
 
 fn png(look: Look, taskbar_light: bool, size: usize) -> &'static [u8] {
+    let (idle, new, pulse) = if taskbar_light {
+        (&IDLE_LIGHT, &NEW_LIGHT, &PULSE_LIGHT)
+    } else {
+        (&IDLE_DARK, &NEW_DARK, &PULSE_DARK)
+    };
     let set = match look {
-        Look::Idle if taskbar_light => &IDLE_LIGHT,
-        Look::Idle => &IDLE_DARK,
-        Look::New => &NEW,
-        Look::Pulse(frame) => &PULSE[frame.min(PULSE.len() - 1)],
+        Look::Idle => idle,
+        Look::New => new,
+        Look::Pulse(frame) => &pulse[frame.min(PULSE_LEN - 1)],
     };
     set[size.min(SIZES.len() - 1)]
 }
@@ -106,14 +121,14 @@ fn icon(app: &AppHandle, look: Look) -> tauri::Result<Image<'static>> {
         Ok(Some(monitor)) => monitor.scale_factor(),
         _ => 1.0,
     };
-    let light = look == Look::Idle && catchup_platform_win::theme::taskbar_is_light();
+    let light = catchup_platform_win::theme::taskbar_is_light();
     Image::from_bytes(png(look, light, size_index(scale)))
 }
 
 /// 알림 뒤에 바꿀 모양과, 그 직전에 기다릴 시간. 첫 프레임(`Pulse(0)`)은 [`notify_new`]가 바로 그립니다.
 fn new_timeline() -> Vec<(Duration, Look)> {
-    let pulse = PULSE_FRAME * PULSE.len() as u32;
-    (1..PULSE.len())
+    let pulse = PULSE_FRAME * PULSE_LEN as u32;
+    (1..PULSE_LEN)
         .map(|frame| (PULSE_FRAME, Look::Pulse(frame)))
         .chain([
             (PULSE_FRAME, Look::New),
@@ -380,8 +395,8 @@ mod tests {
 
     #[test]
     fn embedded_pngs_decode_at_their_size() {
-        let mut sets: Vec<&PngSet> = vec![&IDLE_DARK, &IDLE_LIGHT, &NEW];
-        sets.extend(PULSE.iter());
+        let mut sets: Vec<&PngSet> = vec![&IDLE_DARK, &IDLE_LIGHT, &NEW_DARK, &NEW_LIGHT];
+        sets.extend(PULSE_DARK.iter().chain(PULSE_LIGHT.iter()));
         for set in sets {
             for (bytes, &size) in set.iter().zip(SIZES.iter()) {
                 let image = Image::from_bytes(bytes).expect("embedded PNG decodes");
@@ -394,9 +409,20 @@ mod tests {
     fn png_choice() {
         assert!(std::ptr::eq(png(Look::Idle, false, 0), IDLE_DARK[0]));
         assert!(std::ptr::eq(png(Look::Idle, true, 3), IDLE_LIGHT[3]));
-        assert!(std::ptr::eq(png(Look::New, true, 1), NEW[1]));
-        assert!(std::ptr::eq(png(Look::Pulse(2), false, 2), PULSE[2][2]));
+        assert!(std::ptr::eq(png(Look::New, false, 1), NEW_DARK[1]));
+        assert!(std::ptr::eq(png(Look::New, true, 1), NEW_LIGHT[1]));
+        assert!(std::ptr::eq(
+            png(Look::Pulse(2), false, 2),
+            PULSE_DARK[2][2]
+        ));
+        assert!(std::ptr::eq(
+            png(Look::Pulse(2), true, 2),
+            PULSE_LIGHT[2][2]
+        ));
         // 범위를 넘으면 끝 값으로
-        assert!(std::ptr::eq(png(Look::Pulse(99), false, 99), PULSE[5][3]));
+        assert!(std::ptr::eq(
+            png(Look::Pulse(99), false, 99),
+            PULSE_DARK[5][3]
+        ));
     }
 }
