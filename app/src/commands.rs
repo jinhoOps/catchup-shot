@@ -1,17 +1,17 @@
 //! IPC 커맨드. 이름과 시그니처는 CLAUDE.md §5 표를 따릅니다.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use anyhow::Context;
-use catchup_core::{Page, ShotDto, events};
+use catchup_core::{Page, Settings, ShotDto, WatchFolderDto, events, normalize_path, same_path};
 use catchup_index::{Cursor, Index};
 use catchup_platform_win::drag::DragOutcome;
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
 use crate::pipeline::{now_ms, to_dto};
 use crate::storage::Storage;
-use crate::{tray, window};
+use crate::{settings, storage, tray, window};
 
 /// 한 번에 돌려줄 수 있는 최대 개수.
 const MAX_LIMIT: u32 = 200;
@@ -167,6 +167,81 @@ pub fn app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
 }
 
+/// 지금 설정.
+#[tauri::command]
+pub fn get_settings(app: AppHandle) -> Settings {
+    settings::current(&app)
+}
+
+/// 설정을 검증·저장하고 바로 반영합니다. 실제로 저장한 값(정규화된 감시 폴더 포함)을 돌려줍니다.
+#[tauri::command]
+pub async fn set_settings(app: AppHandle, settings: Settings) -> Result<Settings, String> {
+    settings::update(&app, settings).map_err(readable)
+}
+
+/// 실제로 감시하는 폴더 목록과 각 폴더의 상태.
+#[tauri::command]
+pub async fn get_watch_folders(app: AppHandle) -> Result<Vec<WatchFolderDto>, String> {
+    let default = storage::default_watch_folder(&app).ok();
+    let folders = storage::watch_folders(&app, &settings::current(&app)).map_err(readable)?;
+    Ok(folders
+        .iter()
+        .map(|f| watch_folder_dto(f, default.as_deref()))
+        .collect())
+}
+
+fn watch_folder_dto(folder: &Path, default: Option<&Path>) -> WatchFolderDto {
+    WatchFolderDto {
+        path: folder.to_string_lossy().into_owned(),
+        is_default: default.is_some_and(|d| same_path(d, folder)),
+        // 폴더가 있고 목록을 읽을 수 있어야 감시할 수 있습니다.
+        accessible: std::fs::read_dir(folder).is_ok(),
+    }
+}
+
+/// 폴더 선택 대화 상자를 호출한 창 위에 띄웁니다. 취소하면 `None`.
+/// 대화 상자는 COM STA로 초기화한 전용 스레드에서 돌아 메인 스레드를 막지 않습니다.
+#[tauri::command]
+pub async fn pick_folder(window: WebviewWindow) -> Result<Option<String>, String> {
+    let hwnd = window_handle(&window).map_err(readable)?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("catchup-folder-dialog".into())
+        .spawn(move || {
+            let _ = tx.send(catchup_platform_win::dialog::pick_folder(hwnd));
+        })
+        .map_err(|e| readable(e.into()))?;
+    let picked = tauri::async_runtime::spawn_blocking(move || rx.recv())
+        .await
+        .map_err(|e| readable(e.into()))?
+        .map_err(|e| readable(e.into()))?
+        .map_err(|e| readable(anyhow::Error::new(e).context("폴더 선택 창을 열 수 없어요")))?;
+    Ok(picked.map(|p| normalize_path(&p).to_string_lossy().into_owned()))
+}
+
+/// 로그인할 때 Catchup을 자동으로 실행하는지.
+#[tauri::command]
+pub async fn get_launch_at_login() -> Result<bool, String> {
+    catchup_platform_win::autostart::is_enabled()
+        .map_err(|e| readable(anyhow::Error::new(e).context("자동 실행 설정을 읽을 수 없어요")))
+}
+
+/// 로그인할 때 자동 실행을 켜거나 끕니다. 켜면 지금 실행 중인 exe 경로를 등록합니다.
+#[tauri::command]
+pub async fn set_launch_at_login(on: bool) -> Result<(), String> {
+    let result = if on {
+        std::env::current_exe()
+            .context("실행 파일 위치를 알 수 없어요")
+            .and_then(|exe| {
+                catchup_platform_win::autostart::enable(&normalize_path(&exe))
+                    .context("자동 실행을 켤 수 없어요")
+            })
+    } else {
+        catchup_platform_win::autostart::disable().context("자동 실행을 끌 수 없어요")
+    };
+    result.map_err(readable)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -221,6 +296,25 @@ mod tests {
 
         std::fs::write(&gone, b"x").unwrap();
         assert_eq!(original_path(&index, shot.id).unwrap(), gone);
+    }
+
+    #[test]
+    fn watch_folder_dto_marks_default_and_accessibility() {
+        let tmp = tempfile::tempdir().unwrap();
+        let here = tmp.path().join("Shots");
+        std::fs::create_dir_all(&here).unwrap();
+        let gone = tmp.path().join("gone");
+
+        let upper = PathBuf::from(here.to_string_lossy().to_uppercase());
+        let dto = watch_folder_dto(&here, Some(&upper));
+        assert!(dto.is_default);
+        assert!(dto.accessible);
+
+        let dto = watch_folder_dto(&gone, Some(&here));
+        assert!(!dto.is_default);
+        assert!(!dto.accessible);
+
+        assert!(!watch_folder_dto(&here, None).is_default);
     }
 
     #[test]

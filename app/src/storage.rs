@@ -12,6 +12,8 @@ use tauri::{AppHandle, Manager};
 pub struct Storage {
     pub index: Arc<Index>,
     pub thumbs_dir: PathBuf,
+    /// `settings.json` 경로. DB와 같은 폴더에 둡니다.
+    pub settings_path: PathBuf,
 }
 
 impl Storage {
@@ -28,23 +30,29 @@ impl Storage {
         Ok(Self {
             index: Arc::new(index),
             thumbs_dir,
+            settings_path: data_dir.join("settings.json"),
         })
     }
 }
 
-/// 감시할 폴더 목록. 설정이 비어 있으면 `사진\Screenshots`를 씁니다.
+/// Windows 기본 스크린샷 폴더(`사진\Screenshots`). 설정의 감시 폴더가 비어 있으면 이 폴더를 씁니다.
+pub fn default_watch_folder(app: &AppHandle) -> anyhow::Result<PathBuf> {
+    // TODO(platform-win): Known Folder(FOLDERID_Screenshots)로 바꿉니다. 사진 폴더 위치 변경(OneDrive 등)은
+    // picture_dir가 이미 반영하지만, Screenshots 폴더만 옮긴 경우는 아직 못 따라갑니다.
+    let dir = app
+        .path()
+        .picture_dir()
+        .context("사진 폴더를 찾을 수 없습니다")?
+        .join("Screenshots");
+    Ok(normalize_path(&dir))
+}
+
+/// 실제로 감시할 폴더 목록. 설정이 비어 있으면(또는 쓸 수 있는 경로가 없으면) 기본 폴더를 씁니다.
 pub fn watch_folders(app: &AppHandle, settings: &Settings) -> anyhow::Result<Vec<PathBuf>> {
-    let folders = if settings.watch_folders.is_empty() {
-        // TODO(platform-win): Known Folder(FOLDERID_Screenshots)로 바꿉니다. 사진 폴더 위치 변경(OneDrive 등)은
-        // picture_dir가 이미 반영하지만, Screenshots 폴더만 옮긴 경우는 아직 못 따라갑니다.
-        vec![
-            app.path()
-                .picture_dir()
-                .context("사진 폴더를 찾을 수 없습니다")?
-                .join("Screenshots"),
-        ]
+    let folders = crate::settings::clean_folders(&settings.watch_folders);
+    if folders.is_empty() {
+        Ok(vec![default_watch_folder(app)?])
     } else {
-        settings.watch_folders.clone()
-    };
-    Ok(folders.iter().map(|f| normalize_path(f)).collect())
+        Ok(folders)
+    }
 }

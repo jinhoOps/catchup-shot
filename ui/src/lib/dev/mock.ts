@@ -1,10 +1,12 @@
 // 개발 전용: Tauri 밖(일반 브라우저)에서 `npm run dev`를 열었을 때 IPC를 가짜 데이터로 대신합니다.
 // 프로덕션 번들에는 들어가지 않습니다(main.ts에서 import.meta.env.DEV일 때만 동적 import).
 //   ?n=1000  항목 수 (기본 40)    ?n=0  빈 갤러리    ?fail=1  copy_png/reveal/start_drag가 에러를 냄
+//   설정 창: ?bad=1  접근할 수 없는 폴더 예시    ?fail=1  set_settings/set_launch_at_login가 에러를 냄
 // 미니 팝업(popup.html) 전용:
 //   ?thumb=late  최신 항목의 썸네일이 1.2초 뒤에 shot:updated로 옴    ?live=5  5초마다 새 스크린샷(shot:new)
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { settingsMock } from "../settings/mock";
 import { EVENTS, type Page, type ShotDto } from "../types";
 
 const HOUR = 3_600_000;
@@ -69,8 +71,13 @@ export function installMock(params: URLSearchParams) {
     await emit(EVENTS.shotUpdated, { ...shot });
   }
 
+  // 설정 창 커맨드(get/set_settings, 폴더, 자동 실행)는 settings/mock.ts에 있습니다.
+  const settingsCmds = settingsMock(params);
+
   mockIPC(
     async (cmd, args) => {
+      const settingsCmd = settingsCmds[cmd];
+      if (settingsCmd) return settingsCmd(args);
       if (cmd in DELAY_MS) {
         const { id } = args as { id: number };
         await (cmd === "start_drag" ? untilRelease() : sleep(DELAY_MS[cmd] ?? 0));
@@ -91,10 +98,6 @@ export function installMock(params: URLSearchParams) {
         return null;
       }
       if (cmd === "app_version") return "0.0.0-dev";
-      if (cmd === "plugin:window|close") {
-        console.info("[mock] window closed (새로 고침하면 다시 열립니다)");
-        return null;
-      }
       return null;
     },
     { shouldMockEvents: true },
