@@ -5,7 +5,7 @@
 // 미니 팝업(popup.html) 전용:
 //   ?thumb=late  최신 항목의 썸네일이 1.2초 뒤에 shot:updated로 옴    ?live=5  5초마다 새 스크린샷(shot:new)
 import { emit } from "@tauri-apps/api/event";
-import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { mockIPC } from "@tauri-apps/api/mocks";
 import { settingsMock } from "../settings/mock";
 import { EVENTS, type Page, type ShotDto } from "../types";
 
@@ -110,9 +110,8 @@ export function installMock(params: URLSearchParams) {
   if (location.pathname.endsWith("/popup.html")) installPopupMock(shots, params);
 }
 
-/** 미니 팝업: 창 라벨, 포커스 이벤트, 늦게 오는 썸네일, 연달아 들어오는 새 스크린샷을 흉내 냅니다. */
+/** 미니 팝업: 포커스 이벤트, 늦게 오는 썸네일, 연달아 들어오는 새 스크린샷을 흉내 냅니다. */
 function installPopupMock(shots: ShotDto[], params: URLSearchParams) {
-  mockWindows("popup");
   // 실제 팝업은 포커스 없이 뜨고, 사용자가 누르면 그때 포커스를 얻습니다. 브라우저 탭은 열리자마자
   // 포커스를 받기도 하므로, 처음 누르기 전의 focus/blur는 보내지 않습니다.
   let touched = false;
