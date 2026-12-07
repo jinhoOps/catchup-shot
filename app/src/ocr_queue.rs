@@ -15,6 +15,11 @@
 //!   들어온 스크린샷은 `total`을 늘립니다. Paused로 멈추면 손에 든 장을 끝낸 뒤 그 회차를 마무리하고
 //!   (`done == total`), 다시 풀리면 새 회차로 셉니다. 멈춘 동안 남은 일이 있으면 트레이가 "쉬는 중"입니다.
 //!
+//! - 엔진은 대기열이 일하는 동안만 들고 있습니다. 대기열이 비거나 정책 때문에 모두 멈추면 워커가 엔진(언어별
+//!   WinRT `OcrEngine` 묶음)을 놓아 메모리를 돌려주고, 다음 장을 집을 때 다시 만듭니다(약 20 ms).
+//!   CLAUDE.md §4-2의 대기 메모리 예산 때문입니다.
+//! - 회차가 끝나면 WebP 변환기를 깨웁니다(OCR이 끝난 장만 변환 후보라서).
+//!
 //! 개인정보: 읽은 텍스트는 로그에 남기지 않습니다. 파일 경로는 `debug!`에서만 남깁니다.
 
 use std::path::Path;
@@ -26,7 +31,7 @@ use anyhow::Context;
 use catchup_core::{IndexProgress, PowerPolicy, events};
 use catchup_index::{Index, OcrStatus, Shot};
 use catchup_ocr::{Error as OcrError, OcrEngine};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// 진행률 이벤트 사이의 최소 간격.
 pub const PROGRESS_EVERY: Duration = Duration::from_millis(250);
@@ -40,6 +45,8 @@ pub trait OcrSink: Send + Sync {
     fn progress(&self, progress: IndexProgress);
     /// 정책 때문에 멈췄는데 읽을 스크린샷이 남았는지(트레이 "쉬는 중"). 바뀔 때만 부릅니다.
     fn resting(&self, resting: bool);
+    /// 회차가 끝났습니다. OCR이 끝난 장이 생겼으니 WebP 변환기를 깨웁니다.
+    fn run_finished(&self) {}
 }
 
 struct TauriSink(AppHandle);
@@ -52,6 +59,12 @@ impl OcrSink for TauriSink {
 
     fn resting(&self, resting: bool) {
         crate::tray::resting(&self.0, resting);
+    }
+
+    fn run_finished(&self) {
+        if let Some(webp) = self.0.try_state::<crate::webp_queue::WebpHandle>() {
+            webp.wake();
+        }
     }
 }
 
@@ -70,6 +83,8 @@ struct State {
     policy: PowerPolicy,
     stopped: bool,
     engine: Engine,
+    /// 일하는 동안 들고 있는 엔진. 대기열이 쉬면 워커가 놓습니다([`State::idle`]).
+    slot: Option<Arc<dyn OcrEngine>>,
     /// 아무도 집지 않은 대기 스크린샷이 있을 수 있음. 깨움마다 켜고, 집을 게 없으면 끕니다.
     has_work: bool,
     /// 지금 워커가 읽고 있는 스크린샷 id. 다른 워커는 이 장을 집지 않습니다.
@@ -80,6 +95,19 @@ struct State {
     resting: bool,
 }
 
+impl State {
+    /// 더 일할 워커가 없는지(멈춤, 엔진 없음, 남은 일 없음, 정책상 0명).
+    fn idle(&self) -> bool {
+        self.stopped
+            || self.engine == Engine::Gone
+            || !self.has_work
+            || self.policy.ocr_workers() == 0
+    }
+}
+
+/// 엔진을 만드는 함수. 대기열이 쉬었다 다시 일할 때마다 부릅니다.
+type MakeEngine = Box<dyn Fn() -> catchup_ocr::Result<Box<dyn OcrEngine>> + Send + Sync>;
+
 struct Run {
     done: u32,
     total: u32,
@@ -89,6 +117,7 @@ struct Run {
 struct Shared {
     index: Arc<Index>,
     sink: Box<dyn OcrSink>,
+    make_engine: MakeEngine,
     progress_every: Duration,
     state: Mutex<State>,
     /// 깨움, 정책 변경, 멈춤, 엔진 사라짐을 알립니다. 모든 워커가 여기서 기다립니다.
@@ -189,15 +218,14 @@ impl Shared {
 
     /// 더 일할 워커가 없으면 회차를 마무리하고, "쉬는 중"이 바뀌었으면 알립니다.
     fn settle(&self, st: &mut State) {
-        let idle =
-            st.stopped || st.engine == Engine::Gone || !st.has_work || st.policy.ocr_workers() == 0;
-        if idle
+        if st.idle()
             && st.in_flight.is_empty()
             && let Some(mut run) = st.run.take()
         {
             // 남은 일이 없거나(또는 접었거나) 멈췄으므로 done == total로 마무리합니다.
             run.progress.finish(&*self.sink, run.done);
             tracing::info!(done = run.done, policy = ?st.policy, "OCR run finished");
+            self.sink.run_finished();
         }
 
         let resting = st.policy == PowerPolicy::Paused
@@ -268,7 +296,7 @@ pub fn spawn(app: AppHandle, index: Arc<Index>, policy: PowerPolicy) -> anyhow::
     spawn_with(
         index,
         Box::new(TauriSink(app)),
-        catchup_ocr::default_engine,
+        Box::new(catchup_ocr::default_engine),
         Options {
             policy,
             progress_every: PROGRESS_EVERY,
@@ -284,23 +312,22 @@ struct Options {
     max_workers: usize,
 }
 
-fn spawn_with<F>(
+fn spawn_with(
     index: Arc<Index>,
     sink: Box<dyn OcrSink>,
-    make_engine: F,
+    make_engine: MakeEngine,
     options: Options,
-) -> anyhow::Result<OcrHandle>
-where
-    F: FnOnce() -> catchup_ocr::Result<Box<dyn OcrEngine>> + Send + 'static,
-{
+) -> anyhow::Result<OcrHandle> {
     let shared = Arc::new(Shared {
         index,
         sink,
+        make_engine,
         progress_every: options.progress_every,
         state: Mutex::new(State {
             policy: options.policy,
             stopped: false,
             engine: Engine::Starting,
+            slot: None,
             // 시작할 때 한 번 대기열을 확인합니다.
             has_work: true,
             in_flight: Vec::new(),
@@ -317,7 +344,8 @@ where
         .name("catchup-ocr-0".into())
         .spawn(move || {
             init_thread();
-            let engine: Arc<dyn OcrEngine> = match make_engine() {
+            // 쓸 수 있는지 알려고 처음 한 번 만듭니다. 일이 없으면 워커가 곧 놓습니다.
+            let engine: Arc<dyn OcrEngine> = match (shared.make_engine)() {
                 Ok(engine) => Arc::from(engine),
                 Err(err) => {
                     log_unavailable(&err);
@@ -331,6 +359,7 @@ where
             {
                 let mut st = shared.lock();
                 st.engine = Engine::Ready;
+                st.slot = Some(engine);
                 // 멈춘 채로 시작했으면 여기서 처음 "쉬는 중"을 정합니다.
                 shared.settle(&mut st);
             }
@@ -338,7 +367,6 @@ where
                 let worker = Worker {
                     k,
                     shared: shared.clone(),
-                    engine: engine.clone(),
                 };
                 let spawned = thread::Builder::new()
                     .name(format!("catchup-ocr-{k}"))
@@ -350,12 +378,7 @@ where
                     tracing::warn!(%err, k, "cannot start an extra OCR worker; continuing with fewer");
                 }
             }
-            Worker {
-                k: 0,
-                shared,
-                engine,
-            }
-            .run();
+            Worker { k: 0, shared }.run();
         })
         .context("OCR 스레드를 시작할 수 없습니다")?;
     Ok(handle)
@@ -383,7 +406,6 @@ struct Worker {
     /// 워커 번호(0부터). 정책의 워커 수보다 작을 때만 일합니다.
     k: usize,
     shared: Arc<Shared>,
-    engine: Arc<dyn OcrEngine>,
 }
 
 impl Worker {
@@ -395,6 +417,15 @@ impl Worker {
                 break;
             }
             if self.k >= st.policy.ocr_workers() || !st.has_work {
+                if st.idle() && st.in_flight.is_empty() && st.slot.is_some() {
+                    // 대기열 전체가 쉽니다. 엔진을 놓아 메모리를 돌려줍니다(잠금 밖에서 해제).
+                    let engine = st.slot.take();
+                    drop(st);
+                    drop(engine);
+                    tracing::debug!("OCR engine released while idle");
+                    st = shared.lock();
+                    continue;
+                }
                 st = shared.wait(st);
                 continue;
             }
@@ -412,8 +443,26 @@ impl Worker {
                     continue;
                 }
             };
+            let engine = match st.slot.clone() {
+                Some(engine) => engine,
+                None => match (shared.make_engine)() {
+                    Ok(engine) => {
+                        let engine: Arc<dyn OcrEngine> = Arc::from(engine);
+                        tracing::debug!("OCR engine recreated");
+                        st.slot = Some(engine.clone());
+                        engine
+                    }
+                    Err(err) => {
+                        log_unavailable(&err);
+                        shared.record(&mut st, &shot, Outcome::EngineGone);
+                        shared.settle(&mut st);
+                        continue;
+                    }
+                },
+            };
             drop(st);
-            let outcome = read(&shared.index, &*self.engine, &shot);
+            let outcome = read(&shared.index, &*engine, &shot);
+            drop(engine);
             st = shared.lock();
             shared.record(&mut st, &shot, outcome);
             shared.settle(&mut st);
@@ -626,6 +675,7 @@ mod tests {
     struct Recorder {
         progress: Arc<Mutex<Vec<IndexProgress>>>,
         resting: Arc<Mutex<Vec<bool>>>,
+        finished_runs: Arc<AtomicUsize>,
     }
 
     impl OcrSink for Recorder {
@@ -634,6 +684,30 @@ mod tests {
         }
         fn resting(&self, resting: bool) {
             self.resting.lock().unwrap().push(resting);
+        }
+        fn run_finished(&self) {
+            self.finished_runs.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// 만든 수와 살아 있는 수를 세는 엔진 래퍼.
+    struct Counted {
+        inner: FakeEngine,
+        alive: Arc<AtomicUsize>,
+    }
+
+    impl OcrEngine for Counted {
+        fn recognize(&self, path: &Path) -> catchup_ocr::Result<String> {
+            self.inner.recognize(path)
+        }
+        fn languages(&self) -> Vec<String> {
+            self.inner.languages()
+        }
+    }
+
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            self.alive.fetch_sub(1, Ordering::SeqCst);
         }
     }
 
@@ -699,7 +773,7 @@ mod tests {
             spawn_with(
                 self.index.clone(),
                 Box::new(rec.clone()),
-                move || Ok(Box::new(e) as Box<dyn OcrEngine>),
+                Box::new(move || Ok(Box::new(e.clone()) as Box<dyn OcrEngine>)),
                 Options {
                     policy,
                     progress_every: every,
@@ -881,7 +955,7 @@ mod tests {
         let handle = spawn_with(
             fx.index.clone(),
             Box::new(rec.clone()),
-            || Err(OcrError::Unsupported),
+            Box::new(|| Err(OcrError::Unsupported)),
             Options {
                 policy: PowerPolicy::Paused,
                 progress_every: Duration::ZERO,
@@ -1133,6 +1207,91 @@ mod tests {
         h.set_policy(PowerPolicy::Normal);
         eventually(|| rec.last() == Some((1, 1)));
         assert_eq!(rec.resting(), vec![true, false]);
+        h.stop();
+    }
+
+    #[test]
+    fn engine_is_released_when_idle_and_recreated_for_new_work() {
+        let fx = Fixture::new();
+        fx.add_many(3);
+        let engine = FakeEngine::default();
+        let rec = Recorder::default();
+        let made = Arc::new(AtomicUsize::new(0));
+        let alive = Arc::new(AtomicUsize::new(0));
+        let (e, m, a) = (engine.clone(), made.clone(), alive.clone());
+        let h = spawn_with(
+            fx.index.clone(),
+            Box::new(rec.clone()),
+            Box::new(move || {
+                m.fetch_add(1, Ordering::SeqCst);
+                a.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(Counted {
+                    inner: e.clone(),
+                    alive: a.clone(),
+                }) as Box<dyn OcrEngine>)
+            }),
+            Options {
+                policy: PowerPolicy::Normal,
+                progress_every: Duration::ZERO,
+                max_workers: MAX_WORKERS,
+            },
+        )
+        .unwrap();
+        eventually(|| rec.last() == Some((3, 3)));
+        // 회차가 끝나면 엔진을 놓고 변환기를 깨웁니다.
+        eventually(|| alive.load(Ordering::SeqCst) == 0);
+        assert_eq!(made.load(Ordering::SeqCst), 1);
+        assert_eq!(rec.finished_runs.load(Ordering::SeqCst), 1);
+
+        // 새 일이 오면 다시 만들고, 끝나면 다시 놓습니다.
+        fx.add("later.png", 100);
+        h.wake();
+        eventually(|| rec.last() == Some((1, 1)));
+        eventually(|| alive.load(Ordering::SeqCst) == 0);
+        assert_eq!(made.load(Ordering::SeqCst), 2);
+        assert_eq!(engine.calls().len(), 4);
+        assert_eq!(rec.finished_runs.load(Ordering::SeqCst), 2);
+
+        // 멈춤 정책에서도 엔진을 들고 있지 않습니다.
+        fx.add("paused.png", 200);
+        h.set_policy(PowerPolicy::Paused);
+        h.wake();
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(alive.load(Ordering::SeqCst), 0);
+        assert_eq!(made.load(Ordering::SeqCst), 2);
+        h.stop();
+    }
+
+    #[test]
+    fn engine_that_disappears_on_recreate_leaves_work_pending() {
+        let fx = Fixture::new();
+        let rec = Recorder::default();
+        let made = Arc::new(AtomicUsize::new(0));
+        let m = made.clone();
+        let h = spawn_with(
+            fx.index.clone(),
+            Box::new(rec.clone()),
+            Box::new(move || {
+                // 처음에는 되고, 다시 만들 때는 언어 팩이 사라졌다고 합니다.
+                if m.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Ok(Box::new(FakeEngine::default()) as Box<dyn OcrEngine>)
+                } else {
+                    Err(OcrError::NoLanguage)
+                }
+            }),
+            Options {
+                policy: PowerPolicy::Normal,
+                progress_every: Duration::ZERO,
+                max_workers: 1,
+            },
+        )
+        .unwrap();
+        thread::sleep(Duration::from_millis(50));
+        let shot = fx.add("a.png", 1);
+        h.wake();
+        eventually(|| made.load(Ordering::SeqCst) == 2);
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(fx.status(&shot), (OcrStatus::Pending, None));
         h.stop();
     }
 
