@@ -86,8 +86,8 @@ pub fn dibv5_bytes(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>> {
 
     let stride = width as usize * 4;
     for row in rgba.chunks_exact(stride).rev() {
-        for px in row.chunks_exact(4) {
-            out.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        for &[r, g, b, a] in row.as_chunks::<4>().0 {
+            out.extend_from_slice(&[b, g, r, a]);
         }
     }
     Ok(out)
@@ -276,7 +276,7 @@ mod tests {
             .collect();
         let b = dibv5_bytes(3, 2, &rgba).unwrap();
         let px = &b[DIBV5_HEADER_LEN..];
-        let reds: Vec<u8> = px.chunks_exact(4).map(|p| p[2]).collect();
+        let reds: Vec<u8> = px.as_chunks::<4>().0.iter().map(|p| p[2]).collect();
         assert_eq!(reds, vec![10, 11, 12, 0, 1, 2]);
     }
 
