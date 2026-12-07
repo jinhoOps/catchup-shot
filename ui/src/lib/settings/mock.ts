@@ -26,11 +26,15 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
     watchFolders: params.get("bad") === "1" ? [DEFAULT_FOLDER, BAD_FOLDER] : [],
     galleryHotkey: "Ctrl+Alt+S",
     galleryIdleDestroySecs: 300,
-    webpOptIn: false,
+    webpOptIn: params.get("webp") === "1",
     miniPopup: true,
     batterySaver: true,
   };
   let launchAtLogin = false;
+  // ?webp=1  이미 몇 장 바꾼 상태로 시작
+  const webpStats = params.get("webp") === "1"
+    ? { converted: 12, savedBytes: 3_565_158, pending: 3 }
+    : { converted: 0, savedBytes: 0, pending: 248 };
   let picked = 0;
 
   const failIfAsked = () => {
@@ -59,6 +63,10 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
       picked += 1;
       // 세 번째마다 취소한 것처럼 null을 돌려줍니다.
       return picked % 3 === 0 ? null : `D:\\Work\\캡처 모음 ${picked}\\아주 긴 하위 폴더 이름으로 말줄임 확인`;
+    },
+    get_webp_stats: async () => {
+      await sleep(60);
+      return { ...webpStats };
     },
     get_launch_at_login: () => launchAtLogin,
     set_launch_at_login: async (args) => {

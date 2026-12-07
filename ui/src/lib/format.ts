@@ -46,6 +46,19 @@ export function groupByDay(shots: ShotDto[], now = Date.now()): DayGroup[] {
 
 export const timeLabel = (ms: number) => timeFormat.format(ms);
 
+/** 저장 공간 크기: "820KB", "3.4MB", "1.2GB" (1024 단위, 탐색기와 같음). 10 이상이면 소수점을 뺍니다. */
+export function bytesLabel(bytes: number): string {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = Math.max(0, bytes);
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  const digits = unit === 0 || value >= 10 ? 0 : 1;
+  return `${value.toFixed(digits)}${units[unit]}`;
+}
+
 const shortDay = new Intl.DateTimeFormat("ko-KR", { month: "long", day: "numeric" });
 const shortDayWithYear = new Intl.DateTimeFormat("ko-KR", { year: "numeric", month: "long", day: "numeric" });
 

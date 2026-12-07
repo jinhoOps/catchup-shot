@@ -60,6 +60,20 @@ export const ko = {
     storagePowerTitle: "저장 공간과 전원",
     batterySaver: "배터리 절약",
     batterySaverCaption: "배터리로 쓸 때는 글자 읽기를 천천히, 절전 모드나 배터리 20% 미만이면 멈춰요",
+    webp: "WebP로 저장 공간 줄이기",
+    webpCaption: "화질 손실 없이 바꾸고 원본 PNG는 휴지통으로 보내요. 전원이 연결돼 있을 때만 바꿔요",
+    webpConfirm: (n: number) =>
+      n > 0
+        ? `기존 PNG 스크린샷 ${n}장을 WebP로 바꾸고 원본은 휴지통으로 보내요`
+        : "앞으로 찍는 PNG 스크린샷을 WebP로 바꾸고 원본은 휴지통으로 보내요",
+    webpConfirmButton: "바꾸기",
+    webpCancel: "취소",
+    /** "12장 변환 · 3.4MB 절약 · 변환 대기 3장" */
+    webpStats: (converted: number, saved: string, pending: number | null) =>
+      [converted > 0 && `${converted}장 변환 · ${saved} 절약`, pending && `변환 대기 ${pending}장`]
+        .filter(Boolean)
+        .join(" · "),
+    webpStatsFailed: "WebP 통계를 불러오지 못했어요",
     footer: (version: string | null) =>
       [version && `v${version}`, "MIT OR Apache-2.0", "Inspired by Sukurini"].filter(Boolean).join(" · "),
   },

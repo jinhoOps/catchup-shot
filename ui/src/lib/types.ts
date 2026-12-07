@@ -35,6 +35,16 @@ export interface WatchFolder {
   accessible: boolean;
 }
 
+/** Rust `catchup_core::WebpStatsDto` (`get_webp_stats`). */
+export interface WebpStats {
+  /** WebP로 바꾼 장 수 */
+  converted: number;
+  /** 줄인 저장 공간(바이트) */
+  savedBytes: number;
+  /** 아직 바꾸지 않은 PNG 장 수 */
+  pending: number;
+}
+
 export interface Page<T> {
   items: T[];
   /** 다음 요청에 넘길 마지막 항목 id */
