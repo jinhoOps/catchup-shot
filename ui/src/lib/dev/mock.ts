@@ -3,9 +3,11 @@
 //   ?n=1000  항목 수 (기본 40)    ?n=0  빈 갤러리    ?fail=1  copy_png/reveal/start_drag가 에러를 냄
 //   설정 창: ?bad=1  접근할 수 없는 폴더 예시    ?fail=1  set_settings/set_launch_at_login가 에러를 냄
 // 미니 팝업(popup.html) 전용:
+// 검색: ?ocr=1  가짜 OCR 진행(index:progress) 약 20초    ?searchfail=1  search가 에러를 냄 (search/mock.ts)
 //   ?thumb=late  최신 항목의 썸네일이 1.2초 뒤에 shot:updated로 옴    ?live=5  5초마다 새 스크린샷(shot:new)
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
+import { searchMock } from "../search/mock";
 import { settingsMock } from "../settings/mock";
 import { EVENTS, type Page, type ShotDto } from "../types";
 
@@ -74,11 +76,14 @@ export function installMock(params: URLSearchParams) {
 
   // 설정 창 커맨드(get/set_settings, 폴더, 자동 실행)는 settings/mock.ts에 있습니다.
   const settingsCmds = settingsMock(params);
+  const searchCmds = searchMock(shots, params);
 
   mockIPC(
     async (cmd, args) => {
       const settingsCmd = settingsCmds[cmd];
       if (settingsCmd) return settingsCmd(args);
+      const searchCmd = searchCmds[cmd];
+      if (searchCmd) return searchCmd(args);
       if (cmd in DELAY_MS) {
         const { id } = args as { id: number };
         await (cmd === "start_drag" ? untilRelease() : sleep(DELAY_MS[cmd] ?? 0));
