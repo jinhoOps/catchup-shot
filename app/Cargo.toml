@@ -14,6 +14,7 @@ tauri-build = { version = "2", features = [] }
 catchup-core.workspace = true
 catchup-imaging.workspace = true
 catchup-index.workspace = true
+catchup-ocr.workspace = true
 catchup-platform-win.workspace = true
 catchup-watcher.workspace = true
 anyhow = "1"

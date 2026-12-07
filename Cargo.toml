@@ -14,6 +14,7 @@ repository = "https://github.com/jinhoOps/catchup-shot"
 catchup-core = { path = "crates/core" }
 catchup-imaging = { path = "crates/imaging" }
 catchup-index = { path = "crates/index" }
+catchup-ocr = { path = "crates/ocr" }
 catchup-platform-win = { path = "crates/platform-win" }
 catchup-watcher = { path = "crates/watcher" }
 serde = { version = "1", features = ["derive"] }

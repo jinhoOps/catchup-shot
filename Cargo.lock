@@ -468,6 +468,7 @@ dependencies = [
  "catchup-core",
  "catchup-imaging",
  "catchup-index",
+ "catchup-ocr",
  "catchup-platform-win",
  "catchup-watcher",
  "image",
@@ -511,6 +512,15 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "catchup-ocr"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+ "tracing",
+ "windows",
 ]
 
 [[package]]

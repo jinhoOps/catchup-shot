@@ -1,0 +1,16 @@
+[package]
+name = "catchup-ocr"
+description = "OCR engine trait and Windows.Media.Ocr implementation for Catchup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true
+
+# Tauri와 platform-win이 쓰는 windows 0.62에 맞춥니다. 기능은 구현 워커가 필요한 만큼만 더합니다.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [] }
