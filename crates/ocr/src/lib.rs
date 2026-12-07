@@ -7,6 +7,10 @@
 
 use std::path::Path;
 
+mod normalize;
+
+pub use normalize::{merge_lines, normalize_line};
+
 /// OCR 에러.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
