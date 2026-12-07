@@ -1,10 +1,30 @@
 // 개발 전용: Tauri 밖(일반 브라우저)에서 `npm run dev`를 열었을 때 IPC를 가짜 데이터로 대신합니다.
 // 프로덕션 번들에는 들어가지 않습니다(main.ts에서 import.meta.env.DEV일 때만 동적 import).
-//   ?n=1000  항목 수 (기본 40)    ?n=0  빈 갤러리
+//   ?n=1000  항목 수 (기본 40)    ?n=0  빈 갤러리    ?fail=1  copy_png/reveal/start_drag가 에러를 냄
+import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
-import type { Page, ShotDto } from "../types";
+import { EVENTS, type Page, type ShotDto } from "../types";
 
 const HOUR = 3_600_000;
+
+/** 실제 커맨드처럼 잠깐 뒤에 끝나게 합니다. */
+const DELAY_MS: Record<string, number> = { copy_png: 150, reveal: 80, start_drag: 0 };
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** 실제 끌기(DoDragDrop)처럼 버튼을 놓을 때까지 기다립니다. 10초 뒤에는 그냥 끝냅니다. */
+const untilRelease = () =>
+  new Promise<void>((resolve) => {
+    const done = () => {
+      window.removeEventListener("pointerup", done, true);
+      window.removeEventListener("pointercancel", done, true);
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(done, 10_000);
+    window.addEventListener("pointerup", done, true);
+    window.addEventListener("pointercancel", done, true);
+  });
 
 function thumb(i: number): string {
   const hue = (i * 47) % 360;
@@ -19,6 +39,7 @@ function thumb(i: number): string {
 
 export function installMock(params: URLSearchParams) {
   const n = Number(params.get("n") ?? 40);
+  const fail = params.get("fail") === "1";
   const now = Date.now();
   const shots: ShotDto[] = Array.from({ length: n }, (_, k) => {
     const id = n - k;
@@ -37,14 +58,35 @@ export function installMock(params: URLSearchParams) {
     };
   });
 
+  // 사용한 항목은 usedAt이 생기고 배지가 사라집니다(백엔드의 shot:updated를 흉내 냄).
+  async function markUsed(id: number) {
+    const shot = shots.find((s) => s.id === id);
+    if (!shot) throw "원본을 찾을 수 없어요";
+    shot.usedAt = Date.now();
+    shot.isNew = false;
+    await emit(EVENTS.shotUpdated, { ...shot });
+  }
+
   mockIPC(
-    (cmd, args) => {
+    async (cmd, args) => {
+      if (cmd in DELAY_MS) {
+        const { id } = args as { id: number };
+        await (cmd === "start_drag" ? untilRelease() : sleep(DELAY_MS[cmd] ?? 0));
+        if (fail) throw "원본을 찾을 수 없어요";
+        if (cmd !== "reveal") await markUsed(id);
+        console.info(`[mock] ${cmd}`, id);
+        return null;
+      }
       if (cmd === "list_shots") {
         const { cursor, limit } = args as { cursor: number | null; limit: number };
         const start = cursor === null ? 0 : shots.findIndex((s) => s.id === cursor) + 1;
         const items = shots.slice(start, start + limit);
         const more = start + limit < shots.length;
         return { items, nextCursor: more ? (items.at(-1)?.id ?? null) : null } satisfies Page<ShotDto>;
+      }
+      if (cmd === "hide_gallery") {
+        console.info("[mock] hide_gallery");
+        return null;
       }
       if (cmd === "app_version") return "0.0.0-dev";
       return null;
