@@ -45,7 +45,8 @@ fn main() {
             commands::pick_folder,
             commands::get_launch_at_login,
             commands::set_launch_at_login,
-            commands::app_version
+            commands::app_version,
+            commands::get_webp_stats
         ])
         .setup(|app| {
             let handle = app.handle();

@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use anyhow::Context;
-use catchup_core::{Page, Settings, ShotDto, WatchFolderDto, events, normalize_path, same_path};
+use catchup_core::{
+    Page, Settings, ShotDto, WatchFolderDto, WebpStatsDto, events, normalize_path, same_path,
+};
 use catchup_index::{Cursor, Index, Shot};
 use catchup_platform_win::drag::DragOutcome;
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
@@ -212,6 +214,22 @@ fn window_handle(_window: &WebviewWindow) -> anyhow::Result<isize> {
 
 fn readable(err: anyhow::Error) -> String {
     format!("{err:#}")
+}
+
+/// 설정 창의 WebP 통계: 바꾼 장 수, 줄인 바이트, 아직 바꾸지 않은 PNG 장 수.
+#[tauri::command]
+pub async fn get_webp_stats(storage: State<'_, Storage>) -> Result<WebpStatsDto, String> {
+    let stats = storage
+        .index
+        .webp_stats()
+        .context("WebP 통계를 읽지 못했어요")
+        .map_err(readable)?;
+    let clamp = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
+    Ok(WebpStatsDto {
+        converted: clamp(stats.converted),
+        saved_bytes: stats.saved_bytes,
+        pending: clamp(stats.pending),
+    })
 }
 
 /// 갤러리 헤더의 설정 버튼.
