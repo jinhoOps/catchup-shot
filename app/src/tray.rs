@@ -180,7 +180,6 @@ impl TrayState {
 // --- 공개 API --------------------------------------------------------------------------
 /// 새 스크린샷 `added`개를 알립니다. 아이콘을 "새 스크린샷"으로 바꾸고 고리 퍼짐을 한 번 보여 준 뒤,
 /// 30초가 지나면 대기로 돌아갑니다. 그사이 또 알리면 모션과 30초를 처음부터 다시 셉니다.
-#[allow(dead_code, reason = "pipeline에서 연결합니다(M2)")]
 pub fn notify_new(app: &AppHandle, added: u32) {
     if added == 0 {
         return;
@@ -211,7 +210,6 @@ pub fn notify_new(app: &AppHandle, added: u32) {
 }
 
 /// 사용자가 새 스크린샷을 봤습니다. 바로 대기 아이콘으로 돌리고 누적 수를 비웁니다.
-#[allow(dead_code, reason = "갤러리 열기·commands에서 연결합니다(M2)")]
 pub fn acknowledge(app: &AppHandle) {
     let state = app.state::<TrayState>();
     let generation = state.lock().acknowledge();

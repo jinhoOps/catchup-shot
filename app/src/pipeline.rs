@@ -49,6 +49,8 @@ pub trait EventSink: Send {
     fn emit_shot(&self, event: &str, shot: &ShotDto);
     fn emit_removed(&self, removed: ShotRemoved);
     fn emit_progress(&self, progress: IndexProgress);
+    /// 감시 중에 새 스크린샷이 들어왔습니다(백필은 제외). 트레이 아이콘을 "새 스크린샷"으로 바꿉니다.
+    fn notify_new(&self);
 }
 
 struct TauriSink(AppHandle);
@@ -65,6 +67,18 @@ impl EventSink for TauriSink {
     fn emit_progress(&self, progress: IndexProgress) {
         let _ = self.0.emit(events::INDEX_PROGRESS, progress);
     }
+    fn notify_new(&self) {
+        crate::tray::notify_new(&self.0, 1);
+    }
+}
+
+/// 파일이 어떻게 들어왔는지. 감시 중에 새로 생긴 파일만 트레이에 알립니다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// 시작할 때 폴더에 이미 있던 파일.
+    Backfill,
+    /// 감시 중에 생긴 파일.
+    Live,
 }
 
 pub struct Pipeline {
@@ -110,7 +124,7 @@ impl Pipeline {
 
     pub fn handle(&self, event: WatchEvent) {
         let result = match event {
-            WatchEvent::Created(path) => self.ingest(&path),
+            WatchEvent::Created(path) => self.ingest(&path, Origin::Live),
             WatchEvent::Removed(path) => self.remove(&path),
             WatchEvent::Renamed { from, to } => self.rename(&from, &to),
         };
@@ -141,7 +155,7 @@ impl Pipeline {
 
         let total = files.len();
         for (i, (path, _)) in files.iter().enumerate() {
-            if let Err(err) = self.ingest(path) {
+            if let Err(err) = self.ingest(path, Origin::Backfill) {
                 tracing::debug!(path = %path.display(), "backfill skipped: {err:#}");
             }
             let done = i + 1;
@@ -156,7 +170,7 @@ impl Pipeline {
     }
 
     /// 새 파일을 색인하고 썸네일을 만듭니다. 이미 처리된 파일이면 아무것도 하지 않습니다.
-    pub fn ingest(&self, path: &Path) -> anyhow::Result<()> {
+    pub fn ingest(&self, path: &Path, origin: Origin) -> anyhow::Result<()> {
         let path = normalize_path(path);
 
         if let Some(shot) = self.index.find_by_path(&path)? {
@@ -187,6 +201,9 @@ impl Pipeline {
         // 1초 목표(M1)를 위해 썸네일을 기다리지 않고 먼저 알립니다. 갤러리는 스켈레톤을 보여 주다가
         // `shot:updated`로 썸네일을 채웁니다. 썸네일이 실패해도 목록에는 남습니다.
         self.sink.emit_shot(events::SHOT_NEW, &to_dto(&shot));
+        if origin == Origin::Live {
+            self.sink.notify_new();
+        }
         tracing::debug!(id = shot.id, path = %path.display(), "indexed");
         match self.make_thumb(shot) {
             Ok(shot) => self.sink.emit_shot(events::SHOT_UPDATED, &to_dto(&shot)),
@@ -227,7 +244,7 @@ impl Pipeline {
         }
         if !self.index.rename_path(&from, &to)? {
             // 모르는 파일이 이미지 이름으로 바뀌었으면 새 파일로 봅니다.
-            return self.ingest(&to);
+            return self.ingest(&to, Origin::Live);
         }
         if let Some(shot) = self.index.find_by_path(&to)? {
             self.sink.emit_shot(events::SHOT_UPDATED, &to_dto(&shot));
@@ -265,7 +282,7 @@ fn modified_ms(path: &Path) -> Option<i64> {
     i64::try_from(ms).ok()
 }
 
-fn now_ms() -> i64 {
+pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
@@ -299,6 +316,9 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("index:progress {}/{}", p.done, p.total));
+        }
+        fn notify_new(&self) {
+            self.0.lock().unwrap().push("tray:new".to_owned());
         }
     }
 
@@ -336,7 +356,10 @@ mod tests {
         p.handle(WatchEvent::Created(shot.clone()));
         p.handle(WatchEvent::Created(shot.clone())); // 중복 이벤트는 무시
 
-        assert_eq!(log(&rec), vec!["shot:new a.png", "shot:updated a.png"]);
+        assert_eq!(
+            log(&rec),
+            vec!["shot:new a.png", "tray:new", "shot:updated a.png"]
+        );
         let row = p
             .index
             .find_by_path(&normalize_path(&shot))
@@ -402,9 +425,11 @@ mod tests {
             log(&rec),
             vec![
                 "shot:new c.png",
+                "tray:new",
                 "shot:updated c.png",
                 "shot:updated d.png",
                 "shot:new e.png",
+                "tray:new",
                 "shot:updated e.png",
             ]
         );
@@ -441,7 +466,7 @@ mod tests {
         let (p, rec) = pipeline(dir);
         let bad = dir.join("bad.png");
         fs::write(&bad, b"\x89PNG not really").unwrap();
-        assert!(p.ingest(&bad).is_err());
+        assert!(p.ingest(&bad, Origin::Live).is_err());
         assert!(log(&rec).is_empty());
     }
 }
