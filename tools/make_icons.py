@@ -11,12 +11,14 @@
   - `new` / `new-light`: 새 스크린샷 "접시에 올라옴". 흰 접시 + 토마토 + 꼭지 점.
   - `new-pulse-1..6` / `new-light-pulse-1..6`: "익음" 모션. 접시 밖으로 Tomato 고리 한 줄이
     퍼지며 사라집니다(100ms × 6 = 600ms).
+  - `reading-dark-{0,10,..,100}` / `reading-light-{..}`: "글자 읽는 중". 대기 접시 안쪽에 2px 고리를 두고,
+    12시 방향부터 시계 방향으로 Tomato 호가 진행률(10% 단위)만큼 찹니다. 나머지는 rim 색 트랙입니다.
   `-light`는 밝은 작업 표시줄용입니다. 흰 접시가 묻히지 않게 Soil 윤곽을 두르고 rim을 진하게 합니다.
   `new`, `new-pulse-N`처럼 접미사가 없는 이름은 어두운 작업 표시줄용입니다.
 """
 import sys
 from pathlib import Path
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 def rgb(h: str, a: int = 255):
     return (int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16), a)
@@ -56,6 +58,20 @@ class Canvas:
         d = ImageDraw.Draw(layer)
         d.ellipse(self.box(r + w / 2), fill=color)
         d.ellipse(self.box(max(r - w / 2, 0)), fill=(0, 0, 0, 0))
+        self.img.alpha_composite(layer)
+
+    def arc(self, r, w, color, frac):
+        """ring과 같은 고리를 12시 방향부터 시계 방향으로 frac(0~1)만큼만 그립니다."""
+        if frac <= 0:
+            return
+        layer = Image.new("RGBA", self.img.size, (0, 0, 0, 0))
+        d = ImageDraw.Draw(layer)
+        d.ellipse(self.box(r + w / 2), fill=color)
+        d.ellipse(self.box(max(r - w / 2, 0)), fill=(0, 0, 0, 0))
+        if frac < 1:
+            mask = Image.new("L", self.img.size, 0)
+            ImageDraw.Draw(mask).pieslice(self.box(r + w), -90, -90 + 360 * frac, fill=255)
+            layer.putalpha(ImageChops.multiply(layer.getchannel("A"), mask))
         self.img.alpha_composite(layer)
 
     def star(self, color, stroke):
@@ -103,6 +119,11 @@ T_LINE = 1.5        # rim·윤곽 굵기, 16px에서 1px
 T_RIM_DARK = 6.0    # rim 중심 반지름, 16px에서 3.5~4.5px
 T_RIM_LIGHT = 5.25  # 윤곽(5~6px) 안쪽에 1px 틈을 두려고 조금 안쪽(3~4px)
 PULSE_FRAMES = 6    # 100ms × 6 = 600ms
+# 읽는 중 진행률 고리: 16px에서 2px 굵기. 접시 가장자리(밝은 벌은 윤곽)와 1px 틈을 둡니다.
+T_READ_W = 3.0
+T_READ_DARK = 6.0   # 16px에서 3~5px (접시 가장자리 6px)
+T_READ_LIGHT = 4.5  # 16px에서 2~4px (Soil 윤곽 5~6px)
+READING_STEPS = 10  # 0%, 10%, …, 100%
 
 def tray_plate(c: Canvas, light: bool):
     if light:
@@ -115,6 +136,14 @@ def tray_idle(size: int, light: bool) -> Image.Image:
     c = Canvas(size)
     tray_plate(c, light)
     c.ring(T_RIM_LIGHT if light else T_RIM_DARK, T_LINE, RIM_LIGHT if light else RIM_DARK)
+    return c.done()
+
+def tray_reading(size: int, light: bool, frac: float) -> Image.Image:
+    c = Canvas(size)
+    tray_plate(c, light)
+    r = T_READ_LIGHT if light else T_READ_DARK
+    c.ring(r, T_READ_W, RIM_LIGHT if light else RIM_DARK)
+    c.arc(r, T_READ_W, TOMATO, frac)
     return c.done()
 
 def tray_new(size: int, light: bool, pulse: float | None = None) -> Image.Image:
@@ -141,6 +170,11 @@ def write_tray(out: Path):
                 # 첫 프레임은 고리가 접시에서 막 떨어지는 순간, 마지막 프레임은 거의 사라진 순간.
                 t = (i + 1) / (PULSE_FRAMES + 1)
                 tray_new(size, light, t).save(out / f"{new}-pulse-{i + 1}-{size}.png")
+            theme = "light" if light else "dark"
+            for step in range(READING_STEPS + 1):
+                pct = step * 100 // READING_STEPS
+                tray_reading(size, light, step / READING_STEPS).save(
+                    out / f"reading-{theme}-{pct}-{size}.png")
 
 out = Path(sys.argv[1])
 out.mkdir(parents=True, exist_ok=True)

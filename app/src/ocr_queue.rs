@@ -107,6 +107,7 @@ struct TauriSink(AppHandle);
 impl OcrSink for TauriSink {
     fn progress(&self, progress: IndexProgress) {
         let _ = self.0.emit(events::INDEX_PROGRESS, progress);
+        crate::tray::reading(&self.0, progress);
     }
 }
 
