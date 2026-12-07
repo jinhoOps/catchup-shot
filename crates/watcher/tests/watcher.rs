@@ -1,0 +1,276 @@
+//! 임시 폴더에서 실제 파일 시스템 이벤트로 감시자를 확인합니다.
+
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use catchup_watcher::{ShotWatcher, WatchError, WatchEvent, wait_until_complete};
+
+/// 이벤트 하나를 기다리는 최대 시간. 정상이면 1초 안쪽으로 옵니다.
+const EVENT_WAIT: Duration = Duration::from_secs(4);
+/// "이벤트가 더 오지 않는다"를 확인할 때 기다리는 시간.
+const QUIET_WAIT: Duration = Duration::from_millis(1200);
+
+fn start(dir: &Path) -> (ShotWatcher, Receiver<WatchEvent>) {
+    let (tx, rx) = mpsc::channel();
+    let watcher = ShotWatcher::start(&[dir.to_path_buf()], tx).expect("watcher start");
+    (watcher, rx)
+}
+
+fn name(path: &Path) -> &str {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .expect("utf-8 file name")
+}
+
+/// 이벤트 경로를 파일 이름으로 줄여 비교하기 쉽게 만듭니다(임시 폴더 경로 표기 차이 회피).
+#[derive(Debug, PartialEq, Eq)]
+enum Ev {
+    Created(String),
+    Removed(String),
+    Renamed(String, String),
+}
+
+fn short(event: &WatchEvent) -> Ev {
+    match event {
+        WatchEvent::Created(p) => Ev::Created(name(p).to_owned()),
+        WatchEvent::Removed(p) => Ev::Removed(name(p).to_owned()),
+        WatchEvent::Renamed { from, to } => Ev::Renamed(name(from).to_owned(), name(to).to_owned()),
+    }
+}
+
+fn next(rx: &Receiver<WatchEvent>) -> Ev {
+    match rx.recv_timeout(EVENT_WAIT) {
+        Ok(event) => short(&event),
+        Err(e) => panic!("expected an event, got {e:?}"),
+    }
+}
+
+fn assert_quiet(rx: &Receiver<WatchEvent>) {
+    match rx.recv_timeout(QUIET_WAIT) {
+        Err(RecvTimeoutError::Timeout) => {}
+        other => panic!("expected no event, got {other:?}"),
+    }
+}
+
+fn write_file(path: &Path, bytes: &[u8]) {
+    let mut f = File::create(path).expect("create");
+    f.write_all(bytes).expect("write");
+}
+
+#[test]
+fn chunked_write_emits_single_created_after_last_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_watcher, rx) = start(dir.path());
+
+    let path = dir.path().join("shot.png");
+    let mut file = File::create(&path).expect("create");
+    for _ in 0..4 {
+        file.write_all(&[0xAB; 4096]).expect("write");
+        file.flush().expect("flush");
+        // 크기 비교 간격(300 ms)보다 짧게 쉬어, 쓰는 동안에는 크기가 항상 달라지게 합니다.
+        thread::sleep(Duration::from_millis(150));
+    }
+    file.write_all(&[0xCD; 4096]).expect("write");
+    drop(file);
+    let last_write = Instant::now();
+
+    let event = rx.recv_timeout(EVENT_WAIT).expect("Created");
+    // 마지막 쓰기 뒤에 크기를 두 번(300 ms 간격) 확인해야 하므로, 그보다 일찍 올 수 없습니다.
+    let after = last_write.elapsed();
+    assert!(
+        after >= Duration::from_millis(250),
+        "Created must arrive after the last write settled, got {after:?}"
+    );
+    assert_eq!(short(&event), Ev::Created("shot.png".into()));
+    assert_eq!(fs::metadata(&path).expect("meta").len(), 5 * 4096);
+    assert_quiet(&rx);
+}
+
+#[test]
+fn created_not_emitted_while_writer_keeps_growing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_watcher, rx) = start(dir.path());
+
+    let path = dir.path().join("growing.jpg");
+    let mut file = File::create(&path).expect("create");
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(1000) {
+        file.write_all(&[1; 512]).expect("write");
+        file.flush().expect("flush");
+        thread::sleep(Duration::from_millis(100));
+        assert!(
+            matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "no event while the file is still growing"
+        );
+    }
+    drop(file);
+    assert_eq!(next(&rx), Ev::Created("growing.jpg".into()));
+    assert_quiet(&rx);
+}
+
+#[test]
+fn non_image_tmp_hidden_and_lock_files_are_ignored() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_watcher, rx) = start(dir.path());
+
+    for ignored in [
+        "note.txt",
+        "capture.tmp",
+        "shot.png.tmp",
+        ".hidden.png",
+        "~lock.png",
+    ] {
+        write_file(&dir.path().join(ignored), b"data");
+    }
+    fs::remove_file(dir.path().join("note.txt")).expect("remove");
+    // 하위 폴더 안의 이미지는 비재귀 감시이므로 무시됩니다.
+    fs::create_dir(dir.path().join("sub")).expect("mkdir");
+    write_file(&dir.path().join("sub").join("nested.png"), b"data");
+
+    // 마지막에 진짜 이미지를 하나 만들어, 처음 받는 이벤트가 이것이어야 함을 확인합니다.
+    write_file(&dir.path().join("Real.WEBP"), b"webp-bytes");
+    assert_eq!(next(&rx), Ev::Created("Real.WEBP".into()));
+    assert_quiet(&rx);
+}
+
+#[test]
+fn delete_emits_removed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_watcher, rx) = start(dir.path());
+
+    let path = dir.path().join("gone.png");
+    write_file(&path, b"png-bytes");
+    assert_eq!(next(&rx), Ev::Created("gone.png".into()));
+
+    fs::remove_file(&path).expect("remove");
+    assert_eq!(next(&rx), Ev::Removed("gone.png".into()));
+    assert_quiet(&rx);
+}
+
+#[test]
+fn rename_image_emits_renamed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_watcher, rx) = start(dir.path());
+
+    let from = dir.path().join("a.png");
+    write_file(&from, b"png-bytes");
+    assert_eq!(next(&rx), Ev::Created("a.png".into()));
+
+    fs::rename(&from, dir.path().join("b.png")).expect("rename");
+    assert_eq!(next(&rx), Ev::Renamed("a.png".into(), "b.png".into()));
+    assert_quiet(&rx);
+}
+
+#[test]
+fn rename_tmp_to_image_emits_created() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_watcher, rx) = start(dir.path());
+
+    let tmp = dir.path().join("x.tmp");
+    write_file(&tmp, b"png-bytes");
+    // 임시 파일 이벤트가 디바운스되어 지나갈 때까지 기다립니다(무시되어야 함).
+    assert_quiet(&rx);
+
+    fs::rename(&tmp, dir.path().join("x.png")).expect("rename");
+    assert_eq!(next(&rx), Ev::Created("x.png".into()));
+    assert_quiet(&rx);
+}
+
+#[test]
+fn drop_stops_events_and_releases_sender() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (watcher, rx) = start(dir.path());
+    drop(watcher);
+
+    write_file(&dir.path().join("after.png"), b"png-bytes");
+    // 감시자가 가진 송신자가 모두 해제되었으면 즉시 Disconnected가 됩니다.
+    match rx.recv_timeout(EVENT_WAIT) {
+        Err(RecvTimeoutError::Disconnected) => {}
+        other => panic!("expected disconnected channel, got {other:?}"),
+    }
+}
+
+#[test]
+fn drop_while_file_is_pending_does_not_hang() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (watcher, rx) = start(dir.path());
+
+    // 쓰기 중인 파일 핸들을 열어 둔 채로 감시자를 드롭합니다.
+    let mut file = File::create(dir.path().join("busy.png")).expect("create");
+    file.write_all(b"partial").expect("write");
+    thread::sleep(Duration::from_millis(500));
+
+    let started = Instant::now();
+    drop(watcher);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "drop must not block"
+    );
+    drop(file);
+    assert!(matches!(
+        rx.recv_timeout(EVENT_WAIT),
+        Err(RecvTimeoutError::Disconnected)
+    ));
+}
+
+#[test]
+fn wait_until_complete_succeeds_on_stable_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("stable.png");
+    write_file(&path, b"stable-bytes");
+
+    let started = Instant::now();
+    wait_until_complete(&path, Duration::from_millis(50), Duration::from_secs(2))
+        .expect("complete");
+    assert!(
+        started.elapsed() >= Duration::from_millis(50),
+        "needs two checks"
+    );
+}
+
+#[test]
+fn wait_until_complete_times_out_on_growing_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path: PathBuf = dir.path().join("growing.png");
+    write_file(&path, b"start");
+
+    let writer_path = path.clone();
+    let writer = thread::spawn(move || {
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&writer_path)
+            .expect("open");
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(1200) {
+            file.write_all(b"more").expect("write");
+            file.flush().expect("flush");
+            thread::sleep(Duration::from_millis(20));
+        }
+    });
+
+    let result = wait_until_complete(
+        &path,
+        Duration::from_millis(100),
+        Duration::from_millis(600),
+    );
+    assert!(
+        matches!(result, Err(WatchError::Timeout { .. })),
+        "expected timeout, got {result:?}"
+    );
+    writer.join().expect("writer thread");
+}
+
+#[test]
+fn wait_until_complete_fails_on_missing_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let result = wait_until_complete(
+        &dir.path().join("missing.png"),
+        Duration::from_millis(10),
+        Duration::from_millis(100),
+    );
+    assert!(matches!(result, Err(WatchError::Io(_))), "got {result:?}");
+}
