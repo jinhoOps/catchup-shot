@@ -1,22 +1,32 @@
-import type { DayGroup } from "./format";
-
 /** 갤러리 그리드의 열 수 (DESIGN.md §6-1 "4열 썸네일 그리드") */
 export const COLS = 4;
+/** 검색 결과 그리드의 열 수 (DESIGN.md §6-2 "3열로 바꿔 썸네일을 키웁니다") */
+export const SEARCH_COLS = 3;
+
+/** 화면에서 줄을 새로 시작하는 묶음(날짜 그룹, 또는 검색 결과 전체 하나). */
+export interface NavGroup {
+  items: readonly { id: number }[];
+}
 
 export type NavKey = "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight";
 
 /**
- * 날짜 그룹을 하나로 이어 붙인 목록에서 화살표 키가 가리킬 다음 항목의 id.
+ * 묶음(날짜 그룹)을 하나로 이어 붙인 `cols`열 그리드에서 화살표 키가 가리킬 다음 항목의 id.
  * ←/→는 이어진 목록에서 한 칸, ↑/↓는 화면에 보이는 줄 기준으로 같은 열(줄이 짧으면 마지막 칸)로 갑니다.
  * 선택이 없으면 ↓/→가 첫 항목을 고릅니다. 움직일 곳이 없으면 현재 id를 그대로 돌려줍니다.
  */
-export function nextId(groups: DayGroup[], current: number | null, key: NavKey): number | null {
+export function nextId(
+  groups: readonly NavGroup[],
+  current: number | null,
+  key: NavKey,
+  cols = COLS,
+): number | null {
   // 화면 줄마다 [시작 인덱스, 길이]
   const ids: number[] = [];
   const rows: { start: number; len: number }[] = [];
   for (const g of groups) {
-    for (let i = 0; i < g.items.length; i += COLS) {
-      rows.push({ start: ids.length + i, len: Math.min(COLS, g.items.length - i) });
+    for (let i = 0; i < g.items.length; i += cols) {
+      rows.push({ start: ids.length + i, len: Math.min(cols, g.items.length - i) });
     }
     for (const s of g.items) ids.push(s.id);
   }

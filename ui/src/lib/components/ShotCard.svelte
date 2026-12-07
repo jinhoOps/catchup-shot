@@ -1,7 +1,8 @@
 <script lang="ts">
   import { thumbUrl } from "../api";
-  import { resolution, timeLabel } from "../format";
+  import { dayTimeLabel, resolution, timeLabel } from "../format";
   import { ko } from "../i18n/ko";
+  import { highlight } from "../search/text";
   import type { ShotDto } from "../types";
 
   /** 버튼을 누른 채 이만큼 움직이면 끌기로 봅니다. */
@@ -11,6 +12,7 @@
     shot,
     selected = false,
     tabbable = false,
+    query = null,
     onselect,
     oncopy,
     onactivate,
@@ -21,6 +23,11 @@
     selected?: boolean;
     /** 로빙 tabindex: 목록에서 Tab으로 들어올 카드 하나만 true */
     tabbable?: boolean;
+    /**
+     * 검색 결과 카드일 때의 검색어. 있으면 날짜 그룹이 없으므로 시간 앞에 날짜를 붙이고,
+     * 둘째 줄에 OCR 일치 문구(`shot.snippet`)를 일치 부분 강조와 함께 보여 줍니다 (DESIGN.md §6-2).
+     */
+    query?: string | null;
     onselect: (id: number) => void;
     /** 복사 버튼(hover)을 눌렀을 때 */
     oncopy: (id: number) => void;
@@ -31,8 +38,12 @@
   } = $props();
 
   const src = $derived(shot.thumbPath ? thumbUrl(shot.thumbPath) : null);
-  const time = $derived(timeLabel(shot.createdAt));
+  const time = $derived(query === null ? timeLabel(shot.createdAt) : dayTimeLabel(shot.createdAt));
   const size = $derived(resolution(shot));
+  const segments = $derived(query !== null && shot.snippet ? highlight(shot.snippet, query) : []);
+  const label = $derived(
+    ko.shotLabel(shot.fileName, time, size) + (query !== null && shot.snippet ? `, ${shot.snippet}` : ""),
+  );
 
   let dragging = $state(false);
   let origin: { x: number; y: number; pointerId: number } | null = null;
@@ -93,7 +104,7 @@
   id="shot-{shot.id}"
   role="option"
   aria-selected={selected}
-  aria-label={ko.shotLabel(shot.fileName, time, size)}
+  aria-label={label}
   tabindex={tabbable ? 0 : -1}
   title={shot.fileName}
   class="group min-w-0 scroll-mt-3 scroll-mb-16 outline-none select-none"
@@ -179,4 +190,12 @@
     <span class={["shrink-0", selected && "font-bold text-tomato-text"]}>{time}</span>
     <span class="min-w-0 truncate">{size}</span>
   </div>
+  {#if query !== null}
+    <!-- 일치 문구 한 줄. 없으면 빈 줄로 높이를 맞춰 줄이 어긋나지 않게 합니다. -->
+    <p class="m-0 mt-0.5 truncate text-xs leading-[18px] text-text-muted" aria-hidden="true">
+      {#each segments as seg, i (i)}{#if seg.hit}<mark class="rounded-[3px] bg-tomato-soft px-px text-text"
+            >{seg.text}</mark
+          >{:else}{seg.text}{/if}{:else}&nbsp;{/each}
+    </p>
+  {/if}
 </div>
