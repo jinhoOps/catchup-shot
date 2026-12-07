@@ -184,15 +184,14 @@ impl Pipeline {
         new.format = Some(info.kind.as_str().to_owned());
 
         let shot = self.index.insert_shot(&new)?;
-        // 썸네일이 실패해도 목록에는 보여야 하므로 먼저 알리고, 썸네일이 생기면 갱신합니다.
-        match self.make_thumb(shot.clone()) {
-            Ok(shot) => self.sink.emit_shot(events::SHOT_NEW, &to_dto(&shot)),
-            Err(err) => {
-                tracing::warn!("thumbnail failed: {err:#}");
-                self.sink.emit_shot(events::SHOT_NEW, &to_dto(&shot));
-            }
-        }
+        // 1초 목표(M1)를 위해 썸네일을 기다리지 않고 먼저 알립니다. 갤러리는 스켈레톤을 보여 주다가
+        // `shot:updated`로 썸네일을 채웁니다. 썸네일이 실패해도 목록에는 남습니다.
+        self.sink.emit_shot(events::SHOT_NEW, &to_dto(&shot));
         tracing::debug!(id = shot.id, path = %path.display(), "indexed");
+        match self.make_thumb(shot) {
+            Ok(shot) => self.sink.emit_shot(events::SHOT_UPDATED, &to_dto(&shot)),
+            Err(err) => tracing::warn!("thumbnail failed: {err:#}"),
+        }
         Ok(())
     }
 
@@ -336,7 +335,7 @@ mod tests {
         p.handle(WatchEvent::Created(shot.clone()));
         p.handle(WatchEvent::Created(shot.clone())); // 중복 이벤트는 무시
 
-        assert_eq!(log(&rec), vec!["shot:new a.png"]);
+        assert_eq!(log(&rec), vec!["shot:new a.png", "shot:updated a.png"]);
         let row = p
             .index
             .find_by_path(&normalize_path(&shot))
@@ -400,7 +399,13 @@ mod tests {
 
         assert_eq!(
             log(&rec),
-            vec!["shot:new c.png", "shot:updated d.png", "shot:new e.png"]
+            vec![
+                "shot:new c.png",
+                "shot:updated c.png",
+                "shot:updated d.png",
+                "shot:new e.png",
+                "shot:updated e.png",
+            ]
         );
     }
 
@@ -418,7 +423,13 @@ mod tests {
 
         assert_eq!(
             log(&rec),
-            vec!["shot:new new.png", "shot:new old.png", "index:progress 2/2"]
+            vec![
+                "shot:new new.png",
+                "shot:updated new.png",
+                "shot:new old.png",
+                "shot:updated old.png",
+                "index:progress 2/2",
+            ]
         );
     }
 
