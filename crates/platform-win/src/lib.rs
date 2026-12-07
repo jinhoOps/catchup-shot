@@ -1,5 +1,5 @@
 //! Windows 전용 연동: 파일 드래그 아웃, 클립보드 이미지, 탐색기에서 보기, 작업 표시줄 테마,
-//! 폴더 선택 대화 상자, 로그인 시 자동 실행.
+//! 폴더 선택 대화 상자, 로그인 시 자동 실행, 전원 상태 알림, EcoQoS.
 //!
 //! `windows` 크레이트는 이 크레이트(와 `ocr`)에서만, `#[cfg(windows)]` 뒤에서만 씁니다.
 //! 다른 OS에서는 모든 함수가 [`PlatformError::Unsupported`]를 돌려주거나 기본값을 냅니다.
@@ -10,6 +10,8 @@ pub mod clipboard;
 mod com;
 pub mod dialog;
 pub mod drag;
+pub mod ecoqos;
+pub mod power;
 pub mod shell;
 pub mod theme;
 
