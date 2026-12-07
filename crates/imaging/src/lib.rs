@@ -1,6 +1,4 @@
-//! 이미지 메타데이터 조회, 파일 해시, 갤러리 썸네일 생성.
-//!
-//! 원본의 무손실 WebP 변환은 M5에서 추가합니다.
+//! 이미지 메타데이터 조회, 파일 해시, 갤러리 썸네일 생성, 원본 PNG의 무손실 WebP 변환.
 
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Cursor};
@@ -10,6 +8,13 @@ use fast_image_resize::images::Image as FirImage;
 use fast_image_resize::{PixelType, ResizeOptions, Resizer};
 use image::codecs::webp::WebPEncoder;
 use image::{ExtendedColorType, ImageFormat, ImageReader};
+
+mod convert;
+
+pub use convert::{
+    ConvertOutcome, SkipReason, WEBP_MAX_DIMENSION, convert_to_webp, verify_same_pixels,
+    webp_target_path, webp_tmp_path,
+};
 
 /// 갤러리 썸네일의 긴 변 기본 길이(px).
 pub const THUMB_MAX_EDGE: u32 = 320;
@@ -35,6 +40,24 @@ pub enum ImagingError {
     /// `max_edge`가 0.
     #[error("max_edge must be greater than zero")]
     InvalidMaxEdge,
+    /// PNG 서명은 맞지만 청크 구조가 깨졌거나 IHDR과 디코딩 결과가 맞지 않음.
+    #[error("malformed PNG")]
+    MalformedPng,
+    /// libwebp 인코딩 실패.
+    #[error("WebP encoding failed: {0}")]
+    Encode(String),
+    /// 변환한 `.tmp`를 다시 디코딩한 픽셀이 원본과 다름. `.tmp`는 지웠고 원본은 그대로입니다.
+    #[error("WebP verification failed: decoded pixels differ from the original")]
+    VerificationFailed,
+    /// 대상 `.webp`는 이미 확정되어 존재하지만 그 뒤 정리 단계가 실패함.
+    /// 변환 함수는 대상을 지우지 않습니다. 앱이 확인 후 처리합니다.
+    #[error("WebP target was created but finishing failed: {source}")]
+    Committed {
+        /// 이미 존재하는 대상 경로.
+        target: PathBuf,
+        /// 정리 단계의 오류.
+        source: io::Error,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, ImagingError>;
@@ -205,7 +228,7 @@ fn fit_within(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
 }
 
 /// `dst`에 `.tmp`를 덧붙인 경로 (예: `a.webp` → `a.webp.tmp`).
-fn tmp_path(dst: &Path) -> PathBuf {
+pub(crate) fn tmp_path(dst: &Path) -> PathBuf {
     let mut name = dst.as_os_str().to_owned();
     name.push(".tmp");
     PathBuf::from(name)

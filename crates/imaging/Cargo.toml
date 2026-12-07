@@ -1,6 +1,6 @@
 [package]
 name = "catchup-imaging"
-description = "Thumbnails, hashing and (later) lossless WebP for Catchup"
+description = "Thumbnails, hashing and lossless WebP conversion for Catchup"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 fast_image_resize = { version = "6", features = ["image"] }
 blake3 = "1"
 thiserror.workspace = true
+webp = { version = "0.3", default-features = false }
 
 [dev-dependencies]
+png = "0.18"
 tempfile = "3"
