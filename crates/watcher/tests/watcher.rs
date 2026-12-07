@@ -211,10 +211,15 @@ fn drop_while_file_is_pending_does_not_hang() {
         "drop must not block"
     );
     drop(file);
-    assert!(matches!(
-        rx.recv_timeout(EVENT_WAIT),
-        Err(RecvTimeoutError::Disconnected)
-    ));
+    // 리눅스에서는 열린 파일도 배타적 열기 검사를 통과하므로 드롭 전에 Created가
+    // 이미 보내졌을 수 있습니다. 남은 이벤트를 비운 뒤 채널이 닫혔는지만 확인합니다.
+    loop {
+        match rx.recv_timeout(EVENT_WAIT) {
+            Ok(_) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => panic!("sender was not released after drop"),
+        }
+    }
 }
 
 #[test]
