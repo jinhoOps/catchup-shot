@@ -23,3 +23,13 @@ pub enum PlatformError {
 }
 
 pub type Result<T> = std::result::Result<T, PlatformError>;
+
+/// Win32/COM 오류를 `PlatformError::Os`로 바꿉니다. 메시지에 호출 이름과 HRESULT를 담습니다.
+#[cfg(windows)]
+pub(crate) fn os_err(call: &str, err: &windows::core::Error) -> PlatformError {
+    PlatformError::Os(format!(
+        "{call} 실패 (HRESULT 0x{:08X}): {}",
+        err.code().0 as u32,
+        err.message()
+    ))
+}
