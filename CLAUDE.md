@@ -1,0 +1,173 @@
+# CLAUDE.md — Catchup
+
+Windows 트레이 상주형 스크린샷 도우미. 새 스크린샷을 알리고, 탐색기를 열지 않고 바로 끌어다 쓰고, OCR로 검색합니다.
+macOS 앱 [ssut/Sukurini](https://github.com/ssut/Sukurini)의 콘셉트만 참고했고 코드는 전부 새로 작성합니다.
+
+- 설계 문서(기준): https://claude.ai/artifact/AYPfnrmfXCwUTMsLNG3SQJ
+- UI/디자인 규칙: [`DESIGN.md`](./DESIGN.md)
+- 이 파일과 설계 문서가 충돌하면 설계 문서를 따르고, 이 파일을 고치자고 제안합니다.
+
+---
+
+## 1. 스택
+
+| 영역 | 선택 |
+|---|---|
+| 언어 | Rust (edition 2024, stable) |
+| 앱 셸 | Tauri v2 |
+| 프론트엔드 | Svelte 5 (runes) + Vite + TypeScript + Tailwind CSS v4 |
+| DB | SQLite (`rusqlite`, `bundled`) + FTS5 `trigram` |
+| 대상 OS | Windows 10 22H2+ / Windows 11, x86_64. WebView2 필수 |
+
+macOS·Linux 지원은 비목표입니다. 다만 `core`, `index`, `imaging`은 OS 의존성 없이 작성해서 리눅스 CI에서도 테스트가 돌아야 합니다.
+
+## 2. 레포 구조
+
+```
+catchup-shot/
+├─ Cargo.toml            # [workspace]
+├─ crates/
+│  ├─ core/              # 도메인 모델, 이벤트, 설정, 전원 정책 판정 (순수 Rust)
+│  ├─ watcher/           # notify 기반 폴더 감시, 디바운스, 쓰기 완료 판정
+│  ├─ index/             # SQLite 스키마, 마이그레이션, 쿼리, FTS 검색
+│  ├─ imaging/           # 썸네일, 무손실 WebP, 픽셀 검증
+│  ├─ ocr/               # trait OcrEngine + Windows.Media.Ocr 구현 (cfg(windows))
+│  └─ platform-win/      # 전원, EcoQoS, 클립보드 리스너, Known Folder, 휴지통
+├─ app/                  # src-tauri: 트레이, 창 수명주기, IPC, pipeline, scheduler
+└─ ui/                   # Svelte 프론트엔드
+```
+
+### 의존 방향 (어기면 안 됨)
+
+```
+app ──► watcher, index, imaging, ocr, platform-win ──► core
+ui  ──(IPC only)──► app
+```
+
+- `core`는 다른 내부 크레이트에 의존하지 않습니다. `tauri`, `windows` 크레이트도 쓰지 않습니다.
+- `tauri` 의존성은 `app`에만 둡니다. 라이브러리 크레이트는 Tauri를 모릅니다.
+- `windows` 크레이트는 `ocr`, `platform-win`에서만, 그리고 `#[cfg(windows)]` 뒤에서만 씁니다. 비 Windows에서는 no-op 또는 `Unsupported` 에러를 내는 스텁을 둡니다.
+- UI는 파일 시스템에 직접 접근하지 않습니다. 모든 데이터는 IPC 커맨드와 이벤트로만 오갑니다.
+
+## 3. 명령어
+
+```powershell
+# 최초 1회
+cd ui; npm install; cd ..
+# rust-version이 1.90이라 Tauri는 2.12.x에 머뭅니다. Rust 1.92+로 올리면 "^2"로 바꿔도 됩니다.
+cargo install tauri-cli --version "~2.12" --locked
+
+# 개발 실행 (Vite dev server + 앱)
+cargo tauri dev
+
+# 테스트 / 린트 (커밋 전 반드시 통과)
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cd ui; npm run check; npm run lint; cd ..
+
+# 릴리스 빌드 (NSIS 인스톨러)
+cargo tauri build
+```
+
+작업을 끝냈다고 보고하기 전에 위 테스트·린트 명령을 직접 실행하고 결과를 확인합니다. 실행하지 못했다면 못 했다고 말합니다.
+
+## 4. 핵심 동작 규칙
+
+### 4-1. 파일 안전 (최우선)
+- **사용자 원본 파일은 절대 삭제하지 않습니다.** 원본을 치워야 할 때는 `trash` 크레이트로 휴지통에 보냅니다.
+- WebP 변환은 이 순서를 그대로 지킵니다: 디코딩 → `.tmp`에 인코딩 → 재디코딩 후 RGBA 바이트 비교 → fsync → 원자적 rename → 원본 휴지통 → DB 갱신. 비교가 하나라도 다르면 중단하고 `.tmp`만 지웁니다.
+- 이 경로에는 반드시 테스트를 둡니다: 검증 실패 시 원본이 그대로 남는지, 중간에 실패해도 원본과 DB가 일관적인지 확인합니다.
+
+### 4-2. 성능 예산
+| 항목 | 목표 |
+|---|---|
+| 대기 시 메모리 (갤러리 창 없음) | 30 MB 미만 |
+| 대기 시 CPU | 0% 근처. 폴링 루프 금지, 이벤트 기반으로 작성 |
+| 새 스크린샷 → 트레이 알림 | 1초 이내 |
+| 갤러리 열기 (창 생성 포함) | 400ms 이내 |
+| 썸네일 | 긴 변 320px WebP, `%LOCALAPPDATA%\Catchup\thumbs\{id}.webp` |
+
+- 갤러리 창은 처음부터 만들지 않습니다. 열 때 생성하고, hide 후 5분이 지나면 destroy해서 WebView2를 해제합니다.
+- 무거운 작업(OCR, 인코딩)은 `spawn_blocking` 또는 전용 워커 스레드에서 돌리고, 워커 스레드에는 EcoQoS를 겁니다.
+
+### 4-3. 전원 정책
+`core::PowerPolicy`가 판정하고 `app::scheduler`가 따릅니다.
+
+| 정책 | 조건 | OCR 워커 | WebP |
+|---|---|---|---|
+| Normal | AC 전원 | 2 | 허용 |
+| Throttle | 배터리 | 1, 작업 간 1초 | 중지 |
+| Paused | 절전 모드 또는 배터리 20% 미만 | 0 | 중지 |
+
+등록과 썸네일 생성은 정책과 관계없이 항상 처리합니다.
+
+### 4-4. DB
+- 스키마 변경은 `index/migrations/NNNN_설명.sql`로만 하고, `rusqlite_migration`으로 적용합니다. 이미 배포된 마이그레이션은 수정하지 않습니다.
+- 한글 검색: 3글자 이상은 FTS5 trigram, 2글자 이하는 `LIKE`로 처리하고 결과를 병합합니다.
+- 경로는 DB에 절대 경로로 저장합니다. 비교할 때는 대소문자를 무시합니다(Windows).
+
+## 5. IPC 계약
+
+커맨드 이름과 이벤트 이름은 아래에 고정합니다. 바꾸려면 이 표부터 고칩니다.
+
+| Command | 반환 |
+|---|---|
+| `list_shots(cursor: Option<i64>, limit: u32)` | `Page<ShotDto>` |
+| `search(query: String, limit: u32)` | `Vec<ShotDto>` |
+| `start_drag(id: i64)` | `()` |
+| `copy_png(id: i64)` | `()` |
+| `reveal(id: i64)` | `()` |
+| `hide_gallery()` | `()` |
+| `get_settings()` / `set_settings(s: Settings)` | `Settings` |
+
+| Event | Payload |
+|---|---|
+| `shot:new` | `ShotDto` |
+| `shot:updated` | `ShotDto` |
+| `shot:removed` | `{ id: i64 }` |
+| `index:progress` | `{ done: u32, total: u32 }` |
+
+- DTO는 `core`에 정의하고 `serde(rename_all = "camelCase")`를 붙입니다. TS 타입은 `ui/src/lib/types.ts`에 같은 모양으로 유지합니다.
+- asset 프로토콜 scope는 썸네일 폴더 하나로만 제한합니다.
+
+## 6. 코딩 규칙
+
+### Rust
+- 에러: 라이브러리 크레이트는 `thiserror`, `app`은 `anyhow`. IPC 경계에서는 사람이 읽을 수 있는 문자열 에러로 변환합니다.
+- 테스트 코드 밖에서 `unwrap()` / `expect()`를 쓰지 않습니다. 정말 불변식이면 `expect("이유")`로 이유를 적습니다.
+- 로그는 `tracing`. 파일 경로는 `debug` 이하에서만 남깁니다. OCR 텍스트는 로그에 남기지 않습니다(개인정보).
+- `unsafe`는 `platform-win`과 `ocr`의 FFI 경계에서만 쓰고, 블록마다 `// SAFETY:` 주석을 답니다.
+- 공개 API에는 `///` 문서 주석을 씁니다. 주석과 문서는 한국어로 써도 됩니다.
+
+### 프론트엔드
+- Svelte 5 runes(`$state`, `$derived`, `$effect`)만 씁니다. 레거시 store 문법은 쓰지 않습니다.
+- 스타일은 Tailwind 유틸리티와 `DESIGN.md`의 디자인 토큰(CSS 변수)만 씁니다. 하드코딩 색상은 금지합니다.
+- UI 문자열은 한국어가 기본이며 `ui/src/lib/i18n/ko.ts`에 모읍니다.
+
+### 커밋
+- Conventional Commits: `feat(watcher): ...`, `fix(index): ...`, `chore: ...`
+- scope는 크레이트 이름 또는 `ui`, `app`, `ci`, `docs`.
+- 한 커밋에는 한 가지 일만 담습니다.
+
+## 7. 마일스톤
+
+| 단계 | 범위 | 완료 기준 |
+|---|---|---|
+| **M0** | workspace, Tauri 골격, 트레이, 싱글 인스턴스, 갤러리 창 지연 생성·파괴 | 트레이 아이콘이 뜨고 좌클릭으로 빈 갤러리가 열리고 닫힘. 종료 메뉴 동작 |
+| M1 | watcher, index, 썸네일, 갤러리 UI | Win+PrtSc 후 1초 안에 갤러리에 표시 |
+| M2 | 드래그 아웃, PNG 복사, 탐색기에서 열기, 트레이 깜빡임 | 카톡과 슬랙에 드래그로 전송 성공 |
+| M3 | OCR, 검색 | 한·영·일 텍스트 검색 동작 |
+| M4 | 전원 정책 Scheduler | 배터리 사용 시 CPU 사용량 감소 확인 |
+| M5 | WebP 옵트인 변환 | 검증 실패 시 원본 보존 테스트 통과 |
+| M6 | 클립보드 캡처, 설정 UI, 인스톨러, 업데이터 | 다른 PC에 설치해서 사용 가능 |
+
+**현재 단계: M1** — 연동 완료. 릴리스 빌드에서 파일 저장 → `shot:new`까지 약 0.57초. 실제 Win+PrtSc로 갤러리 표시를 확인하면 M2로 넘어갑니다. (진행 상황이 바뀌면 이 줄을 갱신합니다.)
+
+마일스톤 범위 밖의 기능을 미리 만들지 않습니다. 필요해 보이면 TODO 주석이나 이슈로 남깁니다.
+
+## 8. 하지 말 것
+- "Sukurini" 이름이나 원작 아이콘·문구를 쓰지 않습니다. (원작 Apache-2.0 라이선스에 이름이 포함되지 않음)
+- 원작 Swift 코드를 옮겨 오지 않습니다. 기능 명세만 참고합니다.
+- 텔레메트리, 네트워크 전송을 넣지 않습니다. 업데이터(M6)만 예외입니다.
+- 사용자에게 묻지 않고 새 크레이트 의존성을 대량으로 추가하지 않습니다. 하나를 추가할 때도 이유를 커밋 메시지에 적습니다.
