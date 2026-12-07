@@ -21,4 +21,28 @@ export const ko = {
   hintCopy: "PNG 복사",
   hintReveal: "폴더에서 보기",
   hintDrag: "끌어서 바로 붙여넣기",
+  openSettings: "설정",
+
+  // 설정 창 (DESIGN.md §6-4)
+  settings: {
+    title: "설정",
+    close: "닫기",
+    loadFailed: "설정을 불러오지 못했어요",
+    saveFailed: "설정을 저장하지 못했어요",
+    foldersTitle: "감시 폴더",
+    foldersList: "감시 중인 폴더",
+    watching: "감시 중",
+    watchingDefault: "기본 · 감시 중",
+    inaccessible: "접근할 수 없어요",
+    addFolder: "폴더 추가",
+    alreadyWatching: "이미 감시 중인 폴더예요",
+    removeFolder: (path: string) => `${path} 감시 그만하기`,
+    behaviorTitle: "동작",
+    miniPopup: "새 스크린샷 미니 팝업",
+    miniPopupCaption: "새로 찍으면 트레이 위에 바로 띄워요",
+    launchAtLogin: "로그인할 때 실행",
+    launchAtLoginCaption: "Windows에 로그인하면 트레이에서 기다려요",
+    footer: (version: string | null) =>
+      [version && `v${version}`, "MIT OR Apache-2.0", "Inspired by Sukurini"].filter(Boolean).join(" · "),
+  },
 } as const;
