@@ -122,6 +122,7 @@ cargo tauri build
 | `open_settings()` | `()` |
 | `get_settings()` / `set_settings(settings: Settings)` | `Settings` |
 | `pick_folder()` | `Option<String>` |
+| `get_watch_folders()` | `Vec<WatchFolderDto>` |
 | `get_launch_at_login()` / `set_launch_at_login(on: bool)` | `bool` / `()` |
 
 | Event | Payload |

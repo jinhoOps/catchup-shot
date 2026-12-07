@@ -84,6 +84,18 @@ pub fn is_new(created_at: i64, used_at: Option<i64>, now_ms: i64) -> bool {
     used_at.is_none() && now_ms.saturating_sub(created_at) < NEW_WINDOW_MS
 }
 
+/// 설정 창에 보여 줄 감시 폴더 하나(`get_watch_folders`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchFolderDto {
+    /// 정규화된 절대 경로.
+    pub path: String,
+    /// Windows 기본 Screenshots 폴더인지.
+    pub is_default: bool,
+    /// 폴더가 있고 읽을 수 있는지. 아니면 설정 창에 "접근할 수 없어요"를 보여 줍니다.
+    pub accessible: bool,
+}
+
 /// 커서 페이지네이션 결과. `next_cursor`는 다음 요청에 넘길 마지막 항목의 id입니다.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

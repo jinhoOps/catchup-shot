@@ -24,6 +24,13 @@ export interface Settings {
   miniPopup: boolean;
 }
 
+/** Rust `catchup_core::WatchFolderDto`. */
+export interface WatchFolder {
+  path: string;
+  isDefault: boolean;
+  accessible: boolean;
+}
+
 export interface Page<T> {
   items: T[];
   /** 다음 요청에 넘길 마지막 항목 id */

@@ -1,5 +1,5 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import type { Page, Settings, ShotDto } from "./types";
+import type { Page, Settings, ShotDto, WatchFolder } from "./types";
 
 export const listShots = (cursor: number | null, limit: number) =>
   invoke<Page<ShotDto>>("list_shots", { cursor, limit });
@@ -32,3 +32,6 @@ export const pickFolder = () => invoke<string | null>("pick_folder");
 /** 로그인할 때 실행 (HKCU Run 키). 설정 파일이 아니라 OS 상태를 읽고 씁니다. */
 export const getLaunchAtLogin = () => invoke<boolean>("get_launch_at_login");
 export const setLaunchAtLogin = (on: boolean) => invoke<void>("set_launch_at_login", { on });
+
+/** 실제로 감시 중인 폴더와 상태(설정이 비어 있으면 기본 Screenshots 폴더 하나). */
+export const getWatchFolders = () => invoke<WatchFolder[]>("get_watch_folders");
