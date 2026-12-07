@@ -1,114 +1,146 @@
-"""DESIGN.md §1-2 마크로 앱 아이콘을, §9로 트레이 아이콘을 만듭니다.
+"""브랜드 마크(접시에 올린 토마토, 위에서 본 모습)로 앱 아이콘과 트레이 아이콘을 만듭니다.
 
 개발용 도구입니다(Pillow 필요). 앱 빌드에는 쓰지 않고, 결과 PNG/ICO를 커밋합니다.
 
     python tools/make_icons.py app/icons
 
-- 앱 아이콘: 흰 스퀴클(모서리 25%) 위에 마크 75%. `app/icons/*`
-- 트레이 아이콘: `app/icons/tray/{name}-{16,20,24,32}.png`. 모든 크기가 화면에서는 논리 16px로 보이므로
-  20px 이하 규칙(점 꼭지, 고리 1.8)을 모든 크기에 씁니다.
-  - `idle-dark` / `idle-light`: 대기. 바깥 원 윤곽 + 안쪽 고리 + 가운데 점, 단색(흰색 / Soil).
-  - `new`: 새 스크린샷. Tomato 몸통 + Ring 고리 + Leaf 점.
-  - `new-pulse-1..6`: "익음" 모션. 몸통 밖으로 Tomato 고리 한 줄이 퍼지며 사라집니다(100ms × 6 = 600ms).
+- 앱 아이콘 `app/icons/*`: #F1E8E1 스퀴클(모서리 25%, #E9E2DD 테두리) 위에 마크 75%.
+  `.ico` 안의 20px 이하는 트레이처럼 단순화한 접시(접시 + 토마토 + 꼭지 점)를 씁니다.
+- 트레이 아이콘 `app/icons/tray/{name}-{16,20,24,32}.png`. 모든 크기가 화면에서는 논리 16px로 보입니다.
+  - `idle-dark` / `idle-light`: 대기 "빈 접시". 흰 접시 + 테두리 선(rim).
+  - `new` / `new-light`: 새 스크린샷 "접시에 올라옴". 흰 접시 + 토마토 + 꼭지 점.
+  - `new-pulse-1..6` / `new-light-pulse-1..6`: "익음" 모션. 접시 밖으로 Tomato 고리 한 줄이
+    퍼지며 사라집니다(100ms × 6 = 600ms).
+  `-light`는 밝은 작업 표시줄용입니다. 흰 접시가 묻히지 않게 Soil 윤곽을 두르고 rim을 진하게 합니다.
+  `new`, `new-pulse-N`처럼 접미사가 없는 이름은 어두운 작업 표시줄용입니다.
 """
 import sys
 from pathlib import Path
 from PIL import Image, ImageDraw
 
-TOMATO, LEAF, WHITE = (0xD6, 0x3A, 0x24, 255), (0x3F, 0x8A, 0x3F, 255), (255, 255, 255, 255)
-RING = (0xFF, 0xE3, 0xDB, 255)  # DESIGN.md Ring: 붉은 기가 살짝 도는 흰색
-SOIL = (0x1D, 0x17, 0x15, 255)
-STAR = [(12, 8.4), (12.85, 10.83), (15.42, 10.89), (13.38, 12.45), (14.12, 14.91), (12, 13.45),
-        (9.88, 14.91), (10.62, 12.45), (8.58, 10.89), (11.15, 10.83)]
+def rgb(h: str, a: int = 255):
+    return (int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16), a)
+
+TOMATO, LEAF, WHITE = rgb("#D63A24"), rgb("#3F8A3F"), rgb("#FFFFFF")
+LEAF_DOT = rgb("#5DBB5D")      # 트레이·작은 아이콘의 꼭지 점
+PLATE_LINE = rgb("#E3DDD8")    # 마크: 접시 가장자리와 rim
+TILE, TILE_LINE = rgb("#F1E8E1"), rgb("#E9E2DD")  # 앱 아이콘 스퀴클
+SOIL = rgb("#1D1715")
+RIM_DARK, RIM_LIGHT = rgb("#CFC5BF"), rgb("#8A807C")  # 트레이 rim (어두운 / 밝은 작업 표시줄)
+STAR = [(12.00, 9.30), (12.65, 11.11), (14.57, 11.17), (13.05, 12.34), (13.59, 14.18),
+        (12.00, 13.10), (10.41, 14.18), (10.95, 12.34), (9.43, 11.17), (11.35, 11.11)]
 SS = 8  # 슈퍼샘플링
 
-def render(size: int, squircle: bool = True) -> Image.Image:
-    S = size * SS
-    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    if squircle:
-        d.rounded_rectangle((0, 0, S - 1, S - 1), radius=S * 0.25, fill=WHITE)
-        k, off = S * 0.75 / 24, S * 0.125
+class Canvas:
+    """24 단위 좌표로 그리는 슈퍼샘플링 캔버스. `scale`·`off`로 마크를 줄이거나 옮깁니다."""
+
+    def __init__(self, size: int, scale: float = 1.0):
+        self.size, self.S = size, size * SS
+        self.img = Image.new("RGBA", (self.S, self.S), (0, 0, 0, 0))
+        self.k = self.S / 24 * scale
+        self.off = self.S * (1 - scale) / 2
+
+    def P(self, x, y):
+        return (self.off + x * self.k, self.off + y * self.k)
+
+    def box(self, r):
+        (x0, y0), (x1, y1) = self.P(12 - r, 12 - r), self.P(12 + r, 12 + r)
+        return (x0, y0, x1, y1)
+
+    def disc(self, r, color):
+        ImageDraw.Draw(self.img).ellipse(self.box(r), fill=color)
+
+    def ring(self, r, w, color):
+        """중심 반지름 r, 굵기 w인 고리. 안쪽은 아래 그림을 그대로 둡니다."""
+        layer = Image.new("RGBA", self.img.size, (0, 0, 0, 0))
+        d = ImageDraw.Draw(layer)
+        d.ellipse(self.box(r + w / 2), fill=color)
+        d.ellipse(self.box(max(r - w / 2, 0)), fill=(0, 0, 0, 0))
+        self.img.alpha_composite(layer)
+
+    def star(self, color, stroke):
+        d = ImageDraw.Draw(self.img)
+        pts = [self.P(x, y) for x, y in STAR]
+        d.polygon(pts, fill=color)
+        width = max(1, round(stroke * self.k))
+        d.line(pts + pts[:1], fill=color, width=width, joint="curve")
+        for x, y in pts:  # 둥근 모서리
+            d.ellipse((x - width / 2, y - width / 2, x + width / 2, y + width / 2), fill=color)
+
+    def done(self, resample=Image.BOX):
+        return self.img.resize((self.size, self.size), resample)
+
+# --- 앱 아이콘 ---------------------------------------------------------------------------
+def render(size: int) -> Image.Image:
+    c = Canvas(size, scale=0.75)
+    d = ImageDraw.Draw(c.img)
+    border = max(SS, round(c.S / 32))  # 32px에서 1px, 비율 유지
+    d.rounded_rectangle((0, 0, c.S - 1, c.S - 1), radius=c.S * 0.25, fill=TILE,
+                        outline=TILE_LINE, width=border)
+    if size <= 20:
+        # 별 꼭지와 얇은 rim이 뭉개지는 크기: 트레이처럼 단순화
+        c.disc(10.5 + 0.5, PLATE_LINE)
+        c.disc(10.5, WHITE)
+        c.disc(7, TOMATO)
+        c.disc(2, LEAF_DOT)
     else:
-        k, off = S / 24, 0
-    P = lambda x, y: (off + x * k, off + y * k)
-    def circle(r, **kw):
-        (x0, y0), (x1, y1) = P(12 - r, 12 - r), P(12 + r, 12 + r)
-        d.ellipse((x0, y0, x1, y1), **kw)
-    small = size <= 20
-    circle(10.5, fill=TOMATO)
-    ring = 1.8 if small else 1.3
-    circle(6.6 + ring / 2, fill=RING)
-    circle(6.6 - ring / 2, fill=TOMATO)
-    if small:
-        circle(2.2, fill=LEAF)
-    else:
-        d.polygon([P(x, y) for x, y in STAR], fill=LEAF, outline=LEAF, width=max(1, round(0.6 * k)))
-    return img.resize((size, size), Image.LANCZOS)
+        c.disc(11 + 0.4, PLATE_LINE)  # 접시 (stroke 0.8을 가운데 정렬)
+        c.disc(11 - 0.4, WHITE)
+        c.ring(8.7, 0.7, PLATE_LINE)  # 접시 rim
+        c.disc(6.6, TOMATO)
+        c.star(LEAF, 0.5)
+    return c.done(Image.LANCZOS)
 
 # --- 트레이 (DESIGN.md §9, §5 "익음") ------------------------------------------------------
-# 24 단위 좌표. 퍼지는 고리가 아이콘 안에 머물도록 몸통을 마크(10.5)보다 조금 줄이고,
-# 대기·새 스크린샷·모션 프레임 모두 같은 몸통 크기를 써서 전환할 때 크기가 튀지 않게 합니다.
+# 디자인 시안은 접시 r=10.5지만, 퍼지는 고리가 아이콘 안에 머물도록 모든 트레이 아이콘에서
+# 접시를 r=9로 줄입니다(상태 사이에 크기가 튀지 않게 똑같이). 16px에서 1 단위 = 2/3px이고,
+# 선은 16px 픽셀 경계에 맞췄습니다.
 TRAY_SIZES = [16, 20, 24, 32]
-T_BODY = 9.0              # 몸통 반지름 (16px에서 6px)
-T_RING = 5.25             # 안쪽 고리 중심 반지름 (16px에서 3~4px 사이에 딱 맞음)
-T_RING_W = 1.8            # 새 스크린샷 안쪽 고리 굵기(작은 크기 규칙)
-T_DOT = 2.2               # 가운데 점 반지름(지름 4.4)
-# 대기 상태는 단색 선 세 겹이 16px 안에 들어가야 해서 선을 1px(1.5 단위)에 맞춥니다.
-T_IDLE_W = 1.5
-PULSE_FRAMES = 6          # 100ms × 6 = 600ms
+T_PLATE = 9.0       # 16px에서 반지름 6px
+T_TOMATO = 6.0      # 시안 7 × (9 / 10.5), 16px에서 4px
+T_DOT = 1.75        # 시안 2 × (9 / 10.5)
+T_LINE = 1.5        # rim·윤곽 굵기, 16px에서 1px
+T_RIM_DARK = 6.0    # rim 중심 반지름, 16px에서 3.5~4.5px
+T_RIM_LIGHT = 5.25  # 윤곽(5~6px) 안쪽에 1px 틈을 두려고 조금 안쪽(3~4px)
+PULSE_FRAMES = 6    # 100ms × 6 = 600ms
 
-# 작은 아이콘은 LANCZOS의 링잉(가장자리 번짐)이 눈에 띄어서 면적 평균(BOX)으로 줄입니다.
-def tray_canvas(size: int):
-    S = size * SS
-    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    k = S / 24
-    def annulus(r_out, r_in, color):
-        """r_out~r_in 사이를 color로 칠합니다. 안쪽은 투명하게 비웁니다."""
-        layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-        ld = ImageDraw.Draw(layer)
-        ld.ellipse(box(r_out), fill=color)
-        if r_in > 0:
-            ld.ellipse(box(r_in), fill=(0, 0, 0, 0))
-        img.alpha_composite(layer)
-    def box(r):
-        return (12 * k - r * k, 12 * k - r * k, 12 * k + r * k, 12 * k + r * k)
-    def disc(r, color):
-        ImageDraw.Draw(img).ellipse(box(r), fill=color)
-    return img, annulus, disc
+def tray_plate(c: Canvas, light: bool):
+    if light:
+        c.disc(T_PLATE, SOIL)
+        c.disc(T_PLATE - T_LINE, WHITE)
+    else:
+        c.disc(T_PLATE, WHITE)
 
-def tray_idle(size: int, color) -> Image.Image:
-    img, annulus, disc = tray_canvas(size)
-    annulus(T_BODY, T_BODY - T_IDLE_W, color)
-    annulus(T_RING + T_IDLE_W / 2, T_RING - T_IDLE_W / 2, color)
-    disc(T_DOT, color)
-    return img.resize((size, size), Image.BOX)
+def tray_idle(size: int, light: bool) -> Image.Image:
+    c = Canvas(size)
+    tray_plate(c, light)
+    c.ring(T_RIM_LIGHT if light else T_RIM_DARK, T_LINE, RIM_LIGHT if light else RIM_DARK)
+    return c.done()
 
-def tray_new(size: int, pulse: float | None = None) -> Image.Image:
-    """pulse가 주어지면(0~1) 몸통 밖으로 퍼지는 고리를 함께 그립니다."""
-    img, annulus, disc = tray_canvas(size)
+def tray_new(size: int, light: bool, pulse: float | None = None) -> Image.Image:
+    """pulse가 주어지면(0~1) 접시 밖으로 퍼지는 고리를 함께 그립니다."""
+    c = Canvas(size)
     if pulse is not None:
         w = max(1.2, 24 / size)  # 최소 1px
-        start, end = T_BODY - w / 2, 12 - w / 2  # 고리 중심: 몸통 가장자리 → 아이콘 가장자리
+        start, end = T_PLATE - w / 2, 12 - w / 2  # 고리 중심: 접시 가장자리 → 아이콘 가장자리
         ease = 1 - (1 - pulse) ** 3  # ease-out
-        r = start + (end - start) * ease
         alpha = round(255 * (1 - pulse) ** 1.5)
-        annulus(r + w / 2, r - w / 2, TOMATO[:3] + (alpha,))
-    disc(T_BODY, TOMATO)
-    annulus(T_RING + T_RING_W / 2, T_RING - T_RING_W / 2, RING)
-    disc(T_DOT, LEAF)
-    return img.resize((size, size), Image.BOX)
+        c.ring(start + (end - start) * ease, w, TOMATO[:3] + (alpha,))
+    tray_plate(c, light)
+    c.disc(T_TOMATO, TOMATO)
+    c.disc(T_DOT, LEAF_DOT)
+    return c.done()
 
 def write_tray(out: Path):
     out.mkdir(parents=True, exist_ok=True)
     for size in TRAY_SIZES:
-        tray_idle(size, WHITE).save(out / f"idle-dark-{size}.png")
-        tray_idle(size, SOIL).save(out / f"idle-light-{size}.png")
-        tray_new(size).save(out / f"new-{size}.png")
-        for i in range(PULSE_FRAMES):
-            # 첫 프레임은 고리가 몸통에서 막 떨어지는 순간, 마지막 프레임은 거의 사라진 순간.
-            t = (i + 1) / (PULSE_FRAMES + 1)
-            tray_new(size, t).save(out / f"new-pulse-{i + 1}-{size}.png")
+        for light, idle, new in ((False, "idle-dark", "new"), (True, "idle-light", "new-light")):
+            tray_idle(size, light).save(out / f"{idle}-{size}.png")
+            tray_new(size, light).save(out / f"{new}-{size}.png")
+            for i in range(PULSE_FRAMES):
+                # 첫 프레임은 고리가 접시에서 막 떨어지는 순간, 마지막 프레임은 거의 사라진 순간.
+                t = (i + 1) / (PULSE_FRAMES + 1)
+                tray_new(size, light, t).save(out / f"{new}-pulse-{i + 1}-{size}.png")
 
 out = Path(sys.argv[1])
 out.mkdir(parents=True, exist_ok=True)
