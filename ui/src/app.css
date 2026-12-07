@@ -15,6 +15,8 @@
   --color-tomato-soft: var(--tomato-soft);
   --color-on-tomato: var(--on-tomato);
   --color-leaf: var(--leaf);
+  --color-toast-bg: var(--toast-bg);
+  --color-toast-text: var(--toast-text);
   --font-sans: var(--font-sans);
   --font-wordmark: var(--font-wordmark);
   --ease-out: var(--ease-out);
@@ -33,7 +35,10 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-:focus-visible {
-  outline: 2px solid var(--tomato);
-  outline-offset: 2px;
+/* base 레이어에 두어 컴포넌트가 유틸리티로 바꿀 수 있게 합니다(예: 선택 링이 포커스를 대신하는 카드). */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--tomato);
+    outline-offset: 2px;
+  }
 }
