@@ -11,6 +11,15 @@ repository.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
-# Tauri와 platform-win이 쓰는 windows 0.62에 맞춥니다. 기능은 구현 워커가 필요한 만큼만 더합니다.
+# Tauri와 platform-win이 쓰는 windows 0.62에 맞춥니다.
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [] }
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_System_WinRT",
+] }
