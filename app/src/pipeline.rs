@@ -2,25 +2,56 @@
 //!
 //! 전용 스레드 하나에서 순서대로 처리합니다. 시작할 때는 감시를 먼저 켜고 기존 파일을 백필하므로,
 //! 백필 중에 찍은 스크린샷도 놓치지 않습니다(이미 색인된 파일은 건너뜁니다).
+//!
+//! 설정에서 감시 폴더가 바뀌면 [`PipelineHandle::reconfigure`]로 같은 스레드에 알립니다. 스레드는 새 목록으로
+//! 감시자를 다시 만들고, 새 폴더를 (알림 없이) 백필하고, 뺀 폴더의 색인 행과 썸네일 캐시를 지웁니다.
+//! 원본 파일은 건드리지 않습니다.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
-use catchup_core::{IndexProgress, ShotDto, ShotRemoved, ShotSource, events, normalize_path};
+use catchup_core::{
+    IndexProgress, ShotDto, ShotRemoved, ShotSource, events, normalize_path, path_key,
+};
 use catchup_imaging::{self as imaging, THUMB_MAX_EDGE};
-use catchup_index::{Index, NewShot, Shot};
+use catchup_index::{Cursor, Index, NewShot, Shot};
 use catchup_watcher::{ShotWatcher, WatchEvent, is_watched_image};
 use tauri::{AppHandle, Emitter};
 
 /// 백필 진행률 이벤트를 몇 장마다 보낼지.
 const PROGRESS_EVERY: usize = 20;
+
+/// 뺀 폴더의 행을 찾을 때 한 번에 읽는 개수.
+const SCAN_PAGE: u32 = 500;
+
+/// 파이프라인 스레드가 받는 메시지. 감시 이벤트와 제어 명령이 한 채널로 들어와 순서대로 처리됩니다.
+enum Msg {
+    Watch(WatchEvent),
+    /// 감시 폴더 목록을 바꿉니다(정규화된 절대 경로).
+    Reconfigure(Vec<PathBuf>),
+}
+
+/// 파이프라인 스레드에 명령을 보내는 핸들. `app.manage()`로 등록합니다.
+#[derive(Clone)]
+pub struct PipelineHandle {
+    tx: Sender<Msg>,
+}
+
+impl PipelineHandle {
+    /// 감시 폴더를 `folders`로 바꿉니다. 같은 목록이면 아무것도 하지 않습니다.
+    pub fn reconfigure(&self, folders: Vec<PathBuf>) {
+        if self.tx.send(Msg::Reconfigure(folders)).is_err() {
+            tracing::error!("pipeline thread is gone; folder change ignored");
+        }
+    }
+}
 
 /// 파이프라인 스레드를 띄웁니다. 스레드는 앱이 끝날 때까지 돕니다.
 pub fn spawn(
@@ -28,7 +59,9 @@ pub fn spawn(
     index: Arc<Index>,
     thumbs_dir: PathBuf,
     folders: Vec<PathBuf>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<PipelineHandle> {
+    let (tx, rx) = mpsc::channel();
+    let handle = PipelineHandle { tx: tx.clone() };
     thread::Builder::new()
         .name("catchup-pipeline".into())
         .spawn(move || {
@@ -38,10 +71,10 @@ pub fn spawn(
                 thumbs_dir,
                 folder_ids: HashMap::new(),
             };
-            pipeline.run(folders);
+            pipeline.run(folders, tx, rx);
         })
         .context("파이프라인 스레드를 시작할 수 없습니다")?;
-    Ok(())
+    Ok(handle)
 }
 
 /// 파이프라인이 UI로 내보내는 이벤트. 테스트에서는 Tauri 없이 기록만 합니다.
@@ -90,8 +123,85 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    fn run(mut self, folders: Vec<PathBuf>) {
-        for folder in &folders {
+    fn run(mut self, folders: Vec<PathBuf>, tx: Sender<Msg>, rx: mpsc::Receiver<Msg>) {
+        let added = self.set_folders(&folders);
+        // 감시를 먼저 켜야 백필 중에 들어온 파일도 큐에 쌓입니다.
+        let mut watcher = start_watcher(&folders, &tx);
+        tracing::info!(folders = folders.len(), "pipeline started");
+        for folder in &added {
+            self.backfill(folder);
+        }
+
+        for msg in rx {
+            match msg {
+                Msg::Watch(event) => {
+                    if let Some(event) = self.screen(event) {
+                        self.handle(event);
+                    }
+                }
+                Msg::Reconfigure(folders) => {
+                    if self.same_folders(&folders) {
+                        continue;
+                    }
+                    let added = self.set_folders(&folders);
+                    // 새 감시자를 먼저 켜고 옛 감시자를 끕니다. 그 사이 두 감시자가 같은 파일을 알려도
+                    // 색인은 경로로 중복을 거르므로 괜찮고, 옮겨 가는 동안 놓치는 파일이 없습니다.
+                    let next = start_watcher(&folders, &tx);
+                    drop(watcher);
+                    watcher = next;
+                    tracing::info!(
+                        folders = folders.len(),
+                        added = added.len(),
+                        "watch folders changed"
+                    );
+                    for folder in &added {
+                        self.backfill(folder);
+                    }
+                }
+            }
+        }
+        drop(watcher);
+        tracing::info!("pipeline stopped");
+    }
+
+    /// 지금 감시 중인 폴더 목록이 `folders`와 같은지(순서·대소문자 무시).
+    fn same_folders(&self, folders: &[PathBuf]) -> bool {
+        let mut now: Vec<String> = self.folder_ids.keys().map(|f| path_key(f)).collect();
+        let mut next: Vec<String> = folders.iter().map(|f| path_key(f)).collect();
+        now.sort_unstable();
+        now.dedup();
+        next.sort_unstable();
+        next.dedup();
+        now == next
+    }
+
+    /// 감시 폴더 목록을 `folders`로 바꿉니다. 새 폴더는 만들고(없으면) DB에 등록하며, 빠진 폴더의
+    /// 색인 행과 썸네일 캐시를 지우고 `shot:removed`를 보냅니다. 원본 파일은 건드리지 않습니다.
+    /// 새로 추가된 폴더 목록을 돌려줍니다. 백필은 호출자가 감시를 켠 뒤에 합니다.
+    pub fn set_folders(&mut self, folders: &[PathBuf]) -> Vec<PathBuf> {
+        let wanted: Vec<String> = folders.iter().map(|f| path_key(f)).collect();
+        let removed: Vec<PathBuf> = self
+            .folder_ids
+            .keys()
+            .filter(|f| !wanted.contains(&path_key(f)))
+            .cloned()
+            .collect();
+        for folder in &removed {
+            self.folder_ids.remove(folder);
+        }
+        if !removed.is_empty()
+            && let Err(err) = self.forget_folders(&removed)
+        {
+            tracing::warn!("cannot clean up removed folders: {err:#}");
+        }
+
+        let known: Vec<String> = self.folder_ids.keys().map(|f| path_key(f)).collect();
+        let mut added = Vec::new();
+        for folder in folders {
+            let key = path_key(folder);
+            if known.contains(&key) || added.iter().any(|a: &PathBuf| path_key(a) == key) {
+                continue;
+            }
             if let Err(err) = fs::create_dir_all(folder) {
                 tracing::warn!(%err, "cannot create watch folder");
             }
@@ -101,26 +211,57 @@ impl Pipeline {
                 }
                 Err(err) => tracing::warn!(%err, "cannot register watch folder"),
             }
+            added.push(folder.clone());
         }
+        added
+    }
 
-        let (tx, rx) = mpsc::channel();
-        // 감시를 먼저 켜야 백필 중에 들어온 파일도 큐에 쌓입니다.
-        let _watcher = match ShotWatcher::start(&folders, tx) {
-            Ok(watcher) => Some(watcher),
-            Err(err) => {
-                tracing::error!(%err, "failed to start folder watcher");
-                None
+    /// `folders` 바로 아래 파일의 색인 행과 썸네일 캐시를 지웁니다(원본 아님).
+    fn forget_folders(&self, folders: &[PathBuf]) -> anyhow::Result<()> {
+        let keys: Vec<String> = folders.iter().map(|f| path_key(f)).collect();
+        let mut doomed = Vec::new();
+        let mut cursor: Option<Cursor> = None;
+        loop {
+            let page = self.index.list_shots(cursor, SCAN_PAGE)?;
+            doomed.extend(page.items.into_iter().filter(|shot| {
+                shot.source == ShotSource::File
+                    && shot
+                        .path
+                        .parent()
+                        .is_some_and(|p| keys.contains(&path_key(p)))
+            }));
+            match page.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => break,
             }
-        };
-        tracing::info!(folders = folders.len(), "pipeline started");
+        }
+        for shot in &doomed {
+            self.forget(shot)?;
+        }
+        tracing::info!(count = doomed.len(), "forgot shots of removed folders");
+        Ok(())
+    }
 
-        for folder in &folders {
-            self.backfill(folder);
+    /// 감시 폴더 밖의 이벤트를 거릅니다. 감시자를 바꾸는 동안 옛 감시자가 보낸 이벤트가 뺀 폴더의 파일을
+    /// 다시 색인하지 않도록 합니다. 폴더 밖으로 이름이 바뀐 파일은 지워진 것으로 봅니다.
+    fn screen(&self, event: WatchEvent) -> Option<WatchEvent> {
+        let watched = |path: &Path| {
+            path.parent().is_some_and(|parent| {
+                let key = path_key(parent);
+                self.folder_ids.keys().any(|f| path_key(f) == key)
+            })
+        };
+        match event {
+            WatchEvent::Created(path) => watched(&path).then_some(WatchEvent::Created(path)),
+            WatchEvent::Removed(path) => Some(WatchEvent::Removed(path)),
+            WatchEvent::Renamed { from, to } => {
+                if watched(&to) {
+                    Some(WatchEvent::Renamed { from, to })
+                } else {
+                    Some(WatchEvent::Removed(from))
+                }
+            }
         }
-        for event in rx {
-            self.handle(event);
-        }
-        tracing::info!("pipeline stopped");
     }
 
     pub fn handle(&self, event: WatchEvent) {
@@ -228,7 +369,12 @@ impl Pipeline {
         let Some(shot) = self.index.find_by_path(&path)? else {
             return Ok(());
         };
-        self.index.remove_by_path(&path)?;
+        self.forget(&shot)
+    }
+
+    /// 색인 행과 썸네일 캐시를 지우고 UI에 알립니다. 원본 파일은 건드리지 않습니다.
+    fn forget(&self, shot: &Shot) -> anyhow::Result<()> {
+        self.index.remove_by_path(&shot.path)?;
         if let Some(thumb) = &shot.thumb_path {
             let _ = fs::remove_file(thumb); // 앱 캐시라 지워도 됩니다(원본 아님).
         }
@@ -253,6 +399,41 @@ impl Pipeline {
         }
         Ok(())
     }
+}
+
+/// `folders`를 감시하는 감시자를 켭니다. 감시자 이벤트는 전용 스레드가 파이프라인 채널로 옮기고,
+/// 감시자를 드롭하면 그 스레드도 끝납니다. 접근할 수 없는 폴더는 빼고 감시합니다.
+fn start_watcher(folders: &[PathBuf], tx: &Sender<Msg>) -> Option<ShotWatcher> {
+    let reachable: Vec<PathBuf> = folders.iter().filter(|f| f.is_dir()).cloned().collect();
+    if reachable.len() < folders.len() {
+        tracing::warn!(
+            skipped = folders.len() - reachable.len(),
+            "some watch folders are not reachable"
+        );
+    }
+    let (watch_tx, watch_rx) = mpsc::channel();
+    let watcher = match ShotWatcher::start(&reachable, watch_tx) {
+        Ok(watcher) => watcher,
+        Err(err) => {
+            tracing::error!(%err, "failed to start folder watcher");
+            return None;
+        }
+    };
+    let tx = tx.clone();
+    let forwarded = thread::Builder::new()
+        .name("catchup-watch-forward".into())
+        .spawn(move || {
+            for event in watch_rx {
+                if tx.send(Msg::Watch(event)).is_err() {
+                    break;
+                }
+            }
+        });
+    if let Err(err) = forwarded {
+        tracing::error!(%err, "failed to start watch forwarder");
+        return None;
+    }
+    Some(watcher)
 }
 
 /// 색인 행을 UI DTO로 바꿉니다.
@@ -461,6 +642,119 @@ mod tests {
                 "shot:updated old.png",
                 "index:progress 2/2",
             ]
+        );
+    }
+
+    #[test]
+    fn reconfigure_backfills_new_folders_and_forgets_removed_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (mut p, rec) = pipeline(root);
+        let a = root.join("A");
+        let b = root.join("B");
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let a1 = a.join("a1.png");
+        let b1 = b.join("b1.png");
+        png(&a1, 8, 8);
+        png(&b1, 8, 8);
+
+        let added = p.set_folders(&[normalize_path(&a)]);
+        assert_eq!(added, vec![normalize_path(&a)]);
+        p.backfill(&a);
+        let row = p.index.find_by_path(&normalize_path(&a1)).unwrap().unwrap();
+        let thumb = row.thumb_path.clone().unwrap();
+        assert!(thumb.exists());
+        rec.0.lock().unwrap().clear();
+
+        // A를 빼고 B를 더합니다.
+        let added = p.set_folders(&[normalize_path(&b)]);
+        assert_eq!(added, vec![normalize_path(&b)]);
+        // 썸네일 캐시는 바로 지워집니다(재사용된 id로 다시 생길 수 있어 백필 전에 봅니다).
+        assert!(!thumb.exists());
+        for folder in &added {
+            p.backfill(folder);
+        }
+
+        assert_eq!(
+            log(&rec),
+            vec![
+                format!("shot:removed {}", row.id),
+                "shot:new b1.png".to_owned(),
+                "shot:updated b1.png".to_owned(),
+                "index:progress 1/1".to_owned(),
+            ]
+        );
+        // 행은 지워지고, 원본은 그대로입니다.
+        assert!(
+            p.index
+                .find_by_path(&normalize_path(&a1))
+                .unwrap()
+                .is_none()
+        );
+        assert!(a1.exists());
+        assert!(
+            p.index
+                .find_by_path(&normalize_path(&b1))
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn keeping_a_folder_keeps_its_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (mut p, rec) = pipeline(root);
+        let a = normalize_path(&root.join("A"));
+        let b = normalize_path(&root.join("B"));
+        fs::create_dir_all(&a).unwrap();
+        png(&a.join("keep.png"), 8, 8);
+        p.set_folders(std::slice::from_ref(&a));
+        p.backfill(&a);
+        rec.0.lock().unwrap().clear();
+
+        // 대소문자만 다른 같은 폴더 + 새 폴더: A는 그대로, B만 추가됩니다.
+        let a_upper = PathBuf::from(a.to_string_lossy().to_uppercase());
+        let added = p.set_folders(&[a_upper.clone(), b.clone()]);
+        assert_eq!(added, vec![b.clone()]);
+        assert!(log(&rec).is_empty());
+        assert!(p.same_folders(&[b, a_upper]));
+        assert!(
+            p.index
+                .find_by_path(&normalize_path(&a.join("keep.png")))
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn events_outside_watched_folders_are_screened() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (mut p, _rec) = pipeline(root);
+        let a = normalize_path(&root.join("A"));
+        let gone = normalize_path(&root.join("Gone"));
+        p.set_folders(std::slice::from_ref(&a));
+
+        let inside = a.join("x.png");
+        let outside = gone.join("y.png");
+        assert_eq!(
+            p.screen(WatchEvent::Created(inside.clone())),
+            Some(WatchEvent::Created(inside.clone()))
+        );
+        assert_eq!(p.screen(WatchEvent::Created(outside.clone())), None);
+        assert_eq!(
+            p.screen(WatchEvent::Removed(outside.clone())),
+            Some(WatchEvent::Removed(outside.clone()))
+        );
+        // 감시 폴더 밖으로 옮겨진 파일은 지워진 것으로 봅니다.
+        assert_eq!(
+            p.screen(WatchEvent::Renamed {
+                from: inside.clone(),
+                to: outside,
+            }),
+            Some(WatchEvent::Removed(inside))
         );
     }
 
