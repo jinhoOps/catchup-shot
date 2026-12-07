@@ -114,7 +114,7 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 fn schedule_destroy(app: &AppHandle) {
     let state = app.state::<GalleryState>();
     let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
-    let idle = app.state::<catchup_core::Settings>().gallery_idle_destroy();
+    let idle = crate::settings::current(app).gallery_idle_destroy();
     let app = app.clone();
 
     thread::spawn(move || {

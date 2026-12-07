@@ -150,6 +150,12 @@ fn readable(err: anyhow::Error) -> String {
     format!("{err:#}")
 }
 
+/// 갤러리 헤더의 설정 버튼.
+#[tauri::command]
+pub fn open_settings(app: AppHandle) {
+    crate::settings_window::open(&app);
+}
+
 /// Esc를 누르면 UI가 호출합니다.
 #[tauri::command]
 pub fn hide_gallery(app: AppHandle) {

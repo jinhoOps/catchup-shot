@@ -3,6 +3,9 @@
 
 mod commands;
 mod pipeline;
+mod popup;
+mod settings;
+mod settings_window;
 mod storage;
 mod tray;
 mod window;
@@ -21,7 +24,8 @@ fn main() {
             tracing::info!("second instance launched; opening gallery");
             window::open(app);
         }))
-        .manage(catchup_core::Settings::default())
+        // TODO(settings worker): settings.json에서 읽어 옵니다.
+        .manage(settings::SettingsState::default())
         .manage(window::GalleryState::default())
         .manage(tray::TrayState::default())
         .invoke_handler(tauri::generate_handler![
@@ -30,12 +34,13 @@ fn main() {
             commands::copy_png,
             commands::reveal,
             commands::hide_gallery,
+            commands::open_settings,
             commands::app_version
         ])
         .setup(|app| {
             let handle = app.handle();
             let storage = storage::Storage::open(handle)?;
-            let folders = storage::watch_folders(handle, &app.state::<catchup_core::Settings>())?;
+            let folders = storage::watch_folders(handle, &settings::current(handle))?;
             pipeline::spawn(
                 handle.clone(),
                 storage.index.clone(),

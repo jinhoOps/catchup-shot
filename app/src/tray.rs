@@ -23,6 +23,7 @@ use crate::window;
 // --- 트레이 문자열 (툴팁·메뉴는 여기에만 둡니다) -----------------------------------------
 const TOOLTIP_IDLE: &str = "Catchup";
 const MENU_OPEN: &str = "갤러리 열기";
+const MENU_SETTINGS: &str = "설정…";
 const MENU_QUIT: &str = "종료";
 
 /// 새 스크린샷 상태의 툴팁. `count`는 마지막 [`acknowledge`] 뒤로 쌓인 수입니다.
@@ -263,8 +264,17 @@ fn paint(app: &AppHandle, generation: u64, look: Look, tooltip: Option<String>) 
 
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", MENU_OPEN, true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", MENU_SETTINGS, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", MENU_QUIT, true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &PredefinedMenuItem::separator(app)?, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open,
+            &settings,
+            &PredefinedMenuItem::separator(app)?,
+            &quit,
+        ],
+    )?;
 
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon(app, Look::Idle)?)
@@ -273,6 +283,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => window::open(app),
+            "settings" => crate::settings_window::open(app),
             "quit" => {
                 tracing::info!("quit from tray menu");
                 app.exit(0);

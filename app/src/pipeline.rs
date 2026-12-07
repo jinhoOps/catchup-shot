@@ -49,8 +49,8 @@ pub trait EventSink: Send {
     fn emit_shot(&self, event: &str, shot: &ShotDto);
     fn emit_removed(&self, removed: ShotRemoved);
     fn emit_progress(&self, progress: IndexProgress);
-    /// 감시 중에 새 스크린샷이 들어왔습니다(백필은 제외). 트레이 아이콘을 "새 스크린샷"으로 바꿉니다.
-    fn notify_new(&self);
+    /// 감시 중에 새 스크린샷이 들어왔습니다(백필은 제외). 트레이 아이콘을 바꾸고 미니 팝업을 띄웁니다.
+    fn notify_new(&self, shot: &ShotDto);
 }
 
 struct TauriSink(AppHandle);
@@ -67,8 +67,9 @@ impl EventSink for TauriSink {
     fn emit_progress(&self, progress: IndexProgress) {
         let _ = self.0.emit(events::INDEX_PROGRESS, progress);
     }
-    fn notify_new(&self) {
+    fn notify_new(&self, shot: &ShotDto) {
         crate::tray::notify_new(&self.0, 1);
+        crate::popup::show(&self.0, shot);
     }
 }
 
@@ -200,9 +201,10 @@ impl Pipeline {
         let shot = self.index.insert_shot(&new)?;
         // 1초 목표(M1)를 위해 썸네일을 기다리지 않고 먼저 알립니다. 갤러리는 스켈레톤을 보여 주다가
         // `shot:updated`로 썸네일을 채웁니다. 썸네일이 실패해도 목록에는 남습니다.
-        self.sink.emit_shot(events::SHOT_NEW, &to_dto(&shot));
+        let dto = to_dto(&shot);
+        self.sink.emit_shot(events::SHOT_NEW, &dto);
         if origin == Origin::Live {
-            self.sink.notify_new();
+            self.sink.notify_new(&dto);
         }
         tracing::debug!(id = shot.id, path = %path.display(), "indexed");
         match self.make_thumb(shot) {
@@ -317,8 +319,11 @@ mod tests {
                 .unwrap()
                 .push(format!("index:progress {}/{}", p.done, p.total));
         }
-        fn notify_new(&self) {
-            self.0.lock().unwrap().push("tray:new".to_owned());
+        fn notify_new(&self, shot: &ShotDto) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("tray:new {}", shot.file_name));
         }
     }
 
@@ -358,7 +363,7 @@ mod tests {
 
         assert_eq!(
             log(&rec),
-            vec!["shot:new a.png", "tray:new", "shot:updated a.png"]
+            vec!["shot:new a.png", "tray:new a.png", "shot:updated a.png"]
         );
         let row = p
             .index
@@ -425,11 +430,11 @@ mod tests {
             log(&rec),
             vec![
                 "shot:new c.png",
-                "tray:new",
+                "tray:new c.png",
                 "shot:updated c.png",
                 "shot:updated d.png",
                 "shot:new e.png",
-                "tray:new",
+                "tray:new e.png",
                 "shot:updated e.png",
             ]
         );
