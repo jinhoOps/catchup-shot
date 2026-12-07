@@ -10,6 +10,8 @@ mod settings;
 mod settings_window;
 mod storage;
 mod tray;
+mod webp_gate;
+mod webp_queue;
 mod window;
 
 use tauri::Manager;
@@ -51,6 +53,7 @@ fn main() {
             let settings = settings::load(&storage.settings_path);
             let folders = storage::watch_folders(handle, &settings)?;
             let battery_saver = settings.battery_saver;
+            let webp_opt_in = settings.webp_opt_in;
             app.manage(settings::SettingsState::new(settings));
             // 전원 정책은 OCR 워커보다 먼저 정합니다(워커 수가 정책을 따름).
             let scheduler = scheduler::Scheduler::start(battery_saver);
@@ -60,12 +63,37 @@ fn main() {
             let ocr = ocr_queue::spawn(handle.clone(), storage.index.clone(), scheduler.policy())?;
             let follower = ocr.clone();
             scheduler.subscribe(Box::new(move |policy| follower.set_policy(policy)));
+            // WebP 변환(M5): 끝나지 않은 변환을 파이프라인(백필)보다 먼저 마무리합니다. 휴지통 호출이 COM을
+            // 초기화하므로 메인 스레드가 아닌 스레드에서 돌리고 끝날 때까지 기다립니다.
+            let gate = std::sync::Arc::new(webp_gate::ConversionGate::default());
+            let converter = webp_queue::converter(handle, storage.index.clone(), gate.clone());
+            let converter = std::thread::Builder::new()
+                .name("catchup-webp-recover".into())
+                .spawn(move || {
+                    converter.recover();
+                    converter
+                })?
+                .join()
+                .map_err(|_| anyhow::anyhow!("WebP 복구 스레드가 비정상 종료했습니다"))?;
+            let webp = webp_queue::spawn(
+                converter,
+                webp_queue::Options {
+                    enabled: webp_opt_in,
+                    policy: scheduler.policy(),
+                    min_age: webp_queue::min_age_from_env(),
+                    pause_between: webp_queue::PAUSE_BETWEEN,
+                },
+            )?;
+            let follower = webp.clone();
+            scheduler.subscribe(Box::new(move |policy| follower.set_policy(policy)));
+            app.manage(webp);
             app.manage(scheduler);
             app.manage(ocr.clone());
             let pipeline = pipeline::spawn(
                 handle.clone(),
                 ocr,
                 storage.index.clone(),
+                gate,
                 storage.thumbs_dir.clone(),
                 folders,
             )?;

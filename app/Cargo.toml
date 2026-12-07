@@ -28,5 +28,5 @@ tauri-plugin-single-instance = "2"
 trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded"] }
 
 [dev-dependencies]
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 tempfile = "3"
