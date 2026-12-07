@@ -260,6 +260,10 @@ mod tests {
             .encode(img.as_raw(), 1920, 1080, image::ExtendedColorType::Rgba8)
             .unwrap();
         fs::write(&src, bytes).unwrap();
+        // `CATCHUP_DRAG_SAMPLE`에 실제 WebP 스크린샷 경로를 주면 그 사본으로 잽니다(원본은 읽기만).
+        if let Some(sample) = std::env::var_os("CATCHUP_DRAG_SAMPLE") {
+            fs::copy(sample, &src).unwrap();
+        }
         let cache = DragCache::new(tmp.path().join("drag"));
         let started = Instant::now();
         cache.png_for(1, &src).unwrap();
@@ -267,6 +271,7 @@ mod tests {
         let started = Instant::now();
         cache.png_for(1, &src).unwrap();
         let warm = started.elapsed();
-        println!("drag PNG 1920x1080: cold {cold:?}, cached {warm:?}");
+        let (w, h) = image::image_dimensions(&src).unwrap();
+        println!("drag PNG {w}x{h}: cold {cold:?}, cached {warm:?}");
     }
 }
