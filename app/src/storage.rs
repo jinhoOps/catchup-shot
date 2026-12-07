@@ -12,6 +12,8 @@ use tauri::{AppHandle, Manager};
 pub struct Storage {
     pub index: Arc<Index>,
     pub thumbs_dir: PathBuf,
+    /// WebP 스크린샷을 끌 때 쓰는 PNG 사본 폴더(`drag`). [`crate::drag_cache`].
+    pub drag_dir: PathBuf,
     /// `settings.json` 경로. DB와 같은 폴더에 둡니다.
     pub settings_path: PathBuf,
 }
@@ -19,20 +21,38 @@ pub struct Storage {
 impl Storage {
     /// DB를 열고(마이그레이션 포함) 썸네일 폴더를 준비합니다.
     pub fn open(app: &AppHandle) -> anyhow::Result<Self> {
-        let data_dir = app
-            .path()
-            .local_data_dir()
-            .context("LOCALAPPDATA 폴더를 찾을 수 없습니다")?
-            .join("Catchup");
+        let data_dir = match data_dir_from_env() {
+            Some(dir) => dir,
+            None => app
+                .path()
+                .local_data_dir()
+                .context("LOCALAPPDATA 폴더를 찾을 수 없습니다")?
+                .join("Catchup"),
+        };
         let thumbs_dir = data_dir.join("thumbs");
         std::fs::create_dir_all(&thumbs_dir).context("썸네일 폴더를 만들 수 없습니다")?;
         let index = Index::open(&data_dir.join("catchup.db")).context("DB를 열 수 없습니다")?;
         Ok(Self {
             index: Arc::new(index),
             thumbs_dir,
+            drag_dir: data_dir.join("drag"),
             settings_path: data_dir.join("settings.json"),
         })
     }
+}
+
+/// 디버그 빌드 전용: 환경 변수 `CATCHUP_DATA_DIR`가 있으면 DB·설정·썸네일을 그 폴더에 둡니다.
+///
+/// 라이브 확인(특히 원본을 휴지통으로 보내는 WebP 변환)을 사용자의 진짜 DB·설정·스크린샷과 완전히
+/// 떼어 놓고 하려는 것입니다. 릴리스 빌드에서는 항상 `None`입니다.
+fn data_dir_from_env() -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("CATCHUP_DATA_DIR").filter(|d| !d.is_empty()) {
+        let dir = normalize_path(&PathBuf::from(dir));
+        tracing::info!("CATCHUP_DATA_DIR overrides the app data folder");
+        return Some(dir);
+    }
+    None
 }
 
 /// Windows 기본 스크린샷 폴더(`사진\Screenshots`). 설정의 감시 폴더가 비어 있으면 이 폴더를 씁니다.

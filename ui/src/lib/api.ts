@@ -1,5 +1,5 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import type { Page, Settings, ShotDto, WatchFolder } from "./types";
+import type { Page, Settings, ShotDto, WatchFolder, WebpStats } from "./types";
 
 export const listShots = (cursor: number | null, limit: number) =>
   invoke<Page<ShotDto>>("list_shots", { cursor, limit });
@@ -35,6 +35,9 @@ export const setLaunchAtLogin = (on: boolean) => invoke<void>("set_launch_at_log
 
 /** 실제로 감시 중인 폴더와 상태(설정이 비어 있으면 기본 Screenshots 폴더 하나). */
 export const getWatchFolders = () => invoke<WatchFolder[]>("get_watch_folders");
+
+/** WebP 변환 통계(설정 창). */
+export const getWebpStats = () => invoke<WebpStats>("get_webp_stats");
 
 /** OCR 텍스트 검색. 결과는 최신순이고 각 항목에 snippet이 채워집니다. */
 export const search = (query: string, limit: number) => invoke<ShotDto[]>("search", { query, limit });

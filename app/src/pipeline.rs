@@ -7,6 +7,10 @@
 //! 감시자를 다시 만들고, 새 폴더를 (알림 없이) 백필하고, 뺀 폴더의 색인 행과 썸네일 캐시를 지웁니다.
 //! 원본 파일은 건드리지 않습니다.
 //!
+//! WebP 변환(M5) 중에는 변환기가 원본·대상 경로를 [`ConversionGate`]로 잡아 두고, 파이프라인은 그 경로의
+//! 감시 이벤트를 보관했다가 변환이 끝난 뒤 처리합니다. 그래서 변환이 만든 `.webp`가 새 스크린샷이 되거나
+//! 휴지통으로 간 원본 때문에 행이 지워지지 않습니다.
+//!
 //! `index:progress`는 OCR 진행률만 뜻합니다(CLAUDE.md §5). 백필은 진행률을 보내지 않고, 새로 색인한
 //! 스크린샷마다 OCR 워커를 깨웁니다([`crate::ocr_queue`]).
 
@@ -24,9 +28,10 @@ use catchup_core::{ShotDto, ShotRemoved, ShotSource, events, normalize_path, pat
 use catchup_imaging::{self as imaging, THUMB_MAX_EDGE};
 use catchup_index::{Cursor, Index, NewShot, Shot};
 use catchup_watcher::{ShotWatcher, WatchEvent, is_watched_image};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::ocr_queue::OcrHandle;
+use crate::webp_gate::ConversionGate;
 
 /// 뺀 폴더의 행을 찾을 때 한 번에 읽는 개수.
 const SCAN_PAGE: u32 = 500;
@@ -36,6 +41,8 @@ enum Msg {
     Watch(WatchEvent),
     /// 감시 폴더 목록을 바꿉니다(정규화된 절대 경로).
     Reconfigure(Vec<PathBuf>),
+    /// WebP 변환이 끝나 [`ConversionGate`]가 보관했던 이벤트를 풀었습니다.
+    Flush,
 }
 
 /// 파이프라인 스레드에 명령을 보내는 핸들. `app.manage()`로 등록합니다.
@@ -51,6 +58,11 @@ impl PipelineHandle {
             tracing::error!("pipeline thread is gone; folder change ignored");
         }
     }
+
+    /// [`ConversionGate`]가 풀어 준 이벤트를 처리하게 합니다. 블로킹하지 않습니다.
+    pub fn flush_parked(&self) {
+        let _ = self.tx.send(Msg::Flush);
+    }
 }
 
 /// 파이프라인 스레드를 띄웁니다. 스레드는 앱이 끝날 때까지 돕니다.
@@ -58,6 +70,7 @@ pub fn spawn(
     app: AppHandle,
     ocr: OcrHandle,
     index: Arc<Index>,
+    gate: Arc<ConversionGate>,
     thumbs_dir: PathBuf,
     folders: Vec<PathBuf>,
 ) -> anyhow::Result<PipelineHandle> {
@@ -69,6 +82,7 @@ pub fn spawn(
             let pipeline = Pipeline {
                 sink: Box::new(TauriSink { app, ocr }),
                 index,
+                gate,
                 thumbs_dir,
                 folder_ids: HashMap::new(),
             };
@@ -86,6 +100,8 @@ pub trait EventSink: Send {
     fn shot_indexed(&self);
     /// 감시 중에 새 스크린샷이 들어왔습니다(백필은 제외). 트레이 아이콘을 바꾸고 미니 팝업을 띄웁니다.
     fn notify_new(&self, shot: &ShotDto);
+    /// 감시 폴더가 정해졌거나 바뀌었습니다. WebP 변환기를 깨웁니다.
+    fn folders_changed(&self) {}
 }
 
 struct TauriSink {
@@ -109,6 +125,11 @@ impl EventSink for TauriSink {
         crate::tray::notify_new(&self.app, 1);
         crate::popup::show(&self.app, shot);
     }
+    fn folders_changed(&self) {
+        if let Some(webp) = self.app.try_state::<crate::webp_queue::WebpHandle>() {
+            webp.wake();
+        }
+    }
 }
 
 /// 파일이 어떻게 들어왔는지. 감시 중에 새로 생긴 파일만 트레이에 알립니다.
@@ -123,6 +144,8 @@ pub enum Origin {
 pub struct Pipeline {
     pub sink: Box<dyn EventSink>,
     pub index: Arc<Index>,
+    /// WebP 변환 중인 경로의 이벤트를 보관합니다.
+    pub gate: Arc<ConversionGate>,
     pub thumbs_dir: PathBuf,
     pub folder_ids: HashMap<PathBuf, i64>,
 }
@@ -144,6 +167,7 @@ impl Pipeline {
                         self.handle(event);
                     }
                 }
+                Msg::Flush => self.flush_parked(),
                 Msg::Reconfigure(folders) => {
                     if self.same_folders(&folders) {
                         continue;
@@ -218,6 +242,9 @@ impl Pipeline {
             }
             added.push(folder.clone());
         }
+        self.gate
+            .set_watched_folders(self.folder_ids.values().copied().collect());
+        self.sink.folders_changed();
         added
     }
 
@@ -269,8 +296,29 @@ impl Pipeline {
         }
     }
 
+    /// 감시 이벤트 하나를 처리합니다. 먼저 [`ConversionGate`]가 풀어 준 이벤트를 도착 순서대로 처리하고,
+    /// 이 이벤트가 변환 중인 경로에 닿으면 처리하지 않고 관문에 맡깁니다.
     pub fn handle(&self, event: WatchEvent) {
+        self.flush_parked();
+        if let Some(event) = self.gate.park(event) {
+            self.apply(event);
+        }
+    }
+
+    /// 변환이 끝나 풀려난 이벤트를 처리합니다.
+    pub fn flush_parked(&self) {
+        for event in self.gate.take_released() {
+            self.apply(event);
+        }
+    }
+
+    fn apply(&self, event: WatchEvent) {
         let result = match event {
+            // 늦게 도착한 이벤트일 수 있습니다(예: 변환이 실패해 지운 `.webp`). 없는 파일은 조용히 넘깁니다.
+            WatchEvent::Created(path) if !path.is_file() => {
+                tracing::debug!(path = %path.display(), "created file is already gone");
+                Ok(())
+            }
             WatchEvent::Created(path) => self.ingest(&path, Origin::Live),
             WatchEvent::Removed(path) => self.remove(&path),
             WatchEvent::Renamed { from, to } => self.rename(&from, &to),
@@ -293,6 +341,8 @@ impl Pipeline {
             .filter_map(Result::ok)
             .map(|e| e.path())
             .filter(|p| p.is_file() && is_watched_image(p))
+            // 변환 중인 원본·대상은 변환이 끝난 뒤 이벤트로 정리됩니다.
+            .filter(|p| !self.gate.is_held(p))
             .map(|p| {
                 let t = modified_ms(&p).unwrap_or(0);
                 (p, t)
@@ -519,6 +569,7 @@ mod tests {
         let p = Pipeline {
             sink: Box::new(rec.clone()),
             index: Arc::new(Index::open_in_memory().unwrap()),
+            gate: Arc::new(ConversionGate::default()),
             thumbs_dir: thumbs,
             folder_ids: HashMap::new(),
         };

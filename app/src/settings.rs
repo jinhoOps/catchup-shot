@@ -16,6 +16,7 @@ use tauri::{AppHandle, Manager};
 use crate::pipeline::PipelineHandle;
 use crate::scheduler::Scheduler;
 use crate::storage::{self, Storage};
+use crate::webp_queue::WebpHandle;
 
 /// `app.manage()`로 등록하는 설정 상태.
 #[derive(Default)]
@@ -48,10 +49,14 @@ pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Setting
     save(&storage.settings_path, &settings).context("설정을 저장하지 못했어요")?;
     let folders_changed = guard.watch_folders != settings.watch_folders;
     let saver_changed = guard.battery_saver != settings.battery_saver;
+    let webp_changed = guard.webp_opt_in != settings.webp_opt_in;
     *guard = settings.clone();
     // 잠금 안에서 알려야 동시에 저장해도 Scheduler가 마지막 값을 갖습니다.
     if saver_changed && let Some(scheduler) = app.try_state::<Scheduler>() {
         scheduler.set_battery_saver(settings.battery_saver);
+    }
+    if webp_changed && let Some(webp) = app.try_state::<WebpHandle>() {
+        webp.set_enabled(settings.webp_opt_in);
     }
     drop(guard);
 

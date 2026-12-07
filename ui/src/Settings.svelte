@@ -1,15 +1,18 @@
 <script lang="ts">
   // 설정 창 (DESIGN.md §6-4, 560 × 680, 프레임 없음). 이미 동작하는 기능만 둡니다.
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
+  import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import {
     getLaunchAtLogin,
     getSettings,
     getWatchFolders,
+    getWebpStats,
     pickFolder,
     setLaunchAtLogin,
     setSettings,
   } from "./lib/api";
+  import { bytesLabel } from "./lib/format";
   import IconButton from "./lib/components/IconButton.svelte";
   import Mark from "./lib/components/Mark.svelte";
   import { ko } from "./lib/i18n/ko";
@@ -18,7 +21,7 @@
   import { errorText, withFolder, withoutFolder } from "./lib/settings/folders";
   import Section, { type SectionMessage } from "./lib/settings/Section.svelte";
   import ToggleRow from "./lib/settings/ToggleRow.svelte";
-  import type { Settings, WatchFolder } from "./lib/types";
+  import { EVENTS, type Settings, type WatchFolder, type WebpStats } from "./lib/types";
 
   const t = ko.settings;
 
@@ -35,6 +38,19 @@
   let miniPopupBusy = false;
   let batterySaverBusy = false;
   let launchBusy = false;
+  let webpBusy = false;
+
+  /** WebP 통계. 못 불러왔으면 null. */
+  let webpStats = $state<WebpStats | null>(null);
+  /** 켜기 전 확인 중인지(창 안에서 묻습니다). */
+  let webpConfirming = $state(false);
+  let webpCancelButton = $state<HTMLButtonElement>();
+
+  const webpStatsText = $derived.by(() => {
+    if (!webpStats || !settings) return "";
+    const pending = settings.webpOptIn && webpStats.pending > 0 ? webpStats.pending : null;
+    return t.webpStats(webpStats.converted, bytesLabel(webpStats.savedBytes), pending);
+  });
 
   let folderList = $state<ReturnType<typeof FolderList>>();
 
@@ -135,6 +151,54 @@
     }
   }
 
+  async function refreshWebpStats() {
+    try {
+      webpStats = await getWebpStats();
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  // 켜기는 원본을 휴지통으로 보내는 일이라 창 안에서 한 번 확인합니다. 끄기는 바로 저장합니다.
+  async function setWebp(on: boolean) {
+    if (!settings || webpBusy) return;
+    powerMessage = null;
+    if (on) {
+      await refreshWebpStats();
+      webpConfirming = true;
+      await tick();
+      webpCancelButton?.focus();
+      return;
+    }
+    webpConfirming = false;
+    await saveWebp(false);
+  }
+
+  async function saveWebp(on: boolean) {
+    if (!settings || webpBusy) return;
+    webpBusy = true;
+    settings.webpOptIn = on;
+    try {
+      await save({ webpOptIn: on });
+    } catch (err) {
+      if (settings) settings.webpOptIn = !on;
+      powerMessage = error(err, t.saveFailed);
+    } finally {
+      webpBusy = false;
+    }
+    void refreshWebpStats();
+  }
+
+  function confirmWebp() {
+    webpConfirming = false;
+    void saveWebp(true);
+  }
+
+  function cancelWebp() {
+    webpConfirming = false;
+    document.getElementById("webp")?.focus();
+  }
+
   async function setLaunch(on: boolean) {
     if (launchAtLogin === null || launchBusy) return;
     launchBusy = true;
@@ -159,17 +223,36 @@
   function onKeydown(e: KeyboardEvent) {
     if (e.key === "Escape" && !e.isComposing) {
       e.preventDefault();
-      close();
+      // 확인 중이면 확인만 닫습니다.
+      if (webpConfirming) cancelWebp();
+      else close();
     }
   }
 
-  onMount(async () => {
-    const [s, f, l, v] = await Promise.allSettled([
+  onMount(() => {
+    // 변환이 끝날 때마다 shot:updated가 옵니다. 몰려 와도 통계는 잠깐 모아서 한 번만 다시 읽습니다.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unlisten = listen(EVENTS.shotUpdated, () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void refreshWebpStats(), 300);
+    });
+    void load();
+    return () => {
+      clearTimeout(timer);
+      void unlisten.then((off) => off()).catch(() => undefined);
+    };
+  });
+
+  async function load() {
+    const [s, f, l, v, w] = await Promise.allSettled([
       getSettings(),
       getWatchFolders(),
       getLaunchAtLogin(),
       appVersion(),
+      getWebpStats(),
     ]);
+    if (w.status === "fulfilled") webpStats = w.value;
+    else console.error(w.reason);
     if (s.status === "fulfilled") settings = s.value;
     if (f.status === "fulfilled") folders = f.value;
     if (l.status === "fulfilled") launchAtLogin = l.value;
@@ -185,7 +268,7 @@
     }
     if (s.status === "fulfilled" && l.status === "rejected") behaviorMessage = error(l.reason, t.loadFailed);
     if (v.status === "rejected") console.error(v.reason);
-  });
+  }
 </script>
 
 <svelte:window onkeydown={onKeydown} />
@@ -243,7 +326,43 @@
       </Section>
 
       <Section id="storage-power" title={t.storagePowerTitle} message={powerMessage}>
-        <!-- TODO(M5): WebP 옵트인 스위치를 이 섹션 위쪽에 둡니다. -->
+        <ToggleRow
+          id="webp"
+          label={t.webp}
+          caption={t.webpCaption}
+          checked={(settings?.webpOptIn ?? false) || webpConfirming}
+          disabled={settings === null}
+          onchange={setWebp}
+        />
+        {#if webpConfirming}
+          <div class="flex flex-col gap-[10px] px-[16px] pb-[14px]" role="group" aria-labelledby="webp-confirm-text">
+            <p id="webp-confirm-text" class="m-0 text-[13px]" aria-live="polite">
+              {t.webpConfirm(webpStats?.pending ?? 0)}
+            </p>
+            <div class="flex justify-end gap-[8px]">
+              <button
+                bind:this={webpCancelButton}
+                type="button"
+                class="h-[30px] rounded-lg border border-border px-3 text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
+                onclick={cancelWebp}
+              >
+                {t.webpCancel}
+              </button>
+              <button
+                type="button"
+                class="h-[30px] rounded-lg bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80"
+                onclick={confirmWebp}
+              >
+                {t.webpConfirmButton}
+              </button>
+            </div>
+          </div>
+        {:else if webpStatsText}
+          <p class="m-0 -mt-[6px] px-[16px] pb-[14px] text-[12px] text-text-muted tabular-nums" aria-live="polite">
+            {webpStatsText}
+          </p>
+        {/if}
+        <div class="mx-[16px] border-t border-divider"></div>
         <ToggleRow
           id="battery-saver"
           label={t.batterySaver}

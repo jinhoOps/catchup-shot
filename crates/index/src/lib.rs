@@ -4,6 +4,7 @@
 //! trigram은 3글자 미만을 색인하지 못하므로 1–2글자 질의는 `LIKE`로 대신합니다.
 
 mod model;
+mod webp;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -15,6 +16,7 @@ use rusqlite_migration::{M, Migrations};
 
 pub use model::{Cursor, NewShot, OcrStatus, Page, Shot};
 use model::{source_from_str, source_to_str};
+pub use webp::{Conversion, ConversionStage, FinishedConversion, WebpStats};
 
 /// 잠긴 DB를 기다리는 최대 시간.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -40,7 +42,10 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// 스키마 마이그레이션 목록. 순서를 바꾸거나 기존 항목을 고치지 말고 뒤에 추가만 합니다.
 fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(include_str!("migrations/0001_init.sql"))])
+    Migrations::new(vec![
+        M::up(include_str!("migrations/0001_init.sql")),
+        M::up(include_str!("migrations/0002_webp_conversions.sql")),
+    ])
 }
 
 /// 스크린샷 색인. 내부에서 연결 하나를 `Mutex`로 감싸므로 `Send + Sync`이고 스레드 간에 공유할 수 있습니다.
