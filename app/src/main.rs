@@ -51,6 +51,12 @@ fn main() {
         .setup(|app| {
             let handle = app.handle();
             let storage = storage::Storage::open(handle)?;
+            // 디버그 빌드에서 CATCHUP_DATA_DIR로 데이터 폴더를 옮겼으면 그 썸네일 폴더 하나만 asset scope에 더합니다.
+            #[cfg(debug_assertions)]
+            if std::env::var_os("CATCHUP_DATA_DIR").is_some() {
+                app.asset_protocol_scope()
+                    .allow_directory(&storage.thumbs_dir, false)?;
+            }
             // 설정은 파이프라인보다 먼저 읽습니다(감시 폴더, 미니 팝업 여부).
             let settings = settings::load(&storage.settings_path);
             let folders = storage::watch_folders(handle, &settings)?;
