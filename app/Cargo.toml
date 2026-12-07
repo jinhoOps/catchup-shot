@@ -24,6 +24,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 tauri = { version = "2", features = ["tray-icon", "protocol-asset", "image-png"] }
 tauri-plugin-single-instance = "2"
+# 원본을 휴지통으로 보냅니다(CLAUDE.md §4-1). 지우지 않고 되돌릴 수 있게.
+trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded"] }
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
