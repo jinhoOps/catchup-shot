@@ -31,9 +31,13 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-sans);
-  font-size: 14px;
   user-select: none;
   -webkit-font-smoothing: antialiased;
+}
+
+/* 본문 기본 크기는 body에만 둡니다. html에 두면 rem이 14px가 되어 Tailwind 단위가 모두 12% 작아집니다. */
+body {
+  font-size: 14px;
 }
 
 /* base 레이어에 두어 컴포넌트가 유틸리티로 바꿀 수 있게 합니다(예: 선택 링이 포커스를 대신하는 카드). */
