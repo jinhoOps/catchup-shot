@@ -16,6 +16,9 @@ use crate::{settings, storage, tray, window};
 /// 한 번에 돌려줄 수 있는 최대 개수.
 const MAX_LIMIT: u32 = 200;
 
+/// 검색 결과 카드의 OCR 문구 길이(글자). 카드는 한 줄 말줄임이라 일치 부분을 앞쪽에 둡니다.
+const SNIPPET_CHARS: usize = 40;
+
 /// 최신순 목록. `cursor`는 이전 페이지의 `nextCursor`(마지막 항목 id)입니다.
 #[tauri::command]
 pub async fn list_shots(
@@ -45,6 +48,37 @@ fn list_shots_inner(
         items: page.items.iter().map(to_dto).collect(),
         next_cursor: page.next_cursor.map(|c| c.id),
     })
+}
+
+/// OCR 텍스트 검색(DESIGN.md §6-2). 3글자 이상은 관련도순, 1–2글자는 최신순입니다.
+/// 각 결과의 `snippet`에 검색어가 들어 있는 줄을 채웁니다.
+#[tauri::command]
+pub async fn search(
+    storage: State<'_, Storage>,
+    query: String,
+    limit: u32,
+) -> Result<Vec<ShotDto>, String> {
+    let index = storage.index.clone();
+    tauri::async_runtime::spawn_blocking(move || search_inner(&index, &query, limit))
+        .await
+        .map_err(|e| readable(anyhow::Error::new(e).context("검색하지 못했어요")))?
+        .map_err(readable)
+}
+
+fn search_inner(index: &Index, query: &str, limit: u32) -> anyhow::Result<Vec<ShotDto>> {
+    let shots = index
+        .search(query, limit.clamp(1, MAX_LIMIT))
+        .context("검색하지 못했어요")?;
+    Ok(shots
+        .iter()
+        .map(|shot| ShotDto {
+            snippet: shot
+                .ocr_text
+                .as_deref()
+                .and_then(|text| catchup_core::snippet(text, query, SNIPPET_CHARS)),
+            ..to_dto(shot)
+        })
+        .collect())
 }
 
 /// 카드를 끌기 시작합니다. UI는 마우스 버튼이 눌린 채 포인터가 움직이면 바로 부릅니다.
@@ -315,6 +349,56 @@ mod tests {
         assert!(!dto.accessible);
 
         assert!(!watch_folder_dto(&here, None).is_default);
+    }
+
+    #[test]
+    fn search_fills_snippets_and_ranks() {
+        let index = Index::open_in_memory().unwrap();
+        let add = |name: &str, at: i64, text: &str| {
+            let shot = index
+                .insert_shot(&NewShot::new(
+                    PathBuf::from(format!("/s/{name}")),
+                    ShotSource::File,
+                    at,
+                ))
+                .unwrap();
+            index
+                .set_ocr(shot.id, catchup_index::OcrStatus::Done, Some(text))
+                .unwrap();
+            shot.id
+        };
+        let ko = add(
+            "ko.png",
+            1,
+            "주문 내역
+결제 완료되었습니다",
+        );
+        let ja = add("ja.png", 2, "お支払いが完了しました");
+        let en = add(
+            "en.png",
+            3,
+            "Payment COMPLETE
+Thank you",
+        );
+        add("none.png", 4, "nothing here");
+
+        let found = search_inner(&index, "결제 완료", 10).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, ko);
+        assert_eq!(found[0].snippet.as_deref(), Some("결제 완료되었습니다"));
+
+        let found = search_inner(&index, "完了", 10).unwrap(); // 2글자: LIKE
+        assert_eq!(found[0].id, ja);
+        assert_eq!(found[0].snippet.as_deref(), Some("お支払いが完了しました"));
+
+        let found = search_inner(&index, "complete", 10).unwrap();
+        assert_eq!(found[0].id, en);
+        assert_eq!(found[0].snippet.as_deref(), Some("Payment COMPLETE"));
+        assert_eq!(found[0].file_name, "en.png");
+
+        assert!(search_inner(&index, "   ", 10).unwrap().is_empty());
+        // limit 0은 1로 올립니다.
+        assert_eq!(search_inner(&index, "e", 0).unwrap().len(), 1);
     }
 
     #[test]

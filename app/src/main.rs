@@ -28,6 +28,7 @@ fn main() {
         .manage(tray::TrayState::default())
         .invoke_handler(tauri::generate_handler![
             commands::list_shots,
+            commands::search,
             commands::start_drag,
             commands::copy_png,
             commands::reveal,
