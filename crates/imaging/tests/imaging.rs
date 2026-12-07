@@ -3,7 +3,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use catchup_imaging::{ImageKind, ImagingError, THUMB_MAX_EDGE, hash_file, make_thumbnail, probe};
+use catchup_imaging::{
+    ImageKind, ImagingError, THUMB_MAX_EDGE, clipboard_image, hash_file, make_thumbnail, probe,
+};
 use image::{GrayImage, ImageFormat, ImageReader, Luma, Rgb, RgbImage, Rgba, RgbaImage};
 use tempfile::TempDir;
 
@@ -244,4 +246,82 @@ fn truncated_png_is_an_error_not_a_panic() {
     let mut tmp = dst.as_os_str().to_owned();
     tmp.push(".tmp");
     assert!(!Path::new(&tmp).exists());
+}
+
+fn decode_png(bytes: &[u8]) -> image::DynamicImage {
+    let reader = ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .unwrap();
+    assert_eq!(reader.format(), Some(ImageFormat::Png));
+    reader.decode().unwrap()
+}
+
+#[test]
+fn clipboard_image_reuses_png_bytes() {
+    let dir = TempDir::new().unwrap();
+    let src = save_png(&dir, "shot.png", 33, 17);
+    let original = fs::read(&src).unwrap();
+
+    let img = clipboard_image(&src).unwrap();
+    assert_eq!((img.width, img.height), (33, 17));
+    assert_eq!(img.png, original, "PNG 원본 바이트를 그대로 써야 함");
+    assert_eq!(
+        img.rgba,
+        rgba(33, 17).into_raw(),
+        "알파 포함 픽셀이 같아야 함"
+    );
+    // 원본은 읽기만 합니다.
+    assert_eq!(fs::read(&src).unwrap(), original);
+}
+
+#[test]
+fn clipboard_image_encodes_png_from_jpeg() {
+    let dir = TempDir::new().unwrap();
+    let src = dir.path().join("photo.jpg");
+    rgb(40, 30).save(&src).unwrap();
+
+    let img = clipboard_image(&src).unwrap();
+    assert_eq!((img.width, img.height), (40, 30));
+    assert_eq!(img.rgba.len(), 40 * 30 * 4);
+    assert!(img.rgba.chunks_exact(4).all(|p| p[3] == 255));
+    // PNG는 무손실이므로 디코딩한 JPEG 픽셀과 정확히 같아야 합니다.
+    let decoded = decode_png(&img.png).into_rgba8();
+    assert_eq!(decoded.dimensions(), (40, 30));
+    assert_eq!(decoded.into_raw(), img.rgba);
+}
+
+#[test]
+fn clipboard_image_encodes_png_from_webp_with_alpha() {
+    let dir = TempDir::new().unwrap();
+    let src = dir.path().join("a.webp");
+    rgba(20, 10).save(&src).unwrap();
+
+    let img = clipboard_image(&src).unwrap();
+    assert_eq!((img.width, img.height), (20, 10));
+    // 무손실 WebP라서 원래 픽셀이 그대로 나옵니다.
+    assert_eq!(img.rgba, rgba(20, 10).into_raw());
+    assert_eq!(decode_png(&img.png).into_rgba8().into_raw(), img.rgba);
+}
+
+#[test]
+fn clipboard_image_uses_content_not_extension() {
+    let dir = TempDir::new().unwrap();
+    let src = save_png(&dir, "lying.jpg", 8, 8);
+    let img = clipboard_image(&src).unwrap();
+    assert_eq!(img.png, fs::read(&src).unwrap());
+}
+
+#[test]
+fn clipboard_image_rejects_non_image_and_missing_file() {
+    let dir = TempDir::new().unwrap();
+    let src = dir.path().join("notes.png");
+    fs::write(&src, b"definitely not an image").unwrap();
+    assert!(matches!(
+        clipboard_image(&src).unwrap_err(),
+        ImagingError::UnsupportedFormat
+    ));
+    assert!(matches!(
+        clipboard_image(&dir.path().join("missing.png")).unwrap_err(),
+        ImagingError::Io(_)
+    ));
 }

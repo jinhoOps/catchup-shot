@@ -3,7 +3,7 @@
 //! 원본의 무손실 WebP 변환은 M5에서 추가합니다.
 
 use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter};
+use std::io::{self, BufReader, BufWriter, Cursor};
 use std::path::{Path, PathBuf};
 
 use fast_image_resize::images::Image as FirImage;
@@ -145,6 +145,49 @@ pub fn make_thumbnail(src: &Path, dst: &Path, max_edge: u32) -> Result<(u32, u32
         let _ = fs::remove_file(&tmp);
     }
     written.map(|()| (dst_w, dst_h))
+}
+
+/// 클립보드에 올릴 이미지. [`clipboard_image`]가 만듭니다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipboardImage {
+    pub width: u32,
+    pub height: u32,
+    /// 위에서 아래로, 행 사이 패딩 없는 RGBA8 픽셀(`width * height * 4` 바이트).
+    pub rgba: Vec<u8>,
+    /// PNG 파일 바이트. 원본이 PNG면 원본 바이트를 그대로 씁니다.
+    pub png: Vec<u8>,
+}
+
+/// `path` 이미지를 클립보드용으로 읽습니다. 원본 파일은 읽기만 합니다.
+///
+/// - 형식은 확장자가 아니라 내용으로 판별합니다(PNG, JPEG, WebP).
+/// - 원본이 PNG면 `png`에 원본 바이트를 그대로 담고, 아니면 디코딩한 이미지를 PNG로 인코딩합니다.
+pub fn clipboard_image(path: &Path) -> Result<ClipboardImage> {
+    let bytes = fs::read(path)?;
+    let reader = ImageReader::new(Cursor::new(bytes.as_slice())).with_guessed_format()?;
+    let kind = reader
+        .format()
+        .and_then(ImageKind::from_format)
+        .ok_or(ImagingError::UnsupportedFormat)?;
+    let image = reader.decode()?;
+
+    let png = if kind == ImageKind::Png {
+        bytes
+    } else {
+        let mut out = Cursor::new(Vec::new());
+        // 원래 색 형식(JPEG면 RGB)을 유지해 PNG 크기를 줄입니다.
+        image.write_to(&mut out, ImageFormat::Png)?;
+        out.into_inner()
+    };
+
+    let rgba = image.into_rgba8();
+    let (width, height) = rgba.dimensions();
+    Ok(ClipboardImage {
+        width,
+        height,
+        rgba: rgba.into_raw(),
+        png,
+    })
 }
 
 /// 긴 변이 `max_edge`를 넘지 않도록 비율을 유지한 크기. 확대는 하지 않습니다.
