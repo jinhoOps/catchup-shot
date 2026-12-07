@@ -1,7 +1,7 @@
 //! IPC 커맨드. 이름과 시그니처는 CLAUDE.md §5 표를 따릅니다.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use anyhow::Context;
 use catchup_core::{
@@ -14,6 +14,7 @@ use tauri::{AppHandle, Emitter, State, WebviewWindow};
 use crate::drag_cache::DragCache;
 use crate::pipeline::{now_ms, to_dto};
 use crate::storage::Storage;
+use crate::webp_gate::ConversionGate;
 use crate::{settings, storage, tray, window};
 
 /// 한 번에 돌려줄 수 있는 최대 개수.
@@ -218,10 +219,13 @@ fn readable(err: anyhow::Error) -> String {
 
 /// 설정 창의 WebP 통계: 바꾼 장 수, 줄인 바이트, 아직 바꾸지 않은 PNG 장 수.
 #[tauri::command]
-pub async fn get_webp_stats(storage: State<'_, Storage>) -> Result<WebpStatsDto, String> {
+pub async fn get_webp_stats(
+    storage: State<'_, Storage>,
+    gate: State<'_, Arc<ConversionGate>>,
+) -> Result<WebpStatsDto, String> {
     let stats = storage
         .index
-        .webp_stats()
+        .webp_stats(&gate.watched_folders())
         .context("WebP 통계를 읽지 못했어요")
         .map_err(readable)?;
     let clamp = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);

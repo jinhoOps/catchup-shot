@@ -270,7 +270,7 @@ fn happy_path_trashes_the_original_and_switches_the_row() {
         (journal[0].before_bytes, journal[0].after_bytes),
         (Some(before), Some(after))
     );
-    let stats = fx.index.webp_stats().unwrap();
+    let stats = fx.index.webp_stats(&fx.gate.watched_folders()).unwrap();
     assert_eq!(
         (stats.converted, stats.saved_bytes, stats.pending),
         (1, before - after, 0)
@@ -301,10 +301,15 @@ fn trash_failure_removes_only_our_webp_and_retries_later() {
     let retry_at = journal[0].retry_at.expect("retry later");
     let now = now_ms();
     assert!(retry_at >= now + duration_ms(RETRY_BASE) - 5_000);
-    assert!(fx.index.webp_candidates(now, now, 10).unwrap().is_empty());
+    assert!(
+        fx.index
+            .webp_candidates(now, now, &fx.gate.watched_folders(), 10)
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         fx.index
-            .webp_candidates(retry_at, retry_at, 10)
+            .webp_candidates(retry_at, retry_at, &fx.gate.watched_folders(), 10)
             .unwrap()
             .len(),
         1
@@ -362,7 +367,12 @@ fn reverification_mismatch_keeps_the_original_and_never_retries() {
     assert_eq!(row.stage, ConversionStage::Failed);
     assert_eq!(row.retry_at, None);
     let now = now_ms() + 10 * duration_ms(RETRY_MAX);
-    assert!(fx.index.webp_candidates(now, now, 10).unwrap().is_empty());
+    assert!(
+        fx.index
+            .webp_candidates(now, now, &fx.gate.watched_folders(), 10)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -394,8 +404,19 @@ fn existing_webp_is_never_touched_and_the_skip_is_remembered() {
     assert_eq!(fs::read(&mine).unwrap(), b"user's own file");
     assert!(shot.path.is_file());
     let now = now_ms() + 10 * duration_ms(RETRY_MAX);
-    assert!(fx.index.webp_candidates(now, now, 10).unwrap().is_empty());
-    assert_eq!(fx.index.webp_stats().unwrap().pending, 0);
+    assert!(
+        fx.index
+            .webp_candidates(now, now, &fx.gate.watched_folders(), 10)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        fx.index
+            .webp_stats(&fx.gate.watched_folders())
+            .unwrap()
+            .pending,
+        0
+    );
 }
 
 // --- 감시 이벤트 -----------------------------------------------------------------------------
@@ -740,7 +761,13 @@ fn worker_converts_oldest_first_one_at_a_time() {
         .map(|(i, n)| fx.shot(&p, n, 30 + i as u8))
         .collect();
     let h = spawn_worker(&fx, true, PowerPolicy::Normal, Duration::ZERO);
-    eventually(|| fx.index.webp_stats().unwrap().converted == 3);
+    eventually(|| {
+        fx.index
+            .webp_stats(&fx.gate.watched_folders())
+            .unwrap()
+            .converted
+            == 3
+    });
     h.stop();
     let order: Vec<String> = fx
         .log
@@ -816,4 +843,41 @@ fn worker_backs_off_after_a_trash_failure() {
     assert_eq!(fx.bin.calls.load(Ordering::SeqCst), 1);
     assert!(shot.path.is_file());
     h.stop();
+}
+
+#[test]
+fn worker_ignores_shots_of_folders_that_are_no_longer_watched() {
+    let fx = Fx::new();
+    let p = fx.pipeline();
+    let stale = fx.shot(&p, "stale.png", 70);
+    drop(p);
+    // 앱이 꺼진 사이 감시 폴더를 바꿨습니다. 다음 시작 때 옛 폴더의 행은 DB에 남아 있습니다.
+    let other = fx.root.join("Other");
+    fs::create_dir_all(&other).unwrap();
+    let mut p = Pipeline {
+        sink: Box::new(fx.log.clone()),
+        index: fx.index.clone(),
+        gate: fx.gate.clone(),
+        thumbs_dir: fx.root.join("thumbs"),
+        folder_ids: HashMap::new(),
+    };
+    p.set_folders(std::slice::from_ref(&other));
+    assert!(fx.index.get_shot(stale.id).unwrap().is_some());
+
+    let h = spawn_worker(&fx, true, PowerPolicy::Normal, Duration::ZERO);
+    thread::sleep(Duration::from_millis(200));
+    h.stop();
+    assert!(
+        stale.path.is_file(),
+        "original in an unwatched folder was touched"
+    );
+    assert_eq!(fx.bin.calls.load(Ordering::SeqCst), 0);
+    assert!(fx.journal().is_empty());
+    assert_eq!(
+        fx.index
+            .webp_stats(&fx.gate.watched_folders())
+            .unwrap()
+            .pending,
+        0
+    );
 }

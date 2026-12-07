@@ -28,7 +28,7 @@ use catchup_core::{ShotDto, ShotRemoved, ShotSource, events, normalize_path, pat
 use catchup_imaging::{self as imaging, THUMB_MAX_EDGE};
 use catchup_index::{Cursor, Index, NewShot, Shot};
 use catchup_watcher::{ShotWatcher, WatchEvent, is_watched_image};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::ocr_queue::OcrHandle;
 use crate::webp_gate::ConversionGate;
@@ -100,6 +100,8 @@ pub trait EventSink: Send {
     fn shot_indexed(&self);
     /// 감시 중에 새 스크린샷이 들어왔습니다(백필은 제외). 트레이 아이콘을 바꾸고 미니 팝업을 띄웁니다.
     fn notify_new(&self, shot: &ShotDto);
+    /// 감시 폴더가 정해졌거나 바뀌었습니다. WebP 변환기를 깨웁니다.
+    fn folders_changed(&self) {}
 }
 
 struct TauriSink {
@@ -122,6 +124,11 @@ impl EventSink for TauriSink {
     fn notify_new(&self, shot: &ShotDto) {
         crate::tray::notify_new(&self.app, 1);
         crate::popup::show(&self.app, shot);
+    }
+    fn folders_changed(&self) {
+        if let Some(webp) = self.app.try_state::<crate::webp_queue::WebpHandle>() {
+            webp.wake();
+        }
     }
 }
 
@@ -235,6 +242,9 @@ impl Pipeline {
             }
             added.push(folder.clone());
         }
+        self.gate
+            .set_watched_folders(self.folder_ids.values().copied().collect());
+        self.sink.folders_changed();
         added
     }
 

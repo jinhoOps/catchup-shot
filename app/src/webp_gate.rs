@@ -20,9 +20,13 @@ use catchup_core::path_key;
 use catchup_watcher::WatchEvent;
 
 /// 파이프라인과 변환기가 함께 쓰는 관문. `Arc`로 나눠 갖습니다.
+///
+/// 지금 감시 중인 폴더 id도 여기서 나눕니다([`ConversionGate::watched_folders`]). 변환기는 이 폴더의
+/// 스크린샷만 바꿉니다. 앱이 꺼진 사이 감시에서 뺀 폴더의 행이 DB에 남아 있어도 건드리지 않습니다.
 #[derive(Default)]
 pub struct ConversionGate {
     state: Mutex<GateState>,
+    watched: Mutex<Vec<i64>>,
 }
 
 #[derive(Default)]
@@ -38,6 +42,19 @@ struct GateState {
 impl ConversionGate {
     fn lock(&self) -> MutexGuard<'_, GateState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 파이프라인이 지금 감시하는 폴더 id를 알립니다.
+    pub fn set_watched_folders(&self, ids: Vec<i64>) {
+        *self.watched.lock().unwrap_or_else(PoisonError::into_inner) = ids;
+    }
+
+    /// 지금 감시 중인 폴더 id. 파이프라인이 폴더를 정하기 전에는 비어 있습니다(그동안은 아무것도 바꾸지 않음).
+    pub fn watched_folders(&self) -> Vec<i64> {
+        self.watched
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// `paths`를 잡습니다. 돌려준 값을 드롭하면 풀리고, 보관한 이벤트가 있으면 `on_release`를 부릅니다

@@ -102,8 +102,23 @@ pub struct FinishedConversion {
 const CONVERSION_COLUMNS: &str = "id, shot_id, source_path, target_path, source_hash, stage, \
      reason, before_bytes, after_bytes, retry_at, started_at, updated_at";
 
-/// 변환 후보와 대기 수에 공통인 조건: 감시 폴더의 파일 PNG.
-const PNG_FILE: &str = "source = 'file' AND folder_id IS NOT NULL AND format = 'png'";
+/// 변환 후보와 대기 수에 공통인 조건: **지금 감시 중인** 폴더의 파일 PNG.
+///
+/// `folders_param`은 감시 폴더 id의 JSON 배열(`[1,2]`)을 받는 매개변수입니다([`folder_list`]).
+/// 앱이 꺼진 사이 감시에서 뺀 폴더의 행은 DB에 남아 있을 수 있으므로 `folder_id IS NOT NULL`로는
+/// 부족합니다. 사용자가 더는 맡기지 않은 폴더의 원본은 절대 건드리지 않습니다.
+fn png_file(folders_param: &str) -> String {
+    format!(
+        "source = 'file' AND format = 'png'
+         AND folder_id IN (SELECT value FROM json_each({folders_param}))"
+    )
+}
+
+/// 폴더 id 목록을 `json_each`에 넘길 JSON 배열로.
+fn folder_list(folders: &[i64]) -> String {
+    let ids: Vec<String> = folders.iter().map(i64::to_string).collect();
+    format!("[{}]", ids.join(","))
+}
 
 /// `shots` 행(바깥 쿼리)을 지금 막고 있는 기록이 있는지. `?now`는 unix ms 매개변수 번호로 바꿉니다.
 ///
@@ -269,21 +284,31 @@ impl Index {
 
     /// 지금 변환할 수 있는 장을 오래된 것부터 최대 `limit`개.
     ///
-    /// 감시 폴더의 파일 PNG이고, OCR이 끝났고(완료 또는 실패), `cutoff_ms`(보통 지금 − 1시간) 전에
+    /// `folders`(지금 감시 중인 폴더 id)에 있는 파일 PNG이고, OCR이 끝났고(완료 또는 실패), `cutoff_ms`(보통 지금 − 1시간) 전에
     /// 만들어졌고 그 뒤로 쓰지(끌기·복사) 않았으며, 막는 기록이 없는 장입니다.
-    pub fn webp_candidates(&self, now_ms: i64, cutoff_ms: i64, limit: u32) -> Result<Vec<Shot>> {
+    pub fn webp_candidates(
+        &self,
+        now_ms: i64,
+        cutoff_ms: i64,
+        folders: &[i64],
+        limit: u32,
+    ) -> Result<Vec<Shot>> {
         let blocked = blocked_by_journal("?1", false);
+        let png = png_file("?4");
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(&format!(
             "SELECT {SHOT_COLUMNS} FROM shots
-             WHERE {PNG_FILE}
+             WHERE {png}
                AND ocr_status IN (1, 2)
                AND created_at <= ?2 AND (used_at IS NULL OR used_at <= ?2)
                AND NOT {blocked}
              ORDER BY created_at ASC, id ASC
              LIMIT ?3"
         ))?;
-        let rows = stmt.query_map(params![now_ms, cutoff_ms, limit], shot_from_row)?;
+        let rows = stmt.query_map(
+            params![now_ms, cutoff_ms, limit, folder_list(folders)],
+            shot_from_row,
+        )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -291,17 +316,25 @@ impl Index {
     ///
     /// `min_age_ms`가 지나야 하는 장(만든 시각·마지막 사용 시각 기준)과 다시 시도할 시각이 정해진
     /// 기록을 봅니다. OCR이 끝나지 않은 장은 OCR이 끝날 때 깨우므로 세지 않습니다. 없으면 `None`.
-    pub fn next_webp_candidate_at(&self, now_ms: i64, min_age_ms: i64) -> Result<Option<i64>> {
+    pub fn next_webp_candidate_at(
+        &self,
+        now_ms: i64,
+        min_age_ms: i64,
+        folders: &[i64],
+    ) -> Result<Option<i64>> {
         let blocked = blocked_by_journal("?1", false);
+        let png = png_file("?3");
         let conn = self.conn();
         let aging: Option<i64> = conn
             .prepare_cached(&format!(
                 "SELECT MIN(MAX(created_at, COALESCE(used_at, created_at)) + ?2) FROM shots
-                 WHERE {PNG_FILE} AND ocr_status IN (1, 2)
+                 WHERE {png} AND ocr_status IN (1, 2)
                    AND MAX(created_at, COALESCE(used_at, created_at)) + ?2 > ?1
                    AND NOT {blocked}"
             ))?
-            .query_row(params![now_ms, min_age_ms], |r| r.get(0))?;
+            .query_row(params![now_ms, min_age_ms, folder_list(folders)], |r| {
+                r.get(0)
+            })?;
         let retry: Option<i64> = conn
             .prepare_cached(
                 "SELECT MIN(retry_at) FROM webp_conversions
@@ -314,9 +347,10 @@ impl Index {
         })
     }
 
-    /// 설정 창의 WebP 통계.
-    pub fn webp_stats(&self) -> Result<WebpStats> {
+    /// 설정 창의 WebP 통계. 대기 수는 `folders`(지금 감시 중인 폴더 id)만 셉니다.
+    pub fn webp_stats(&self, folders: &[i64]) -> Result<WebpStats> {
         let blocked = blocked_by_journal("NULL", true);
+        let png = png_file("?1");
         let conn = self.conn();
         let (converted, saved): (i64, i64) = conn
             .prepare_cached(
@@ -326,9 +360,9 @@ impl Index {
             .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let pending: i64 = conn
             .prepare_cached(&format!(
-                "SELECT COUNT(*) FROM shots WHERE {PNG_FILE} AND NOT {blocked}"
+                "SELECT COUNT(*) FROM shots WHERE {png} AND NOT {blocked}"
             ))?
-            .query_row([], |r| r.get(0))?;
+            .query_row([folder_list(folders)], |r| r.get(0))?;
         let to_u64 = |v: i64| u64::try_from(v).unwrap_or(0);
         Ok(WebpStats {
             converted: to_u64(converted),

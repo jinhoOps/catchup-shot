@@ -89,6 +89,7 @@ fn main() {
             let follower = webp.clone();
             scheduler.subscribe(Box::new(move |policy| follower.set_policy(policy)));
             app.manage(webp);
+            app.manage(gate.clone());
             drag_cache::DragCache::new(storage.drag_dir.clone()).clear();
             app.manage(scheduler);
             app.manage(ocr.clone());

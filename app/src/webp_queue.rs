@@ -597,9 +597,10 @@ fn run(shared: &Shared, converter: &Converter, options: &Options) {
         drop(st);
 
         let now = now_ms();
+        let folders = converter.gate.watched_folders();
         let picked = converter
             .index
-            .webp_candidates(now, now.saturating_sub(min_age), 1)
+            .webp_candidates(now, now.saturating_sub(min_age), &folders, 1)
             .map(|mut v| v.pop());
         let mut wait: Option<Duration> = None;
         let mut sleep_until_woken = false;
@@ -614,7 +615,10 @@ fn run(shared: &Shared, converter: &Converter, options: &Options) {
                     }
                 }
             }
-            Ok(None) => match converter.index.next_webp_candidate_at(now, min_age) {
+            Ok(None) => match converter
+                .index
+                .next_webp_candidate_at(now, min_age, &folders)
+            {
                 Ok(Some(at)) => {
                     let ms = u64::try_from(at.saturating_sub(now_ms())).unwrap_or(0);
                     // 시계가 크게 바뀌어도 너무 오래 잠들지 않게 한 시간으로 자릅니다.
