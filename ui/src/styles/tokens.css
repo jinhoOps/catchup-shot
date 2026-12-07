@@ -1,0 +1,44 @@
+/* DESIGN.md §3-2 디자인 토큰. 색은 여기서만 정의하고 컴포넌트는 변수만 씁니다. */
+:root {
+  --bg: #fbf8f5;
+  --surface: #ffffff;
+  --border: #e9e2dd;
+  --divider: #efe9e4;
+  --text: #231c1a;
+  --text-muted: #6b615d;
+  --placeholder: #8a807c;
+  --tomato: #d63a24;
+  --tomato-text: #b52e1b;
+  --tomato-soft: rgba(214, 58, 36, 0.12);
+  --on-tomato: #ffffff;
+  --leaf: #3f8a3f;
+  --toast-bg: #231c1a;
+  --toast-text: #fbf8f5;
+  --switch-off: #d9d1cb;
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --font-sans: "Pretendard Variable", "Segoe UI Variable Text", "Malgun Gothic", sans-serif;
+  --font-wordmark: "Fredoka", var(--font-sans);
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1d1715;
+    --surface: #282120;
+    --border: #3a302d;
+    --divider: #2e2523;
+    --text: #f4ede8;
+    --text-muted: #a89c97;
+    --placeholder: #857a75;
+    --tomato: #e5452f;
+    --tomato-text: #ff8a76;
+    --tomato-soft: rgba(255, 106, 82, 0.24);
+    --on-tomato: #ffffff;
+    --leaf: #4fa34f;
+    --toast-bg: #f4ede8;
+    --toast-text: #231c1a;
+    --switch-off: #4a3f3b;
+    color-scheme: dark;
+  }
+}

@@ -1,21 +1,39 @@
-:root {
-  --bg: #fbfaf8;
-  --fg: #1f1d1a;
-  --muted: #6f6a63;
-  --border: #e4e0da;
-  --accent: #d9432f;
-  color-scheme: light dark;
-  font-family: "Segoe UI Variable", "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
+@import "tailwindcss";
+@import "./styles/tokens.css";
+
+/* 토큰을 Tailwind 유틸리티로 노출합니다: bg-bg, text-text-muted, border-border ... */
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-border: var(--border);
+  --color-divider: var(--divider);
+  --color-text: var(--text);
+  --color-text-muted: var(--text-muted);
+  --color-placeholder: var(--placeholder);
+  --color-tomato: var(--tomato);
+  --color-tomato-text: var(--tomato-text);
+  --color-tomato-soft: var(--tomato-soft);
+  --color-on-tomato: var(--on-tomato);
+  --color-leaf: var(--leaf);
+  --font-sans: var(--font-sans);
+  --font-wordmark: var(--font-wordmark);
+  --ease-out: var(--ease-out);
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #1d1c1a;
-    --fg: #ecebe8;
-    --muted: #a19c94;
-    --border: #34322f;
-    --accent: #ef6a55;
-  }
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
 }
-* { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); }
-body { border: 1px solid var(--border); overflow: hidden; user-select: none; }
+
+:focus-visible {
+  outline: 2px solid var(--tomato);
+  outline-offset: 2px;
+}
