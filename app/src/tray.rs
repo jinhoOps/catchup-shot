@@ -3,7 +3,10 @@
 //! - 대기 "빈 접시": 흰 접시 + rim. 작업 표시줄이 밝으면 접시에 Soil 윤곽을 두른 `-light` 벌을 씁니다.
 //! - 새 스크린샷 "접시에 올라옴": 접시에 토마토가 올라오고, 고리 한 줄이 600ms 동안 한 번 퍼집니다
 //!   (100ms × 6프레임). 밝은 작업 표시줄용 벌이 따로 있습니다.
-//!   30초 뒤 또는 [`acknowledge`]하면 대기로 돌아갑니다. 반복해서 깜빡이지 않습니다.
+//!   30초 뒤 또는 [`acknowledge`]하면 대기(또는 읽는 중)로 돌아갑니다. 반복해서 깜빡이지 않습니다.
+//! - 글자 읽는 중: 대기 모양 + 안쪽 고리에 Tomato 진행률 호(10% 단위로 미리 그린 11장). OCR 회차에 남은
+//!   스크린샷이 [`READING_MIN`]장 이상일 때 나타나 회차가 끝날 때까지 유지합니다. 새 스크린샷 한 장마다
+//!   깜빡이지 않게 하려는 것입니다. 새 스크린샷 상태가 우선이고, 그 상태가 끝나면 읽는 중으로 돌아옵니다.
 //!
 //! 아이콘 PNG는 `tools/make_icons.py`가 만들고 `include_bytes!`로 넣습니다.
 //! 아이콘을 바꾸는 일은 모두 메인 스레드에서, 세대(generation)가 그대로일 때만 합니다.
@@ -13,6 +16,7 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use catchup_core::IndexProgress;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -30,7 +34,14 @@ const MENU_QUIT: &str = "종료";
 fn tooltip_new(count: u32) -> String {
     format!("{TOOLTIP_IDLE} — 새 스크린샷 {count}개")
 }
-// TODO(M3): "글자 읽는 중 120/340", TODO(M4): "쉬는 중" 상태와 툴팁.
+/// 글자 읽는 중 툴팁.
+fn tooltip_reading(progress: IndexProgress) -> String {
+    format!(
+        "{TOOLTIP_IDLE} — 글자 읽는 중 {}/{}",
+        progress.done, progress.total
+    )
+}
+// TODO(M4): "쉬는 중" 상태와 툴팁.
 
 pub const TRAY_ID: &str = "main";
 
@@ -38,6 +49,8 @@ pub const TRAY_ID: &str = "main";
 const PULSE_FRAME: Duration = Duration::from_millis(100);
 /// 새 스크린샷 상태를 유지하는 시간(알림 시점부터).
 const NEW_HOLD: Duration = Duration::from_secs(30);
+/// 읽는 중 아이콘을 띄우기 시작하는 남은 장 수. 이보다 적으면(예: 새 스크린샷 한 장) 띄우지 않습니다.
+const READING_MIN: u32 = 5;
 
 // --- 아이콘 PNG ------------------------------------------------------------------------
 /// 준비된 픽셀 크기. 트레이는 어느 배율에서든 논리 16px로 보입니다.
@@ -46,7 +59,7 @@ const SIZES: [u32; 4] = [16, 20, 24, 32];
 type PngSet = [&'static [u8]; SIZES.len()];
 
 macro_rules! tray_pngs {
-    ($name:literal) => {
+    ($name:expr) => {
         [
             include_bytes!(concat!("../icons/tray/", $name, "-16.png")).as_slice(),
             include_bytes!(concat!("../icons/tray/", $name, "-20.png")).as_slice(),
@@ -78,6 +91,29 @@ static PULSE_LIGHT: [PngSet; 6] = [
 ];
 const PULSE_LEN: usize = PULSE_DARK.len();
 
+macro_rules! reading_pngs {
+    ($theme:literal) => {
+        [
+            tray_pngs!(concat!("reading-", $theme, "-0")),
+            tray_pngs!(concat!("reading-", $theme, "-10")),
+            tray_pngs!(concat!("reading-", $theme, "-20")),
+            tray_pngs!(concat!("reading-", $theme, "-30")),
+            tray_pngs!(concat!("reading-", $theme, "-40")),
+            tray_pngs!(concat!("reading-", $theme, "-50")),
+            tray_pngs!(concat!("reading-", $theme, "-60")),
+            tray_pngs!(concat!("reading-", $theme, "-70")),
+            tray_pngs!(concat!("reading-", $theme, "-80")),
+            tray_pngs!(concat!("reading-", $theme, "-90")),
+            tray_pngs!(concat!("reading-", $theme, "-100")),
+        ]
+    };
+}
+
+/// 읽는 중 진행률 고리. 0%, 10%, …, 100% 11단계.
+static READING_DARK: [PngSet; 11] = reading_pngs!("dark");
+static READING_LIGHT: [PngSet; 11] = reading_pngs!("light");
+const READING_STEPS: usize = READING_DARK.len();
+
 /// 트레이 아이콘 모양.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Look {
@@ -85,6 +121,17 @@ enum Look {
     New,
     /// 퍼짐 모션의 프레임 번호(0부터).
     Pulse(usize),
+    /// 글자 읽는 중. 진행률 단계(0 = 0%, 10 = 100%).
+    Reading(usize),
+}
+
+/// 진행률을 10% 단위 단계로 내림합니다(0..=10).
+fn reading_step(progress: IndexProgress) -> usize {
+    if progress.total == 0 {
+        return 0;
+    }
+    let step = u64::from(progress.done.min(progress.total)) * 10 / u64::from(progress.total);
+    usize::try_from(step).unwrap_or(0).min(READING_STEPS - 1)
 }
 
 /// 화면 배율(1.0 = 100%)에 맞는 [`SIZES`] 위치. 16 @100%, 20 @125%, 24 @150%, 32 @175% 이상.
@@ -102,15 +149,16 @@ fn size_index(scale: f64) -> usize {
 }
 
 fn png(look: Look, taskbar_light: bool, size: usize) -> &'static [u8] {
-    let (idle, new, pulse) = if taskbar_light {
-        (&IDLE_LIGHT, &NEW_LIGHT, &PULSE_LIGHT)
+    let (idle, new, pulse, reading) = if taskbar_light {
+        (&IDLE_LIGHT, &NEW_LIGHT, &PULSE_LIGHT, &READING_LIGHT)
     } else {
-        (&IDLE_DARK, &NEW_DARK, &PULSE_DARK)
+        (&IDLE_DARK, &NEW_DARK, &PULSE_DARK, &READING_DARK)
     };
     let set = match look {
         Look::Idle => idle,
         Look::New => new,
         Look::Pulse(frame) => &pulse[frame.min(PULSE_LEN - 1)],
+        Look::Reading(step) => &reading[step.min(READING_STEPS - 1)],
     };
     set[size.min(SIZES.len() - 1)]
 }
@@ -127,6 +175,7 @@ fn icon(app: &AppHandle, look: Look) -> tauri::Result<Image<'static>> {
 }
 
 /// 알림 뒤에 바꿀 모양과, 그 직전에 기다릴 시간. 첫 프레임(`Pulse(0)`)은 [`notify_new`]가 바로 그립니다.
+/// 마지막 `Idle`은 "새 스크린샷 상태 끝"을 뜻하고, 실제로는 [`Model::rest`] 모양(대기 또는 읽는 중)을 그립니다.
 fn new_timeline() -> Vec<(Duration, Look)> {
     let pulse = PULSE_FRAME * PULSE_LEN as u32;
     (1..PULSE_LEN)
@@ -146,12 +195,17 @@ struct Model {
     generation: u64,
     /// 마지막 acknowledge 뒤로 쌓인 새 스크린샷 수.
     pending: u32,
+    /// 새 스크린샷 상태(모션 + 30초 유지) 중인지. 이동안은 읽는 중 표시를 그리지 않습니다.
+    new_active: bool,
+    /// 트레이에 보여 줄 OCR 진행률. 회차가 충분히 클 때만 채웁니다.
+    reading: Option<IndexProgress>,
 }
 
 impl Model {
     /// 새 스크린샷 알림. 새 세대와 누적 수를 돌려줍니다.
     fn notify(&mut self, added: u32) -> (u64, u32) {
         self.pending = self.pending.saturating_add(added);
+        self.new_active = true;
         self.generation += 1;
         (self.generation, self.pending)
     }
@@ -159,8 +213,45 @@ impl Model {
     /// 사용자가 확인함. 수를 비우고 새 세대를 돌려줍니다.
     fn acknowledge(&mut self) -> u64 {
         self.pending = 0;
+        self.new_active = false;
         self.generation += 1;
         self.generation
+    }
+
+    /// 새 스크린샷 상태가 30초를 다 채웠습니다. 아직 그 세대면 돌아갈 모양을 돌려줍니다.
+    fn finish_new(&mut self, generation: u64) -> Option<(Look, String)> {
+        if !self.is_current(generation) {
+            return None;
+        }
+        self.new_active = false;
+        Some(self.rest())
+    }
+
+    /// 새 스크린샷 상태가 아닐 때의 모양과 툴팁.
+    fn rest(&self) -> (Look, String) {
+        match self.reading {
+            Some(p) => (Look::Reading(reading_step(p)), tooltip_reading(p)),
+            None => (Look::Idle, TOOLTIP_IDLE.to_owned()),
+        }
+    }
+
+    /// OCR 진행률을 반영합니다. 지금 그려야 하면 (세대, 바뀐 아이콘, 툴팁)을 돌려줍니다.
+    /// 아이콘이 그대로면 `None`이라 툴팁만 바꿉니다.
+    fn set_reading(&mut self, progress: IndexProgress) -> Option<(u64, Option<Look>, String)> {
+        let before = self.rest();
+        let remaining = progress.total.saturating_sub(progress.done);
+        self.reading = if remaining == 0 {
+            None
+        } else if self.reading.is_some() || remaining >= READING_MIN {
+            Some(progress)
+        } else {
+            None
+        };
+        let (look, tooltip) = self.rest();
+        if self.new_active || (look, &tooltip) == (before.0, &before.1) {
+            return None;
+        }
+        Some((self.generation, (look != before.0).then_some(look), tooltip))
     }
 
     fn is_current(&self, generation: u64) -> bool {
@@ -204,7 +295,12 @@ pub fn notify_new(app: &AppHandle, added: u32) {
     let (generation, pending) = state.lock().notify(added);
     state.changed.notify_all();
 
-    paint(app, generation, Look::Pulse(0), Some(tooltip_new(pending)));
+    paint(
+        app,
+        generation,
+        Some(Look::Pulse(0)),
+        Some(tooltip_new(pending)),
+    );
 
     let handle = app.clone();
     let spawned = thread::Builder::new()
@@ -215,26 +311,47 @@ pub fn notify_new(app: &AppHandle, added: u32) {
                 if !state.wait_while_current(generation, wait) {
                     return; // 더 새로운 알림이나 확인이 이어받음
                 }
-                let tooltip = (look == Look::Idle).then(|| TOOLTIP_IDLE.to_owned());
-                paint(&handle, generation, look, tooltip);
+                if look == Look::Idle {
+                    // 새 스크린샷 상태 끝: 대기 또는 읽는 중으로 돌아갑니다.
+                    if let Some((rest, tooltip)) = state.lock().finish_new(generation) {
+                        paint(&handle, generation, Some(rest), Some(tooltip));
+                    }
+                } else {
+                    paint(&handle, generation, Some(look), None);
+                }
             }
         });
     if let Err(err) = spawned {
         tracing::warn!(%err, "failed to start tray pulse timer");
-        paint(app, generation, Look::New, None);
+        paint(app, generation, Some(Look::New), None);
     }
 }
 
-/// 사용자가 새 스크린샷을 봤습니다. 바로 대기 아이콘으로 돌리고 누적 수를 비웁니다.
+/// 사용자가 새 스크린샷을 봤습니다. 바로 대기(또는 읽는 중) 아이콘으로 돌리고 누적 수를 비웁니다.
 pub fn acknowledge(app: &AppHandle) {
     let state = app.state::<TrayState>();
-    let generation = state.lock().acknowledge();
+    let (generation, (look, tooltip)) = {
+        let mut model = state.lock();
+        (model.acknowledge(), model.rest())
+    };
     state.changed.notify_all();
-    paint(app, generation, Look::Idle, Some(TOOLTIP_IDLE.to_owned()));
+    paint(app, generation, Some(look), Some(tooltip));
+}
+
+/// OCR 진행률(`index:progress`)을 트레이에 반영합니다. 새 스크린샷 상태 중이면 기억만 해 두고,
+/// 그 상태가 끝날 때 반영합니다. 아이콘은 10% 단계가 바뀔 때만 바꿉니다.
+pub fn reading(app: &AppHandle, progress: IndexProgress) {
+    let Some(state) = app.try_state::<TrayState>() else {
+        return;
+    };
+    let change = state.lock().set_reading(progress);
+    if let Some((generation, look, tooltip)) = change {
+        paint(app, generation, look, Some(tooltip));
+    }
 }
 
 /// 메인 스레드에서, `generation`이 아직 현재일 때만 아이콘(과 툴팁)을 바꿉니다.
-fn paint(app: &AppHandle, generation: u64, look: Look, tooltip: Option<String>) {
+fn paint(app: &AppHandle, generation: u64, look: Option<Look>, tooltip: Option<String>) {
     let handle = app.clone();
     let queued = app.run_on_main_thread(move || {
         if !handle.state::<TrayState>().lock().is_current(generation) {
@@ -243,13 +360,15 @@ fn paint(app: &AppHandle, generation: u64, look: Look, tooltip: Option<String>) 
         let Some(tray) = handle.tray_by_id(TRAY_ID) else {
             return;
         };
-        match icon(&handle, look) {
-            Ok(image) => {
-                if let Err(err) = tray.set_icon(Some(image)) {
-                    tracing::warn!(%err, ?look, "failed to set tray icon");
+        if let Some(look) = look {
+            match icon(&handle, look) {
+                Ok(image) => {
+                    if let Err(err) = tray.set_icon(Some(image)) {
+                        tracing::warn!(%err, ?look, "failed to set tray icon");
+                    }
                 }
+                Err(err) => tracing::warn!(%err, ?look, "failed to decode tray icon"),
             }
-            Err(err) => tracing::warn!(%err, ?look, "failed to decode tray icon"),
         }
         if let Some(text) = tooltip
             && let Err(err) = tray.set_tooltip(Some(text))
@@ -362,6 +481,103 @@ mod tests {
         assert!(!m.is_current(second));
     }
 
+    fn p(done: u32, total: u32) -> IndexProgress {
+        IndexProgress { done, total }
+    }
+
+    #[test]
+    fn reading_tooltip_and_steps() {
+        assert_eq!(
+            tooltip_reading(p(120, 340)),
+            "Catchup — 글자 읽는 중 120/340"
+        );
+        assert_eq!(reading_step(p(0, 340)), 0);
+        assert_eq!(reading_step(p(33, 340)), 0);
+        assert_eq!(reading_step(p(34, 340)), 1);
+        assert_eq!(reading_step(p(120, 340)), 3);
+        assert_eq!(reading_step(p(339, 340)), 9);
+        assert_eq!(reading_step(p(340, 340)), 10);
+        // 이상한 값도 범위 안
+        assert_eq!(reading_step(p(5, 0)), 0);
+        assert_eq!(reading_step(p(500, 340)), 10);
+        assert_eq!(reading_step(p(u32::MAX, u32::MAX)), 10);
+    }
+
+    #[test]
+    fn small_runs_do_not_show_reading() {
+        let mut m = Model::default();
+        // 새 스크린샷 한 장(알림이 끝난 뒤 OCR)
+        assert_eq!(m.set_reading(p(0, 1)), None);
+        assert_eq!(m.set_reading(p(1, 1)), None);
+        assert_eq!(m.set_reading(p(0, 4)), None);
+        assert_eq!(m.rest().0, Look::Idle);
+    }
+
+    #[test]
+    fn big_run_shows_progress_until_done() {
+        let mut m = Model::default();
+        let g = m.generation;
+        assert_eq!(
+            m.set_reading(p(0, 340)),
+            Some((
+                g,
+                Some(Look::Reading(0)),
+                "Catchup — 글자 읽는 중 0/340".into()
+            ))
+        );
+        // 같은 10% 단계면 툴팁만
+        assert_eq!(
+            m.set_reading(p(10, 340)),
+            Some((g, None, "Catchup — 글자 읽는 중 10/340".into()))
+        );
+        assert_eq!(
+            m.set_reading(p(120, 340)).unwrap().1,
+            Some(Look::Reading(3))
+        );
+        // 끝에 가까워 남은 수가 적어도 회차가 끝날 때까지 유지
+        assert_eq!(
+            m.set_reading(p(338, 340)).unwrap().1,
+            Some(Look::Reading(9))
+        );
+        assert_eq!(
+            m.set_reading(p(340, 340)),
+            Some((g, Some(Look::Idle), TOOLTIP_IDLE.into()))
+        );
+        assert_eq!(m.rest().0, Look::Idle);
+        // 회차 중에 늘어난 total로 문턱을 넘으면 그때부터 보입니다.
+        assert_eq!(m.set_reading(p(0, 2)), None);
+        assert_eq!(m.set_reading(p(1, 7)).unwrap().1, Some(Look::Reading(1)));
+    }
+
+    #[test]
+    fn new_screenshot_takes_precedence_over_reading() {
+        let mut m = Model::default();
+        m.set_reading(p(0, 100));
+        let (g, _) = m.notify(1);
+        // 새 스크린샷 상태 중에는 그리지 않고 기억만
+        assert_eq!(m.set_reading(p(50, 100)), None);
+        // 30초가 지나면 읽는 중으로 돌아감
+        assert_eq!(
+            m.finish_new(g),
+            Some((Look::Reading(5), "Catchup — 글자 읽는 중 50/100".into()))
+        );
+        assert!(m.set_reading(p(60, 100)).is_some());
+
+        // 확인해도 읽는 중으로
+        m.notify(1);
+        m.acknowledge();
+        assert_eq!(m.rest().0, Look::Reading(6));
+
+        // 밀려난 세대의 되돌리기는 무시
+        let (old, _) = m.notify(1);
+        m.notify(1);
+        assert_eq!(m.finish_new(old), None);
+        assert!(m.new_active);
+        // 읽기가 끝난 뒤 새 스크린샷 상태가 끝나면 대기로
+        m.set_reading(p(100, 100));
+        assert_eq!(m.finish_new(m.generation).unwrap().0, Look::Idle);
+    }
+
     #[test]
     fn notify_count_saturates() {
         let mut m = Model::default();
@@ -408,6 +624,7 @@ mod tests {
     fn embedded_pngs_decode_at_their_size() {
         let mut sets: Vec<&PngSet> = vec![&IDLE_DARK, &IDLE_LIGHT, &NEW_DARK, &NEW_LIGHT];
         sets.extend(PULSE_DARK.iter().chain(PULSE_LIGHT.iter()));
+        sets.extend(READING_DARK.iter().chain(READING_LIGHT.iter()));
         for set in sets {
             for (bytes, &size) in set.iter().zip(SIZES.iter()) {
                 let image = Image::from_bytes(bytes).expect("embedded PNG decodes");
@@ -429,6 +646,18 @@ mod tests {
         assert!(std::ptr::eq(
             png(Look::Pulse(2), true, 2),
             PULSE_LIGHT[2][2]
+        ));
+        assert!(std::ptr::eq(
+            png(Look::Reading(3), false, 0),
+            READING_DARK[3][0]
+        ));
+        assert!(std::ptr::eq(
+            png(Look::Reading(10), true, 3),
+            READING_LIGHT[10][3]
+        ));
+        assert!(std::ptr::eq(
+            png(Look::Reading(42), true, 1),
+            READING_LIGHT[10][1]
         ));
         // 범위를 넘으면 끝 값으로
         assert!(std::ptr::eq(

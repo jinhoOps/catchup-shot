@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod ocr_queue;
 mod pipeline;
 mod popup;
 mod settings;
@@ -28,6 +29,7 @@ fn main() {
         .manage(tray::TrayState::default())
         .invoke_handler(tauri::generate_handler![
             commands::list_shots,
+            commands::search,
             commands::start_drag,
             commands::copy_png,
             commands::reveal,
@@ -48,8 +50,12 @@ fn main() {
             let settings = settings::load(&storage.settings_path);
             let folders = storage::watch_folders(handle, &settings)?;
             app.manage(settings::SettingsState::new(settings));
+            // OCR 워커가 먼저 떠 있어야 파이프라인이 새 스크린샷마다 깨울 수 있습니다.
+            let ocr = ocr_queue::spawn(handle.clone(), storage.index.clone())?;
+            app.manage(ocr.clone());
             let pipeline = pipeline::spawn(
                 handle.clone(),
+                ocr,
                 storage.index.clone(),
                 storage.thumbs_dir.clone(),
                 folders,

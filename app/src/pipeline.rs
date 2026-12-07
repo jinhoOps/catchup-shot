@@ -1,4 +1,4 @@
-//! 신규 파일 처리: 감시 이벤트 → 색인 → 썸네일 → UI 이벤트.
+//! 신규 파일 처리: 감시 이벤트 → 색인 → 썸네일 → UI 이벤트 → OCR 워커 깨움.
 //!
 //! 전용 스레드 하나에서 순서대로 처리합니다. 시작할 때는 감시를 먼저 켜고 기존 파일을 백필하므로,
 //! 백필 중에 찍은 스크린샷도 놓치지 않습니다(이미 색인된 파일은 건너뜁니다).
@@ -6,6 +6,9 @@
 //! 설정에서 감시 폴더가 바뀌면 [`PipelineHandle::reconfigure`]로 같은 스레드에 알립니다. 스레드는 새 목록으로
 //! 감시자를 다시 만들고, 새 폴더를 (알림 없이) 백필하고, 뺀 폴더의 색인 행과 썸네일 캐시를 지웁니다.
 //! 원본 파일은 건드리지 않습니다.
+//!
+//! `index:progress`는 OCR 진행률만 뜻합니다(CLAUDE.md §5). 백필은 진행률을 보내지 않고, 새로 색인한
+//! 스크린샷마다 OCR 워커를 깨웁니다([`crate::ocr_queue`]).
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -17,16 +20,13 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
-use catchup_core::{
-    IndexProgress, ShotDto, ShotRemoved, ShotSource, events, normalize_path, path_key,
-};
+use catchup_core::{ShotDto, ShotRemoved, ShotSource, events, normalize_path, path_key};
 use catchup_imaging::{self as imaging, THUMB_MAX_EDGE};
 use catchup_index::{Cursor, Index, NewShot, Shot};
 use catchup_watcher::{ShotWatcher, WatchEvent, is_watched_image};
 use tauri::{AppHandle, Emitter};
 
-/// 백필 진행률 이벤트를 몇 장마다 보낼지.
-const PROGRESS_EVERY: usize = 20;
+use crate::ocr_queue::OcrHandle;
 
 /// 뺀 폴더의 행을 찾을 때 한 번에 읽는 개수.
 const SCAN_PAGE: u32 = 500;
@@ -56,6 +56,7 @@ impl PipelineHandle {
 /// 파이프라인 스레드를 띄웁니다. 스레드는 앱이 끝날 때까지 돕니다.
 pub fn spawn(
     app: AppHandle,
+    ocr: OcrHandle,
     index: Arc<Index>,
     thumbs_dir: PathBuf,
     folders: Vec<PathBuf>,
@@ -66,7 +67,7 @@ pub fn spawn(
         .name("catchup-pipeline".into())
         .spawn(move || {
             let pipeline = Pipeline {
-                sink: Box::new(TauriSink(app)),
+                sink: Box::new(TauriSink { app, ocr }),
                 index,
                 thumbs_dir,
                 folder_ids: HashMap::new(),
@@ -81,28 +82,32 @@ pub fn spawn(
 pub trait EventSink: Send {
     fn emit_shot(&self, event: &str, shot: &ShotDto);
     fn emit_removed(&self, removed: ShotRemoved);
-    fn emit_progress(&self, progress: IndexProgress);
+    /// 새 스크린샷을 색인했습니다(백필 포함, 썸네일 뒤). OCR 워커를 깨웁니다.
+    fn shot_indexed(&self);
     /// 감시 중에 새 스크린샷이 들어왔습니다(백필은 제외). 트레이 아이콘을 바꾸고 미니 팝업을 띄웁니다.
     fn notify_new(&self, shot: &ShotDto);
 }
 
-struct TauriSink(AppHandle);
+struct TauriSink {
+    app: AppHandle,
+    ocr: OcrHandle,
+}
 
 impl EventSink for TauriSink {
     fn emit_shot(&self, event: &str, shot: &ShotDto) {
-        if let Err(err) = self.0.emit(event, shot) {
+        if let Err(err) = self.app.emit(event, shot) {
             tracing::warn!(%err, event, "failed to emit");
         }
     }
     fn emit_removed(&self, removed: ShotRemoved) {
-        let _ = self.0.emit(events::SHOT_REMOVED, removed);
+        let _ = self.app.emit(events::SHOT_REMOVED, removed);
     }
-    fn emit_progress(&self, progress: IndexProgress) {
-        let _ = self.0.emit(events::INDEX_PROGRESS, progress);
+    fn shot_indexed(&self) {
+        self.ocr.wake();
     }
     fn notify_new(&self, shot: &ShotDto) {
-        crate::tray::notify_new(&self.0, 1);
-        crate::popup::show(&self.0, shot);
+        crate::tray::notify_new(&self.app, 1);
+        crate::popup::show(&self.app, shot);
     }
 }
 
@@ -296,16 +301,9 @@ impl Pipeline {
         files.sort_by_key(|(_, t)| Reverse(*t));
 
         let total = files.len();
-        for (i, (path, _)) in files.iter().enumerate() {
+        for (path, _) in &files {
             if let Err(err) = self.ingest(path, Origin::Backfill) {
                 tracing::debug!(path = %path.display(), "backfill skipped: {err:#}");
-            }
-            let done = i + 1;
-            if done % PROGRESS_EVERY == 0 || done == total {
-                self.sink.emit_progress(IndexProgress {
-                    done: done as u32,
-                    total: total as u32,
-                });
             }
         }
         tracing::info!(total, "backfill finished");
@@ -352,6 +350,8 @@ impl Pipeline {
             Ok(shot) => self.sink.emit_shot(events::SHOT_UPDATED, &to_dto(&shot)),
             Err(err) => tracing::warn!("thumbnail failed: {err:#}"),
         }
+        // OCR은 알림·썸네일 뒤에 돌아 1초 예산에 끼어들지 않습니다.
+        self.sink.shot_indexed();
         Ok(())
     }
 
@@ -495,11 +495,8 @@ mod tests {
                 .unwrap()
                 .push(format!("shot:removed {}", removed.id));
         }
-        fn emit_progress(&self, p: IndexProgress) {
-            self.0
-                .lock()
-                .unwrap()
-                .push(format!("index:progress {}/{}", p.done, p.total));
+        fn shot_indexed(&self) {
+            self.0.lock().unwrap().push("ocr:wake".to_owned());
         }
         fn notify_new(&self, shot: &ShotDto) {
             self.0
@@ -545,7 +542,12 @@ mod tests {
 
         assert_eq!(
             log(&rec),
-            vec!["shot:new a.png", "tray:new a.png", "shot:updated a.png"]
+            vec![
+                "shot:new a.png",
+                "tray:new a.png",
+                "shot:updated a.png",
+                "ocr:wake"
+            ]
         );
         let row = p
             .index
@@ -614,16 +616,18 @@ mod tests {
                 "shot:new c.png",
                 "tray:new c.png",
                 "shot:updated c.png",
+                "ocr:wake",
                 "shot:updated d.png",
                 "shot:new e.png",
                 "tray:new e.png",
                 "shot:updated e.png",
+                "ocr:wake",
             ]
         );
     }
 
     #[test]
-    fn backfill_indexes_newest_first_and_reports_progress() {
+    fn backfill_indexes_newest_first_and_wakes_ocr_without_progress() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         let (p, rec) = pipeline(dir);
@@ -639,9 +643,10 @@ mod tests {
             vec![
                 "shot:new new.png",
                 "shot:updated new.png",
+                "ocr:wake",
                 "shot:new old.png",
                 "shot:updated old.png",
-                "index:progress 2/2",
+                "ocr:wake",
             ]
         );
     }
@@ -683,7 +688,7 @@ mod tests {
                 format!("shot:removed {}", row.id),
                 "shot:new b1.png".to_owned(),
                 "shot:updated b1.png".to_owned(),
-                "index:progress 1/1".to_owned(),
+                "ocr:wake".to_owned(),
             ]
         );
         // 행은 지워지고, 원본은 그대로입니다.

@@ -229,6 +229,17 @@ impl Index {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// OCR 대기 중인 스크린샷 수. OCR 진행률의 `total`을 셀 때 씁니다.
+    pub fn count_pending_ocr(&self) -> Result<u64> {
+        let n: i64 = self
+            .conn()
+            .prepare_cached(
+                "SELECT COUNT(*) FROM shots WHERE ocr_status = 0 OR ocr_status IS NULL",
+            )?
+            .query_row([], |r| r.get(0))?;
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
+
     /// 최신순 목록 한 페이지. `(created_at, id)` 키셋 페이지네이션이라 `created_at`이 같은 행도
     /// 빠지거나 겹치지 않습니다. 첫 페이지는 `cursor = None`, 다음 페이지는 받은 `next_cursor`를 넘깁니다.
     pub fn list_shots(&self, cursor: Option<Cursor>, limit: u32) -> Result<Page> {
@@ -271,10 +282,10 @@ impl Index {
         Ok(Page { items, next_cursor })
     }
 
-    /// OCR 텍스트 검색. 결과는 최신순이며 중복이 없습니다.
+    /// OCR 텍스트 검색. 결과에는 중복이 없습니다.
     ///
-    /// 앞뒤 공백을 뺀 질의가 3글자 이상이면 FTS5 구문(phrase) 검색, 1–2글자면 `LIKE` 부분 일치,
-    /// 비어 있으면 빈 결과입니다. 질의의 특수문자는 모두 이스케이프하므로 문법 오류가 나지 않습니다.
+    /// 앞뒤 공백을 뺀 질의가 3글자 이상이면 FTS5 구문(phrase) 검색으로 관련도(`bm25`)순, 같은 점수끼리는
+    /// 최신순입니다(DESIGN.md §6-2). 1–2글자면 `LIKE` 부분 일치로 최신순, 비어 있으면 빈 결과입니다. 질의의 특수문자는 모두 이스케이프하므로 문법 오류가 나지 않습니다.
     pub fn search(&self, query: &str, limit: u32) -> Result<Vec<Shot>> {
         let q = query.trim();
         if q.is_empty() || limit == 0 {
@@ -282,10 +293,12 @@ impl Index {
         }
         let conn = self.conn();
         let shots = if q.chars().count() >= FTS_MIN_CHARS {
+            // bm25()는 작을수록 관련도가 높습니다. 같은 점수면 최신순.
             let mut stmt = conn.prepare_cached(&format!(
                 "SELECT {SHOT_COLUMNS} FROM shots
-                 WHERE id IN (SELECT rowid FROM shots_fts WHERE shots_fts MATCH ?1)
-                 ORDER BY created_at DESC, id DESC
+                 JOIN (SELECT rowid AS fts_id, bm25(shots_fts) AS fts_rank
+                       FROM shots_fts WHERE shots_fts MATCH ?1) ON id = fts_id
+                 ORDER BY fts_rank, created_at DESC, id DESC
                  LIMIT ?2"
             ))?;
             stmt.query_map(params![fts_phrase(q), limit], shot_from_row)?

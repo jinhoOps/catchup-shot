@@ -172,24 +172,42 @@ fn korean_search_fts_and_like() {
 }
 
 #[test]
-fn search_results_are_newest_first_and_limited() {
+fn fts_results_are_ranked_by_relevance_then_newest() {
+    let index = Index::open_in_memory().unwrap();
+    // 한 번만 나오고 긴 글 < 여러 번 나오는 짧은 글. 시간 순서와 반대로 둡니다.
+    let weak = add_with_text(
+        &index,
+        "C:/s/1.png",
+        300,
+        "오늘의 메뉴와 공지사항 그리고 영수증 이야기와 다른 긴 문장들이 이어집니다",
+    );
+    let strong = add_with_text(&index, "C:/s/2.png", 100, "영수증 영수증 영수증");
+    // 같은 텍스트(같은 점수)는 최신순
+    let tie_old = add_with_text(&index, "C:/s/3.png", 150, "영수증 사본");
+    let tie_new = add_with_text(&index, "C:/s/4.png", 200, "영수증 사본");
+
+    assert_eq!(
+        ids(&index.search("영수증", 10).unwrap()),
+        vec![strong.id, tie_new.id, tie_old.id, weak.id]
+    );
+    assert_eq!(
+        ids(&index.search("영수증", 2).unwrap()),
+        vec![strong.id, tie_new.id]
+    );
+}
+
+#[test]
+fn like_results_are_newest_first_and_limited() {
     let index = Index::open_in_memory().unwrap();
     let old = add_with_text(&index, "C:/s/1.png", 100, "영수증 하나");
     let new = add_with_text(&index, "C:/s/2.png", 200, "영수증 영수증 둘");
     let mid = add_with_text(&index, "C:/s/3.png", 150, "또 영수증");
 
     assert_eq!(
-        ids(&index.search("영수증", 10).unwrap()),
-        vec![new.id, mid.id, old.id]
-    );
-    assert_eq!(
         ids(&index.search("영수", 10).unwrap()),
         vec![new.id, mid.id, old.id]
     );
-    assert_eq!(
-        ids(&index.search("영수증", 2).unwrap()),
-        vec![new.id, mid.id]
-    );
+    assert_eq!(ids(&index.search("영수", 2).unwrap()), vec![new.id, mid.id]);
 }
 
 #[test]
@@ -309,10 +327,12 @@ fn pending_ocr_lists_only_pending_newest_first() {
 
     assert_eq!(ids(&index.pending_ocr(10).unwrap()), vec![c.id, a.id]);
     assert_eq!(ids(&index.pending_ocr(1).unwrap()), vec![c.id]);
+    assert_eq!(index.count_pending_ocr().unwrap(), 2);
 
     index.set_ocr(a.id, OcrStatus::Skipped, None).unwrap();
     index.set_ocr(c.id, OcrStatus::Failed, None).unwrap();
     assert!(index.pending_ocr(10).unwrap().is_empty());
+    assert_eq!(index.count_pending_ocr().unwrap(), 0);
     assert_eq!(
         index.get_shot(a.id).unwrap().unwrap().ocr_status,
         OcrStatus::Skipped
