@@ -283,7 +283,7 @@ fn clipboard_image_encodes_png_from_jpeg() {
     let img = clipboard_image(&src).unwrap();
     assert_eq!((img.width, img.height), (40, 30));
     assert_eq!(img.rgba.len(), 40 * 30 * 4);
-    assert!(img.rgba.chunks_exact(4).all(|p| p[3] == 255));
+    assert!(img.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     // PNG는 무손실이므로 디코딩한 JPEG 픽셀과 정확히 같아야 합니다.
     let decoded = decode_png(&img.png).into_rgba8();
     assert_eq!(decoded.dimensions(), (40, 30));
