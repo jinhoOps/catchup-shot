@@ -1,14 +1,14 @@
 -- 0001: 초기 스키마. 컬럼 이름은 설계 문서와 일치해야 합니다.
 CREATE TABLE folders (
   id INTEGER PRIMARY KEY,
-  path TEXT NOT NULL UNIQUE,
+  path TEXT NOT NULL UNIQUE COLLATE NOCASE,  -- Windows 경로는 대소문자 무시
   enabled INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE shots (
   id INTEGER PRIMARY KEY,
   folder_id INTEGER REFERENCES folders(id),
-  path TEXT NOT NULL UNIQUE,
+  path TEXT NOT NULL UNIQUE COLLATE NOCASE,  -- Windows 경로는 대소문자 무시
   source TEXT NOT NULL,            -- 'file' | 'clipboard'
   created_at INTEGER NOT NULL,     -- unix ms
   width INTEGER, height INTEGER,

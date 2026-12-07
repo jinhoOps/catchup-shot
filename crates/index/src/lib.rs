@@ -134,6 +134,17 @@ impl Index {
         Ok(shot)
     }
 
+    /// 경로로 스크린샷 하나를 찾습니다. 경로는 저장할 때와 같은 형태(정규화된 경로)여야 합니다.
+    pub fn find_by_path(&self, path: &Path) -> Result<Option<Shot>> {
+        let path = path_str(path)?;
+        let conn = self.conn();
+        let shot = conn
+            .prepare_cached(&format!("SELECT {SHOT_COLUMNS} FROM shots WHERE path = ?1"))?
+            .query_row([path], shot_from_row)
+            .optional()?;
+        Ok(shot)
+    }
+
     /// 경로로 스크린샷을 지웁니다. 지운 행이 있으면 `true`.
     pub fn remove_by_path(&self, path: &Path) -> Result<bool> {
         let path = path_str(path)?;
@@ -164,9 +175,10 @@ impl Index {
         if !exists {
             return Ok(false);
         }
+        // 대소문자만 바뀐 이름 변경이면 `to`가 NOCASE 비교로 자기 자신과 같으므로 지우지 않습니다.
         let replaced = tx
-            .prepare_cached("DELETE FROM shots WHERE path = ?1")?
-            .execute([to])?;
+            .prepare_cached("DELETE FROM shots WHERE path = ?1 AND NOT (path = ?2)")?
+            .execute([to, from])?;
         if replaced > 0 {
             tracing::debug!(from, to, "rename replaced an indexed shot");
         }

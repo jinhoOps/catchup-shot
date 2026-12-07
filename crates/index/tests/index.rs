@@ -359,3 +359,53 @@ fn fts_index_stays_consistent_after_mutations() {
     )
     .unwrap();
 }
+
+#[test]
+fn find_by_path_returns_row_or_none() {
+    let index = Index::open_in_memory().expect("open");
+    let inserted = index.insert_shot(&shot("/s/a.png", 1)).expect("insert");
+    let found = index
+        .find_by_path(Path::new("/s/a.png"))
+        .expect("find")
+        .expect("row");
+    assert_eq!(found.id, inserted.id);
+    assert!(
+        index
+            .find_by_path(Path::new("/s/missing.png"))
+            .expect("find")
+            .is_none()
+    );
+}
+
+/// Windows 경로는 대소문자를 구분하지 않으므로 DB도 그렇게 비교합니다.
+#[test]
+fn paths_compare_case_insensitively() {
+    let index = Index::open_in_memory().expect("open");
+    let a = index.insert_shot(&shot("/S/Shot.PNG", 1)).expect("insert");
+    let b = index
+        .insert_shot(&shot("/s/shot.png", 2))
+        .expect("insert dup");
+    assert_eq!(a.id, b.id, "case-only duplicate must map to the same row");
+    assert!(
+        index
+            .find_by_path(Path::new("/s/SHOT.png"))
+            .expect("find")
+            .is_some()
+    );
+}
+
+#[test]
+fn case_only_rename_keeps_the_row() {
+    let index = Index::open_in_memory().expect("open");
+    let a = index.insert_shot(&shot("/s/a.png", 1)).expect("insert");
+    assert!(
+        index
+            .rename_path(Path::new("/s/a.png"), Path::new("/s/A.png"))
+            .expect("rename")
+    );
+    let row = index
+        .get_shot(a.id)
+        .expect("get")
+        .expect("row still exists");
+    assert_eq!(row.path, PathBuf::from("/s/A.png"));
+}
