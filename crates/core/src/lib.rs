@@ -86,6 +86,57 @@ pub fn is_new(created_at: i64, used_at: Option<i64>, now_ms: i64) -> bool {
     used_at.is_none() && now_ms.saturating_sub(created_at) < NEW_WINDOW_MS
 }
 
+/// 검색 결과 카드에 보여 줄 OCR 문구 한 줄(DESIGN.md §6-2)을 고릅니다.
+///
+/// `text`에서 `query`를 대소문자 없이 포함하는 첫 줄을 찾고, 일치 부분을 둘러싼 약 `max_chars`글자를
+/// 돌려줍니다. 글자(`char`) 단위로 자르므로 UTF-8 코드 포인트가 갈라지지 않고, 잘린 쪽에는 `…`를 붙입니다
+/// (`…`는 `max_chars`에 세지 않습니다). 카드는 한 줄 말줄임이라 일치 부분이 앞쪽에 오도록, 남는 글자의
+/// 1/3 정도만 앞 문맥으로 씁니다. 질의가 비었거나 어느 줄에도 없으면 `None`입니다.
+pub fn snippet(text: &str, query: &str, max_chars: usize) -> Option<String> {
+    let needle: Vec<char> = query.trim().chars().flat_map(char::to_lowercase).collect();
+    if needle.is_empty() || max_chars == 0 {
+        return None;
+    }
+    text.split(['\n', '\r']).find_map(|line| {
+        let chars: Vec<char> = line.trim().chars().collect();
+        let (start, len) = find_folded(&chars, &needle)?;
+        let room = max_chars.saturating_sub(len);
+        let mut from = start.saturating_sub(room / 3);
+        let to = (from + max_chars.max(len)).min(chars.len());
+        // 줄 끝에 닿았으면 남는 칸만큼 앞 문맥을 더 보여 줍니다.
+        from = from.min(to.saturating_sub(max_chars.max(len)));
+        let mut out = String::new();
+        if from > 0 {
+            out.push('…');
+        }
+        out.extend(&chars[from..to]);
+        if to < chars.len() {
+            out.push('…');
+        }
+        Some(out)
+    })
+}
+
+/// `hay`에서 소문자로 바꾼 `needle`과 같은 첫 구간의 (시작, 길이)를 원래 글자 단위로 찾습니다.
+/// 소문자로 바꾸면 글자 수가 달라지는 문자(예: `İ`)도 있어 시작점마다 원래 글자를 늘려 가며 비교합니다.
+fn find_folded(hay: &[char], needle: &[char]) -> Option<(usize, usize)> {
+    (0..hay.len()).find_map(|start| {
+        let mut folded = 0;
+        for (len, ch) in hay[start..].iter().enumerate() {
+            for lower in ch.to_lowercase() {
+                if needle.get(folded) != Some(&lower) {
+                    return None;
+                }
+                folded += 1;
+            }
+            if folded == needle.len() {
+                return Some((start, len + 1));
+            }
+        }
+        None
+    })
+}
+
 /// 설정 창에 보여 줄 감시 폴더 하나(`get_watch_folders`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -263,6 +314,86 @@ mod tests {
             serde_json::from_str::<ShotSource>(r#""file""#).unwrap(),
             ShotSource::File
         );
+    }
+
+    #[test]
+    fn snippet_picks_the_first_matching_line() {
+        let text = "주문 내역\n결제 완료되었습니다\n결제 완료 영수증";
+        assert_eq!(
+            snippet(text, "결제 완료", 40).as_deref(),
+            Some("결제 완료되었습니다")
+        );
+        assert_eq!(
+            snippet(text, "  영수증 ", 40).as_deref(),
+            Some("결제 완료 영수증")
+        );
+        assert_eq!(
+            snippet("a\r\nb hit\r\n", "hit", 40).as_deref(),
+            Some("b hit")
+        );
+    }
+
+    #[test]
+    fn snippet_cuts_around_the_match_with_ellipses() {
+        let line = "가나다라마바사아자차카타파하".repeat(4); // 56글자
+        let text = format!("{line}결제완료{line}");
+        let s = snippet(&text, "결제완료", 16).unwrap();
+        assert!(s.starts_with('…') && s.ends_with('…'));
+        let body: String = s.trim_matches('…').to_owned();
+        assert_eq!(body.chars().count(), 16);
+        // 남는 12칸의 1/3(4글자)이 앞 문맥
+        assert_eq!(body.chars().position(|c| c == '결'), Some(4));
+    }
+
+    #[test]
+    fn snippet_at_line_start_and_end() {
+        let text = "Total amount due 42,000 KRW please pay";
+        // 줄 맨 앞: 앞 말줄임 없음
+        assert_eq!(snippet(text, "total", 10).as_deref(), Some("Total amou…"));
+        // 줄 맨 끝: 뒤 말줄임 없이 남는 칸을 앞 문맥으로
+        assert_eq!(snippet(text, "pay", 10).as_deref(), Some("…please pay"));
+        // 줄이 짧으면 그대로
+        assert_eq!(snippet("pay now", "PAY", 40).as_deref(), Some("pay now"));
+    }
+
+    #[test]
+    fn snippet_ignores_case_and_handles_japanese() {
+        assert_eq!(
+            snippet("Invoice PAID in full", "paid", 40).as_deref(),
+            Some("Invoice PAID in full")
+        );
+        assert_eq!(
+            snippet(
+                "お支払いが完了しました。ありがとうございます",
+                "完了しました",
+                8
+            )
+            .as_deref(),
+            Some("…完了しました。あ…")
+        );
+        // 소문자로 바꾸면 길어지는 글자도 원래 글자 단위로 자릅니다.
+        assert_eq!(
+            snippet("x\u{130}y", "i\u{307}", 40).as_deref(),
+            Some("x\u{130}y")
+        );
+    }
+
+    #[test]
+    fn snippet_query_longer_than_window_keeps_whole_match() {
+        assert_eq!(
+            snippet("앞 영수증번호 뒤", "영수증번호", 3).as_deref(),
+            Some("…영수증번호…")
+        );
+    }
+
+    #[test]
+    fn snippet_without_match_is_none() {
+        assert_eq!(snippet("결제 완료", "배송", 40), None);
+        assert_eq!(snippet("결제\n완료", "결제 완료", 40), None); // 줄을 넘는 일치는 없음
+        assert_eq!(snippet("abc", "", 40), None);
+        assert_eq!(snippet("abc", "   ", 40), None);
+        assert_eq!(snippet("", "a", 40), None);
+        assert_eq!(snippet("abc", "a", 0), None);
     }
 
     #[test]
