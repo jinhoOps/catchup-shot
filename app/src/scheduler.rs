@@ -255,6 +255,8 @@ mod tests {
         );
     }
 
+    // `parse_forced`는 디버그 빌드에만 있어 `cargo test --release`에서는 이 테스트도 빠집니다.
+    #[cfg(debug_assertions)]
     #[test]
     fn forced_values_map_to_each_policy() {
         let policy = |v: &str| parse_forced(v).map(|s| PowerPolicy::decide(&s, true));
