@@ -65,6 +65,8 @@ pub struct WatchOptions {
     pub stable_interval: Duration,
     /// 쓰기 완료를 기다리는 최대 시간. 넘으면 로그만 남기고 포기합니다.
     pub complete_timeout: Duration,
+    /// 하위 폴더까지 재귀로 감시할지.
+    pub recursive: bool,
 }
 
 impl Default for WatchOptions {
@@ -73,6 +75,7 @@ impl Default for WatchOptions {
             debounce: Duration::from_millis(200),
             stable_interval: Duration::from_millis(300),
             complete_timeout: Duration::from_secs(10),
+            recursive: false,
         }
     }
 }
@@ -152,9 +155,14 @@ impl ShotWatcher {
             },
         )?;
 
+        let mode = if options.recursive {
+            RecursiveMode::Recursive
+        } else {
+            RecursiveMode::NonRecursive
+        };
         for folder in folders {
-            debouncer.watch(folder, RecursiveMode::NonRecursive)?;
-            tracing::debug!(folder = %folder.display(), "폴더 감시 시작");
+            debouncer.watch(folder, mode)?;
+            tracing::debug!(folder = %folder.display(), recursive = options.recursive, "폴더 감시 시작");
         }
         watcher.debouncer = Some(debouncer);
         Ok(watcher)

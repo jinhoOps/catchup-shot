@@ -1,0 +1,303 @@
+//! 스크린샷 날짜 폴더 자동 정리 및 기존 스크린샷 일괄 정리.
+//!
+//! 연결된 폴더 맨 위(직접 자식)에 있는 스크린샷 파일을 만든 날짜 서식(`yyyy-MM-dd` 등) 하위 폴더로
+//! 옮깁니다. 이름이 겹치면 덮어쓰지 않고 ` (2)` 등을 붙여 보존하며, `ConversionGate`로 감시 이벤트를
+//! 잠시 붙잡아 DB 행(OCR 텍스트·사용 시각 포함)과 썸네일이 끊기지 않게 유지합니다.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use catchup_core::{OrganizeResultDto, ShotSource, normalize_path, path_key, same_path};
+use catchup_index::{Cursor, Index, Shot};
+use chrono::{Datelike, Local, TimeZone, Timelike};
+
+use crate::webp_gate::ConversionGate;
+
+const SCAN_PAGE: u32 = 500;
+const MAX_COLLISION_ATTEMPTS: u32 = 10_000;
+
+/// `path`의 바로 위 부모가 `dir`과 같은 경로인지(대소문자·끝 구분자 무시).
+pub fn is_direct_child_of(path: &Path, dir: &Path) -> bool {
+    path.parent().is_some_and(|parent| same_path(parent, dir))
+}
+
+/// `path`가 `dir`의 엄격한 하위(자기 자신 제외)에 속하는지.
+/// `C:\foo2\a.png`가 `C:\foo`와 접두어만으로 겹치지 않도록 구분자 경계를 확인합니다.
+pub fn is_under_dir(path: &Path, dir: &Path) -> bool {
+    let p = path_key(path);
+    let d = path_key(dir);
+    if p == d {
+        return false;
+    }
+    if d.ends_with(['\\', '/']) {
+        p.starts_with(&d)
+    } else {
+        p.starts_with(&d) && matches!(p.as_bytes().get(d.len()), Some(b'\\' | b'/'))
+    }
+}
+
+/// 대상 폴더에 같은 이름이 이미 있으면 덮어쓰지 않고 `이름 (2).확장자` 같은 빈 경로를 돌려줍니다.
+pub fn unique_target_path(target_dir: &Path, file_name: &OsStr) -> PathBuf {
+    let first = normalize_path(&target_dir.join(file_name));
+    if fs::symlink_metadata(&first).is_err() {
+        return first;
+    }
+    let name_path = Path::new(file_name);
+    let stem = name_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "screenshot".to_owned());
+    let ext = name_path
+        .extension()
+        .map(|e| e.to_string_lossy().into_owned())
+        .filter(|e| !e.is_empty());
+
+    for n in 2..=MAX_COLLISION_ATTEMPTS {
+        let candidate_name = match &ext {
+            Some(ext) => format!("{stem} ({n}).{ext}"),
+            None => format!("{stem} ({n})"),
+        };
+        let candidate = normalize_path(&target_dir.join(candidate_name));
+        if fs::symlink_metadata(&candidate).is_err() {
+            return candidate;
+        }
+    }
+    first
+}
+
+/// `src` 파일을 `root_folder` 아래 날짜 형식 하위 폴더로 옮기고 이동한 정규화 경로를 돌려줍니다.
+pub fn move_into_date_folder(
+    src: &Path,
+    root_folder: &Path,
+    created_at_ms: i64,
+    format: &str,
+    gate: &ConversionGate,
+    on_release: &dyn Fn(),
+) -> anyhow::Result<PathBuf> {
+    let file_name = src.file_name().context("파일 이름이 없어요")?;
+    let dt = Local
+        .timestamp_millis_opt(created_at_ms)
+        .single()
+        .unwrap_or_else(Local::now);
+    let subpath = catchup_core::format_date_subpath(
+        format,
+        dt.year(),
+        dt.month(),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+    )
+    .map_err(anyhow::Error::msg)?;
+    let target_dir = normalize_path(&root_folder.join(subpath));
+    fs::create_dir_all(&target_dir).context("날짜 폴더를 만들 수 없어요")?;
+    let dst = unique_target_path(&target_dir, file_name);
+
+    let _hold = gate.hold(&[src, &dst], on_release);
+    fs::rename(src, &dst).with_context(|| format!("파일을 옮기지 못했어요: {}", src.display()))?;
+    Ok(dst)
+}
+
+fn find_unorganized(
+    index: &Index,
+    user_folders: &[PathBuf],
+    implicit_folder: Option<&Path>,
+) -> anyhow::Result<Vec<(Shot, PathBuf)>> {
+    let mut out = Vec::new();
+    let mut cursor: Option<Cursor> = None;
+    loop {
+        let page = index.list_shots(cursor, SCAN_PAGE)?;
+        for shot in page.items {
+            if shot.source != ShotSource::File {
+                continue;
+            }
+            if implicit_folder
+                .is_some_and(|imp| same_path(&shot.path, imp) || is_under_dir(&shot.path, imp))
+            {
+                continue;
+            }
+            let Some(root) = user_folders
+                .iter()
+                .find(|dir| is_direct_child_of(&shot.path, dir))
+            else {
+                continue;
+            };
+            if shot.path.is_file() {
+                out.push((shot, root.clone()));
+            }
+        }
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    Ok(out)
+}
+
+/// 연결된 폴더 맨 위(하위 폴더 바깥)에 정리되지 않고 남은 스크린샷 수를 셉니다.
+pub fn count_unorganized(
+    index: &Index,
+    user_folders: &[PathBuf],
+    implicit_folder: Option<&Path>,
+) -> anyhow::Result<u32> {
+    let found = find_unorganized(index, user_folders, implicit_folder)?;
+    Ok(u32::try_from(found.len()).unwrap_or(u32::MAX))
+}
+
+/// 폴더 맨 위에 남은 스크린샷들을 날짜 하위 폴더로 한꺼번에 옮기고 DB 경로를 갱신합니다.
+pub fn organize_existing(
+    index: &Index,
+    gate: &ConversionGate,
+    user_folders: &[PathBuf],
+    implicit_folder: Option<&Path>,
+    format: &str,
+    mut on_updated: impl FnMut(&Shot),
+    on_release: &dyn Fn(),
+) -> anyhow::Result<OrganizeResultDto> {
+    let canon = catchup_core::validate_date_folder_format(format).map_err(anyhow::Error::msg)?;
+    let targets = find_unorganized(index, user_folders, implicit_folder)?;
+    let mut moved = 0u32;
+    let mut failed = 0u32;
+
+    for (shot, root) in targets {
+        if gate.is_held(&shot.path) {
+            failed = failed.saturating_add(1);
+            continue;
+        }
+        let dst = match move_into_date_folder(
+            &shot.path,
+            &root,
+            shot.created_at,
+            &canon,
+            gate,
+            on_release,
+        ) {
+            Ok(dst) => dst,
+            Err(err) => {
+                tracing::warn!(
+                    id = shot.id,
+                    "failed to move screenshot to date folder: {err:#}"
+                );
+                failed = failed.saturating_add(1);
+                continue;
+            }
+        };
+        match index.rename_path(&shot.path, &dst) {
+            Ok(_) => {
+                moved = moved.saturating_add(1);
+                if let Ok(Some(updated)) = index.find_by_path(&dst) {
+                    on_updated(&updated);
+                }
+            }
+            Err(err) => {
+                tracing::warn!(id = shot.id, %err, "failed to update organized screenshot path in db");
+                failed = failed.saturating_add(1);
+            }
+        }
+    }
+
+    Ok(OrganizeResultDto { moved, failed })
+}
+
+#[cfg(test)]
+mod tests {
+    use catchup_index::{NewShot, OcrStatus};
+
+    use super::*;
+
+    #[test]
+    fn direct_child_and_under_dir_checks_respect_boundaries() {
+        let root = normalize_path(Path::new("/shots"));
+        let sibling = normalize_path(Path::new("/shots2"));
+        assert!(is_direct_child_of(&root.join("a.png"), &root));
+        assert!(!is_direct_child_of(
+            &root.join("2026-12-08").join("a.png"),
+            &root
+        ));
+        assert!(is_under_dir(&root.join("a.png"), &root));
+        assert!(is_under_dir(&root.join("2026-12-08").join("a.png"), &root));
+        assert!(!is_under_dir(&root, &root));
+        assert!(!is_under_dir(&sibling.join("a.png"), &root));
+    }
+
+    #[test]
+    fn move_and_organize_existing_respects_collisions_subfolders_and_catchup_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shots = normalize_path(&tmp.path().join("Screenshots"));
+        let catchup_dir = normalize_path(&shots.join("Catchup"));
+        let already_sub = normalize_path(&shots.join("2026-01-01"));
+        fs::create_dir_all(&shots).unwrap();
+        fs::create_dir_all(&catchup_dir).unwrap();
+        fs::create_dir_all(&already_sub).unwrap();
+
+        let ts = Local
+            .with_ymd_and_hms(2026, 12, 8, 10, 30, 0)
+            .single()
+            .unwrap()
+            .timestamp_millis();
+
+        // 대상 날짜 폴더에 같은 이름이 이미 있어서 (2)로 피해 가야 하는 파일
+        let existing_date_dir = shots.join("2026-12-08");
+        fs::create_dir_all(&existing_date_dir).unwrap();
+        fs::write(existing_date_dir.join("dup.png"), b"old").unwrap();
+
+        let root_file = shots.join("dup.png");
+        fs::write(&root_file, b"new").unwrap();
+        let sub_file = already_sub.join("in_sub.png");
+        fs::write(&sub_file, b"sub").unwrap();
+        let catchup_file = catchup_dir.join("Edited.png");
+        fs::write(&catchup_file, b"edit").unwrap();
+
+        let index = Index::open_in_memory().unwrap();
+        let inserted_root = index
+            .insert_shot(&NewShot::new(root_file.clone(), ShotSource::File, ts))
+            .unwrap();
+        index
+            .set_ocr(inserted_root.id, OcrStatus::Done, Some("보존될 글자"))
+            .unwrap();
+        index
+            .insert_shot(&NewShot::new(sub_file.clone(), ShotSource::File, ts))
+            .unwrap();
+        index
+            .insert_shot(&NewShot::new(catchup_file.clone(), ShotSource::File, ts))
+            .unwrap();
+
+        assert_eq!(
+            count_unorganized(&index, std::slice::from_ref(&shots), Some(&catchup_dir)).unwrap(),
+            1
+        );
+
+        let gate = ConversionGate::default();
+        let mut updated_paths = Vec::new();
+        let res = organize_existing(
+            &index,
+            &gate,
+            std::slice::from_ref(&shots),
+            Some(&catchup_dir),
+            "yyyy-MM-dd",
+            |s| updated_paths.push(s.path.clone()),
+            &|| {},
+        )
+        .unwrap();
+
+        assert_eq!(res.moved, 1);
+        assert_eq!(res.failed, 0);
+        let expected_dst = normalize_path(&existing_date_dir.join("dup (2).png"));
+        assert!(!root_file.exists());
+        assert!(expected_dst.is_file());
+        assert_eq!(fs::read(existing_date_dir.join("dup.png")).unwrap(), b"old");
+        assert!(sub_file.is_file());
+        assert!(catchup_file.is_file());
+        assert_eq!(updated_paths, vec![expected_dst.clone()]);
+
+        let row = index.find_by_path(&expected_dst).unwrap().unwrap();
+        assert_eq!(row.id, inserted_root.id);
+        assert_eq!(row.ocr_text.as_deref(), Some("보존될 글자"));
+        assert_eq!(
+            count_unorganized(&index, std::slice::from_ref(&shots), Some(&catchup_dir)).unwrap(),
+            0
+        );
+    }
+}

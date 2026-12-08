@@ -12,12 +12,12 @@ import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { searchMock } from "../search/mock";
 import { settingsMock } from "../settings/mock";
-import { EVENTS, type Page, type ShotDto } from "../types";
+import { EVENTS, type OcrLine, type Page, type ShotDto } from "../types";
 
 const HOUR = 3_600_000;
 
 /** 실제 커맨드처럼 잠깐 뒤에 끝나게 합니다. */
-const DELAY_MS: Record<string, number> = { copy_png: 150, reveal: 80, start_drag: 0 };
+const DELAY_MS: Record<string, number> = { copy_png: 150, copy_original: 120, reveal: 80, start_drag: 0 };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -44,6 +44,36 @@ function thumb(i: number): string {
     <rect x="16" y="74" width="240" height="10" rx="3" fill="hsl(${hue} 15% 70%)"/>
     <rect x="16" y="92" width="120" height="10" rx="3" fill="hsl(${hue} 15% 70%)"/></svg>`;
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+async function samplePngBuffer(id: number): Promise<ArrayBuffer> {
+  const canvas = document.createElement("canvas");
+  canvas.width = 960;
+  canvas.height = 600;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    ctx.fillStyle = "#FBFAF9";
+    ctx.fillRect(0, 0, 960, 600);
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(48, 48, 864, 504);
+    ctx.strokeStyle = "#EAE5E1";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(48, 48, 864, 504);
+    ctx.fillStyle = "#D63A24";
+    ctx.beginPath();
+    ctx.arc(112, 112, 26, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#231C1A";
+    ctx.font = "bold 28px sans-serif";
+    ctx.fillText(`Catchup 스크린샷 #${id}`, 160, 122);
+    ctx.fillStyle = "#6B615D";
+    ctx.font = "20px sans-serif";
+    ctx.fillText("편집기 미리보기용 샘플 이미지 (펜 · 형광펜 · 모자이크 · 자르기)", 160, 176);
+  }
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("mock png failed"))), "image/png");
+  });
+  return blob.arrayBuffer();
 }
 
 export function installMock(params: URLSearchParams) {
@@ -101,6 +131,67 @@ export function installMock(params: URLSearchParams) {
         const items = shots.slice(start, start + limit);
         const more = start + limit < shots.length;
         return { items, nextCursor: more ? (items.at(-1)?.id ?? null) : null } satisfies Page<ShotDto>;
+      }
+      if (cmd === "open_editor") {
+        const { id } = args as { id: number };
+        console.info("[mock] open_editor", id);
+        await emit(EVENTS.editorOpen, { id });
+        return null;
+      }
+      if (cmd === "get_shot") {
+        const { id } = args as { id: number };
+        const shot = shots.find((s) => s.id === id) ?? shots[0];
+        if (!shot) throw "목록에서 사라진 스크린샷이에요";
+        return { ...shot };
+      }
+      if (cmd === "get_shot_image") {
+        const { id } = args as { id: number };
+        return samplePngBuffer(id);
+      }
+      if (cmd === "save_edited_image") {
+        const name = "Edited 2026-12-08 110500.png";
+        console.info("[mock] save_edited_image ->", name);
+        return name;
+      }
+      if (cmd === "copy_edited_image") {
+        console.info("[mock] copy_edited_image");
+        return null;
+      }
+      if (cmd === "copy_text") {
+        const { text } = args as { text: string };
+        console.info("[mock] copy_text", text);
+        return null;
+      }
+      if (cmd === "hide_shot") {
+        const { id } = args as { id: number };
+        const idx = shots.findIndex((s) => s.id === id);
+        if (idx >= 0) {
+          shots.splice(idx, 1);
+          await emit(EVENTS.shotRemoved, { id });
+        }
+        return null;
+      }
+      if (cmd === "recognize_shot_text") {
+        const { id } = args as { id: number };
+        return [
+          {
+            text: `Catchup 스크린샷 #${id}`,
+            words: [
+              { text: "Catchup", x: 160, y: 96, width: 120, height: 32 },
+              { text: "스크린샷", x: 288, y: 96, width: 112, height: 32 },
+              { text: `#${id}`, x: 408, y: 96, width: 52, height: 32 },
+            ],
+          },
+          {
+            text: "편집기 미리보기용 샘플 이미지",
+            words: [
+              { text: "편집기", x: 160, y: 154, width: 64, height: 24 },
+              { text: "미리보기용", x: 232, y: 154, width: 100, height: 24 },
+              { text: "샘플", x: 340, y: 154, width: 44, height: 24 },
+              { text: "이미지", x: 392, y: 154, width: 64, height: 24 },
+            ],
+          },
+        ] satisfies OcrLine[];
       }
       if (cmd === "hide_gallery") {
         console.info("[mock] hide_gallery");

@@ -27,6 +27,24 @@ impl Default for PowerStatus {
     }
 }
 
+/// 전원 정책 세부 옵션.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PowerOptions {
+    /// 배터리를 쓸 때 색인 속도를 늦출지([`PowerPolicy::Throttle`]).
+    pub throttle_on_battery: bool,
+    /// Windows 절전 모드이거나 배터리 20% 미만일 때 색인을 멈출지([`PowerPolicy::Paused`]).
+    pub pause_on_battery_saver: bool,
+}
+
+impl Default for PowerOptions {
+    fn default() -> Self {
+        Self {
+            throttle_on_battery: true,
+            pause_on_battery_saver: true,
+        }
+    }
+}
+
 /// 무거운 작업(OCR, WebP)을 얼마나 돌릴지. 등록과 썸네일은 정책과 관계없이 항상 처리합니다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PowerPolicy {
@@ -39,23 +57,31 @@ pub enum PowerPolicy {
 }
 
 impl PowerPolicy {
-    /// 전원 상태와 설정의 "배터리 절약"(`battery_saver`)으로 정책을 정합니다.
-    /// 배터리 절약을 끄면 전원 상태와 관계없이 항상 [`PowerPolicy::Normal`]입니다.
-    pub fn decide(status: &PowerStatus, battery_saver: bool) -> Self {
-        if !battery_saver {
-            return Self::Normal;
-        }
+    /// 전원 상태와 세부 옵션으로 정책을 정합니다.
+    pub fn decide_with(status: &PowerStatus, options: PowerOptions) -> Self {
         let low = !status.on_ac
             && status
                 .battery_percent
                 .is_some_and(|p| p < LOW_BATTERY_PERCENT);
-        if status.energy_saver || low {
+        if options.pause_on_battery_saver && (status.energy_saver || low) {
             Self::Paused
-        } else if status.on_ac {
-            Self::Normal
-        } else {
+        } else if !status.on_ac && options.throttle_on_battery {
             Self::Throttle
+        } else {
+            Self::Normal
         }
+    }
+
+    /// 전원 상태와 설정의 "배터리 절약"(`battery_saver`)으로 정책을 정합니다.
+    /// 배터리 절약을 끄면 전원 상태와 관계없이 항상 [`PowerPolicy::Normal`]입니다.
+    pub fn decide(status: &PowerStatus, battery_saver: bool) -> Self {
+        Self::decide_with(
+            status,
+            PowerOptions {
+                throttle_on_battery: battery_saver,
+                pause_on_battery_saver: battery_saver,
+            },
+        )
     }
 
     /// 동시에 돌릴 OCR 워커 수.
@@ -150,6 +176,48 @@ mod tests {
         assert_eq!(
             PowerPolicy::decide(&status(false, Some(5), true), false),
             PowerPolicy::Normal
+        );
+    }
+
+    #[test]
+    fn split_power_options_apply_independently() {
+        let on_battery_low = status(false, Some(10), false);
+        let on_battery_saver = status(false, Some(60), true);
+        let on_battery_normal = status(false, Some(60), false);
+        let ac_saver = status(true, Some(90), true);
+
+        let throttle_only = PowerOptions {
+            throttle_on_battery: true,
+            pause_on_battery_saver: false,
+        };
+        assert_eq!(
+            PowerPolicy::decide_with(&on_battery_low, throttle_only),
+            PowerPolicy::Throttle
+        );
+        assert_eq!(
+            PowerPolicy::decide_with(&on_battery_saver, throttle_only),
+            PowerPolicy::Throttle
+        );
+        assert_eq!(
+            PowerPolicy::decide_with(&ac_saver, throttle_only),
+            PowerPolicy::Normal
+        );
+
+        let pause_only = PowerOptions {
+            throttle_on_battery: false,
+            pause_on_battery_saver: true,
+        };
+        assert_eq!(
+            PowerPolicy::decide_with(&on_battery_normal, pause_only),
+            PowerPolicy::Normal
+        );
+        assert_eq!(
+            PowerPolicy::decide_with(&on_battery_low, pause_only),
+            PowerPolicy::Paused
+        );
+        assert_eq!(
+            PowerPolicy::decide_with(&ac_saver, pause_only),
+            PowerPolicy::Paused
         );
     }
 

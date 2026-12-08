@@ -7,8 +7,12 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+mod date_folder;
 mod power;
-pub use power::{LOW_BATTERY_PERCENT, PowerPolicy, PowerStatus};
+pub use date_folder::{
+    DEFAULT_DATE_FOLDER_FORMAT, format_date_subpath, validate_date_folder_format,
+};
+pub use power::{LOW_BATTERY_PERCENT, PowerOptions, PowerPolicy, PowerStatus};
 
 pub const APP_NAME: &str = "Catchup";
 
@@ -20,6 +24,25 @@ pub enum ShotSource {
     Clipboard,
 }
 
+/// WebP 변환 후 원본 PNG를 어떻게 처리할지.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WebpOriginalPolicy {
+    /// 휴지통으로 옮기기(기본).
+    #[default]
+    Trash,
+    /// 휴지통을 거치지 않고 바로 지우기.
+    Delete,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_date_folder_format() -> String {
+    DEFAULT_DATE_FOLDER_FORMAT.to_owned()
+}
+
 /// 사용자 설정. 저장된 JSON에 없는 필드는 기본값으로 채웁니다.
 /// IPC와 `settings.json` 모두 camelCase를 씁니다(`ui/src/lib/types.ts`의 `Settings`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,14 +52,39 @@ pub struct Settings {
     pub watch_folders: Vec<PathBuf>,
     /// 갤러리를 여는 전역 단축키.
     pub gallery_hotkey: String,
+    /// 가장 최근 스크린샷을 현재 창에 붙여넣는 전역 단축키. 비어 있으면 끔.
+    pub paste_latest_hotkey: String,
     /// 숨긴 갤러리 창을 파괴하기까지 기다리는 시간(초).
     pub gallery_idle_destroy_secs: u64,
     /// 무손실 WebP 변환 옵트인.
     pub webp_opt_in: bool,
+    /// WebP 변환 뒤 원본 PNG 처리 방식.
+    pub webp_original_policy: WebpOriginalPolicy,
+    /// WebP 스크린샷을 복사하거나 끌어다 놓을 때 임시 PNG로 건네줄지(기본 켜짐).
+    #[serde(default = "default_true")]
+    pub copy_webp_as_png: bool,
     /// 새 스크린샷이 들어오면 트레이 위에 미니 팝업을 띄웁니다(DESIGN.md §6-3).
     pub mini_popup: bool,
-    /// 배터리 절약: 배터리·절전 모드일 때 OCR을 줄이거나 멈춥니다([`PowerPolicy`]). 끄면 항상 Normal.
+    /// 미니 팝업에 큰 16:10 썸네일 미리보기를 보여 줄지(끄면 작은 토마토 접시 알약).
+    pub mini_popup_thumbnail: bool,
+    /// 새 스크린샷을 날짜 하위 폴더로 자동 정리할지.
+    pub organize_by_date: bool,
+    /// 날짜 폴더 정리 서식(예: `yyyy-MM-dd`).
+    #[serde(default = "default_date_folder_format")]
+    pub date_folder_format: String,
+    /// 연결된 폴더의 하위 폴더까지 감시할지(날짜 정리를 켜면 함께 켜집니다).
+    pub watch_subfolders: bool,
+    /// 스크린샷 속 글자를 읽어 검색할지(기본 켜짐).
+    #[serde(default = "default_true")]
+    pub ocr_enabled: bool,
+    /// 하위 호환용 배터리 절약 플래그. `ocrThrottleOnBattery`·`ocrPauseOnBatterySaver`와 동기화합니다.
     pub battery_saver: bool,
+    /// 배터리를 쓸 때 글자 읽기 속도를 늦출지(기본 켜짐).
+    #[serde(default = "default_true")]
+    pub ocr_throttle_on_battery: bool,
+    /// 절전 모드나 배터리 20% 미만일 때 글자 읽기를 멈출지(기본 켜짐).
+    #[serde(default = "default_true")]
+    pub ocr_pause_on_battery_saver: bool,
     /// 시작할 때 새 버전이 있는지 확인합니다(24시간에 한 번까지). 끄면 설정 창의 "업데이트 확인"으로만 확인합니다.
     pub auto_update_check: bool,
     /// 클립보드에 복사한 이미지를 `사진\Screenshots\Catchup`에 PNG로 저장합니다.
@@ -49,11 +97,21 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             watch_folders: Vec::new(),
-            gallery_hotkey: "Ctrl+Alt+S".to_owned(),
+            gallery_hotkey: "Alt+Shift+A".to_owned(),
+            paste_latest_hotkey: String::new(),
             gallery_idle_destroy_secs: 300,
             webp_opt_in: false,
+            webp_original_policy: WebpOriginalPolicy::Trash,
+            copy_webp_as_png: true,
             mini_popup: true,
+            mini_popup_thumbnail: false,
+            organize_by_date: false,
+            date_folder_format: default_date_folder_format(),
+            watch_subfolders: false,
+            ocr_enabled: true,
             battery_saver: true,
+            ocr_throttle_on_battery: true,
+            ocr_pause_on_battery_saver: true,
             auto_update_check: true,
             clipboard_capture: false,
             onboarding_done: false,
@@ -176,6 +234,59 @@ pub struct WebpStatsDto {
     pub pending: u32,
 }
 
+/// 설정 창의 OCR 색인 통계(`get_ocr_stats`). `ui/src/lib/types.ts`의 `OcrStats`와 같은 모양입니다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrStatsDto {
+    /// 전체 스크린샷 장 수.
+    pub total: u32,
+    /// 글자 읽기를 끝낸 장 수.
+    pub done: u32,
+    /// 아직 글자 읽기를 기다리는 장 수.
+    pub pending: u32,
+}
+
+/// 전역 단축키별 등록 오류(`get_hotkey_errors`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HotkeyErrorsDto {
+    pub gallery: Option<String>,
+    pub paste_latest: Option<String>,
+}
+
+/// 폴더 루트에 정리되지 않고 남은 스크린샷 수(`get_organize_stats`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrganizeStatsDto {
+    pub unorganized: u32,
+}
+
+/// 기존 스크린샷 일괄 정리 결과(`organize_existing_shots`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrganizeResultDto {
+    pub moved: u32,
+    pub failed: u32,
+}
+
+/// `webp-batch:progress` 이벤트 페이로드.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebpBatchProgress {
+    pub done: u32,
+    pub total: u32,
+}
+
+/// 기존 PNG 일괄 WebP 변환 결과(`convert_existing_webp`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebpBatchResultDto {
+    pub converted: u32,
+    pub skipped: u32,
+    pub failed: u32,
+    pub saved_bytes: u64,
+}
+
 /// 찾은 새 버전(`check_update`, `update:available`). `ui/src/lib/types.ts`의 `UpdateInfo`와 같은 모양입니다.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -192,6 +303,40 @@ pub struct UpdateInfoDto {
 pub struct OcrLanguageDto {
     pub tag: String,
     pub installed: bool,
+}
+
+/// `ocr-install:progress` 이벤트 페이로드.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrInstallProgress {
+    pub tag: String,
+    pub percent: Option<u8>,
+}
+
+/// `editor:open` 이벤트 페이로드.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorOpenPayload {
+    pub id: i64,
+}
+
+/// 편집 화면 텍스트 선택 오버레이용 단어 좌표(`recognize_shot_text`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrWordDto {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// 편집 화면 텍스트 선택 오버레이용 OCR 한 줄(`recognize_shot_text`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrLineDto {
+    pub text: String,
+    pub words: Vec<OcrWordDto>,
 }
 
 /// 커서 페이지네이션 결과. `next_cursor`는 다음 요청에 넘길 마지막 항목의 id입니다.
@@ -223,6 +368,12 @@ pub mod events {
     pub const INDEX_PROGRESS: &str = "index:progress";
     /// 새 버전을 찾음. payload는 [`super::UpdateInfoDto`].
     pub const UPDATE_AVAILABLE: &str = "update:available";
+    /// OCR 언어 팩 설치 진행률. payload는 [`super::OcrInstallProgress`].
+    pub const OCR_INSTALL_PROGRESS: &str = "ocr-install:progress";
+    /// 열린 편집기 창에 다른 스크린샷을 불러옴. payload는 [`super::EditorOpenPayload`].
+    pub const EDITOR_OPEN: &str = "editor:open";
+    /// 기존 PNG 일괄 WebP 변환 진행률. payload는 [`super::WebpBatchProgress`].
+    pub const WEBP_BATCH_PROGRESS: &str = "webp-batch:progress";
 }
 
 /// 경로를 DB 키로 쓸 수 있게 정규화합니다.
@@ -317,6 +468,71 @@ mod tests {
     }
 
     #[test]
+    fn ocr_stats_dto_uses_camel_case() {
+        let json = serde_json::to_value(OcrStatsDto {
+            total: 20,
+            done: 15,
+            pending: 3,
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "total": 20, "done": 15, "pending": 3 })
+        );
+    }
+
+    #[test]
+    fn new_settings_and_dtos_preserve_defaults_and_camel_case() {
+        let legacy: Settings = serde_json::from_str(r#"{"webpOptIn": true}"#).unwrap();
+        assert!(legacy.webp_opt_in);
+        assert_eq!(legacy.paste_latest_hotkey, "");
+        assert_eq!(legacy.webp_original_policy, WebpOriginalPolicy::Trash);
+        assert!(legacy.copy_webp_as_png);
+        assert!(!legacy.mini_popup_thumbnail);
+        assert!(!legacy.organize_by_date);
+        assert_eq!(legacy.date_folder_format, "yyyy-MM-dd");
+        assert!(!legacy.watch_subfolders);
+        assert!(legacy.ocr_enabled);
+        assert!(legacy.ocr_throttle_on_battery);
+        assert!(legacy.ocr_pause_on_battery_saver);
+
+        let hk = serde_json::to_value(HotkeyErrorsDto {
+            gallery: Some("err".into()),
+            paste_latest: None,
+        })
+        .unwrap();
+        assert_eq!(
+            hk,
+            serde_json::json!({ "gallery": "err", "pasteLatest": null })
+        );
+
+        let org = serde_json::to_value(OrganizeStatsDto { unorganized: 4 }).unwrap();
+        assert_eq!(org, serde_json::json!({ "unorganized": 4 }));
+
+        let res = serde_json::to_value(OrganizeResultDto {
+            moved: 3,
+            failed: 1,
+        })
+        .unwrap();
+        assert_eq!(res, serde_json::json!({ "moved": 3, "failed": 1 }));
+
+        let prog = serde_json::to_value(WebpBatchProgress { done: 2, total: 5 }).unwrap();
+        assert_eq!(prog, serde_json::json!({ "done": 2, "total": 5 }));
+
+        let batch = serde_json::to_value(WebpBatchResultDto {
+            converted: 2,
+            skipped: 1,
+            failed: 0,
+            saved_bytes: 1234,
+        })
+        .unwrap();
+        assert_eq!(
+            batch,
+            serde_json::json!({ "converted": 2, "skipped": 1, "failed": 0, "savedBytes": 1234 })
+        );
+    }
+
+    #[test]
     fn windows_paths_are_normalized() {
         assert_eq!(
             normalize_windows_str("c:/Users/a/shot.png"),
@@ -352,7 +568,7 @@ mod tests {
     #[test]
     fn defaults_match_design_doc() {
         let s = Settings::default();
-        assert_eq!(s.gallery_hotkey, "Ctrl+Alt+S");
+        assert_eq!(s.gallery_hotkey, "Alt+Shift+A");
         assert_eq!(s.gallery_idle_destroy(), Duration::from_secs(300));
         assert!(!s.webp_opt_in);
         assert!(s.watch_folders.is_empty());

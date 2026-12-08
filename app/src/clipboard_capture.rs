@@ -12,8 +12,8 @@
 //! 개인정보: 클립보드 픽셀 내용은 로그에 남기지 않으며, 저장된 파일 경로만 `debug!`로 남깁니다.
 
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
-use std::io::{self, BufWriter};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -114,6 +114,31 @@ pub fn local_stem_now() -> String {
         .to_string()
 }
 
+/// 현재 로컬 시각 기준 편집본 파일 이름(`Edited YYYY-MM-DD HHMMSS`).
+pub fn edited_stem_now() -> String {
+    chrono::Local::now()
+        .format("Edited %Y-%m-%d %H%M%S")
+        .to_string()
+}
+
+/// PNG 바이트가 유효한 이미지인지 확인한 뒤 기존 파일을 덮어쓰지 않고 원자적으로 저장합니다.
+pub fn save_edited_png_bytes(
+    dir: &Path,
+    base_stem: &str,
+    png_bytes: &[u8],
+) -> anyhow::Result<PathBuf> {
+    let img = image::load_from_memory_with_format(png_bytes, image::ImageFormat::Png)
+        .context("유효한 PNG 이미지가 아닙니다")?;
+    anyhow::ensure!(
+        img.width() > 0 && img.height() > 0,
+        "편집한 이미지 크기가 잘못됐어요"
+    );
+    write_png_no_overwrite(dir, base_stem, |writer| {
+        writer.write_all(png_bytes)?;
+        Ok(())
+    })
+}
+
 /// 클립보드 RGBA 이미지를 임시 파일에 PNG로 쓴 뒤, 기존 파일을 덮어쓰지 않고 원자적으로 확정합니다.
 pub fn save_png_no_overwrite(
     dir: &Path,
@@ -134,7 +159,20 @@ pub fn save_png_no_overwrite(
         "클립보드 이미지 버퍼 크기가 맞지 않습니다"
     );
 
-    fs::create_dir_all(dir).context("클립보드 저장 폴더를 만들 수 없습니다")?;
+    write_png_no_overwrite(dir, base_stem, |writer| {
+        PngEncoder::new(writer)
+            .write_image(&img.rgba, img.width, img.height, ExtendedColorType::Rgba8)
+            .context("클립보드 이미지를 PNG로 인코딩하지 못했습니다")
+    })
+}
+
+/// `.tmp`에 쓰고 fsync한 뒤 기존 파일을 덮어쓰지 않고 원자적으로 확정합니다.
+pub fn write_png_no_overwrite(
+    dir: &Path,
+    base_stem: &str,
+    write_body: impl FnOnce(&mut BufWriter<File>) -> anyhow::Result<()>,
+) -> anyhow::Result<PathBuf> {
+    fs::create_dir_all(dir).context("PNG 저장 폴더를 만들 수 없습니다")?;
 
     let tmp = unique_tmp_path(dir)?;
     let write_result = (|| -> anyhow::Result<()> {
@@ -144,9 +182,7 @@ pub fn save_png_no_overwrite(
             .open(&tmp)
             .context("임시 PNG 파일을 만들 수 없습니다")?;
         let mut writer = BufWriter::new(file);
-        PngEncoder::new(&mut writer)
-            .write_image(&img.rgba, img.width, img.height, ExtendedColorType::Rgba8)
-            .context("클립보드 이미지를 PNG로 인코딩하지 못했습니다")?;
+        write_body(&mut writer)?;
         let file = writer
             .into_inner()
             .map_err(|e| anyhow::Error::new(e.into_error()))?;
@@ -643,6 +679,7 @@ mod tests {
             folder_ids: HashMap::new(),
             user_folders: Vec::new(),
             implicit_folder: None,
+            config: crate::pipeline::WatchConfig::default(),
         };
         pipeline.set_folders_split(std::slice::from_ref(&screenshots), Some(&catchup_dir));
 
@@ -755,5 +792,32 @@ mod tests {
             pipeline.screen(WatchEvent::Created(catchup_dir.join("after.png"))),
             None
         );
+    }
+
+    #[test]
+    fn save_edited_png_bytes_validates_png_and_never_overwrites() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Catchup");
+
+        assert!(save_edited_png_bytes(&dir, "Edited 2026-12-08 110000", b"").is_err());
+        assert!(save_edited_png_bytes(&dir, "Edited 2026-12-08 110000", b"not a png").is_err());
+
+        let mut png_bytes = Vec::new();
+        PngEncoder::new(&mut png_bytes)
+            .write_image(&[214, 58, 36, 255], 1, 1, ExtendedColorType::Rgba8)
+            .unwrap();
+
+        let p1 = save_edited_png_bytes(&dir, "Edited 2026-12-08 110000", &png_bytes).unwrap();
+        let p2 = save_edited_png_bytes(&dir, "Edited 2026-12-08 110000", &png_bytes).unwrap();
+        assert_eq!(p1.file_name().unwrap(), "Edited 2026-12-08 110000.png");
+        assert_eq!(p2.file_name().unwrap(), "Edited 2026-12-08 110000 (2).png");
+        assert_eq!(fs::read(&p1).unwrap(), png_bytes);
+        assert_eq!(fs::read(&p2).unwrap(), png_bytes);
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
     }
 }

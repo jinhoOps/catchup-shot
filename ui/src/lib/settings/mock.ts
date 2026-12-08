@@ -1,7 +1,18 @@
 // 개발 전용: 설정 창 IPC의 가짜 구현. dev/mock.ts가 부릅니다(프로덕션 번들에 들어가지 않음).
 //   ?bad=1   기본 폴더 + 접근할 수 없는 폴더 하나로 시작    ?fail=1  저장 커맨드가 에러를 냄
+import { emit } from "@tauri-apps/api/event";
 import { mockWindows } from "@tauri-apps/api/mocks";
-import type { OcrLanguage, Settings, UpdateInfo, WatchFolder } from "../types";
+import {
+  EVENTS,
+  type HotkeyErrors,
+  type OcrLanguage,
+  type OcrStats,
+  type OrganizeStats,
+  type Settings,
+  type UpdateInfo,
+  type WatchFolder,
+} from "../types";
+import { validateDateFolderFormat } from "./dateFormat";
 import { samePath } from "./folders";
 
 const DEFAULT_FOLDER = "C:\\Users\\me\\Pictures\\Screenshots";
@@ -18,7 +29,9 @@ function mockCurrentWindow() {
       ? "popup"
       : page.startsWith("onboarding")
         ? "onboarding"
-        : "gallery";
+        : page.startsWith("editor")
+          ? "editor"
+          : "gallery";
   const internals = (window as unknown as { __TAURI_INTERNALS__?: { metadata?: unknown } }).__TAURI_INTERNALS__;
   if (!internals?.metadata) mockWindows(label);
 }
@@ -30,17 +43,29 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
 
   let settings: Settings = {
     watchFolders: params.get("bad") === "1" ? [DEFAULT_FOLDER, BAD_FOLDER] : [],
-    galleryHotkey: "Ctrl+Alt+S",
+    galleryHotkey: "Alt+Shift+A",
+    pasteLatestHotkey: "",
     galleryIdleDestroySecs: 300,
     webpOptIn: params.get("webp") === "1",
+    webpOriginalPolicy: "trash",
+    copyWebpAsPng: true,
     miniPopup: true,
+    miniPopupThumbnail: params.get("mode") === "thumbnail" || params.get("thumbpopup") === "1",
+    organizeByDate: false,
+    dateFolderFormat: "yyyy-MM-dd",
+    watchSubfolders: false,
+    ocrEnabled: true,
     batterySaver: true,
+    ocrThrottleOnBattery: true,
+    ocrPauseOnBatterySaver: true,
     autoUpdateCheck: true,
     clipboardCapture: params.get("clipboard") === "1",
     onboardingDone: params.get("onboarding") === "1",
   };
-  let hotkeyError: string | null =
-    params.get("hotkey") === "conflict" ? "다른 앱이 이미 쓰는 단축키입니다" : null;
+  const hotkeyErrors: HotkeyErrors = {
+    gallery: params.get("hotkey") === "conflict" ? "다른 앱이 이미 쓰는 단축키입니다" : null,
+    pasteLatest: null,
+  };
   let ocrLanguages: OcrLanguage[] = [
     { tag: "ko", installed: true },
     { tag: "en", installed: true },
@@ -53,9 +78,17 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
   let pendingUpdate: UpdateInfo | null = update === "1" ? { version: "0.2.0", notes: null } : null;
   let launchAtLogin = false;
   // ?webp=1  이미 몇 장 바꾼 상태로 시작
-  const webpStats = params.get("webp") === "1"
+  let webpStats = params.get("webp") === "1"
     ? { converted: 12, savedBytes: 3_565_158, pending: 3 }
     : { converted: 0, savedBytes: 0, pending: 248 };
+  // ?ocr=1  글자 읽기 대기 중인 스크린샷이 있는 상태로 시작
+  const ocrStats: OcrStats =
+    params.get("ocr") === "1"
+      ? { total: 42, done: 35, pending: 7 }
+      : { total: 24, done: 24, pending: 0 };
+  let organizeStats: OrganizeStats = {
+    unorganized: params.get("unorganized") ? Number(params.get("unorganized")) : 3,
+  };
   let picked = 0;
 
   const failIfAsked = () => {
@@ -68,17 +101,33 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
       await sleep(120);
       failIfAsked();
       const next = structuredClone((args as { settings: Settings }).settings);
-      if (next.galleryHotkey === "Ctrl+Alt+X") {
+      const fmtErr = validateDateFolderFormat(next.dateFolderFormat);
+      if (fmtErr) throw fmtErr;
+      next.dateFolderFormat = next.dateFolderFormat.trim();
+      if (next.organizeByDate) next.watchSubfolders = true;
+      next.batterySaver = next.ocrThrottleOnBattery || next.ocrPauseOnBatterySaver;
+
+      if (
+        next.galleryHotkey.trim() &&
+        next.pasteLatestHotkey.trim() &&
+        next.galleryHotkey.trim().toLowerCase() === next.pasteLatestHotkey.trim().toLowerCase()
+      ) {
+        throw "갤러리 열기와 최근 스크린샷 붙여넣기 단축키는 서로 다르게 지정해야 해요";
+      }
+      if (next.galleryHotkey === "Ctrl+Alt+X" || next.pasteLatestHotkey === "Ctrl+Alt+X") {
         throw "다른 앱이 이미 쓰는 단축키입니다";
       }
       if (next.galleryHotkey !== settings.galleryHotkey || next.galleryHotkey === "") {
-        hotkeyError = null;
+        hotkeyErrors.gallery = null;
+      }
+      if (next.pasteLatestHotkey !== settings.pasteLatestHotkey || next.pasteLatestHotkey === "") {
+        hotkeyErrors.pasteLatest = null;
       }
       settings = next;
       console.info("[mock] set_settings", settings);
       return structuredClone(settings);
     },
-    get_hotkey_error: () => hotkeyError,
+    get_hotkey_errors: () => ({ ...hotkeyErrors }),
     set_hotkey_suspended: (args) => {
       console.info("[mock] set_hotkey_suspended", args);
       return null;
@@ -89,9 +138,14 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
     },
     install_ocr_language: async (args) => {
       const { tag } = args as { tag: string };
-      await sleep(600);
+      await emit(EVENTS.ocrInstallProgress, { tag, percent: null });
+      await sleep(250);
       if (params.get("ocrfail") === "1") throw "설치 명령이 실패했어요 (코드 1)";
       if (params.get("ocrcancel") === "1") return null;
+      for (const percent of [15, 45, 80, 100]) {
+        await emit(EVENTS.ocrInstallProgress, { tag, percent });
+        await sleep(160);
+      }
       ocrLanguages = ocrLanguages.map((lang) => (lang.tag === tag ? { ...lang, installed: true } : lang));
       console.info("[mock] install_ocr_language", tag);
       return null;
@@ -120,6 +174,45 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
       await sleep(60);
       return { ...webpStats };
     },
+    get_ocr_stats: async () => {
+      await sleep(60);
+      return { ...ocrStats };
+    },
+    get_organize_stats: async () => {
+      await sleep(60);
+      return { ...organizeStats };
+    },
+    organize_existing_shots: async () => {
+      await sleep(450);
+      failIfAsked();
+      if (!settings.watchSubfolders && !settings.organizeByDate) {
+        settings.watchSubfolders = true;
+      }
+      const moved = organizeStats.unorganized;
+      organizeStats = { unorganized: 0 };
+      return { moved, failed: 0 };
+    },
+    convert_existing_webp: async () => {
+      failIfAsked();
+      const total = webpStats.pending;
+      await emit(EVENTS.webpBatchProgress, { done: 0, total });
+      if (total === 0) {
+        return { converted: 0, skipped: 0, failed: 0, savedBytes: 0 };
+      }
+      const step = Math.max(1, Math.ceil(total / 4));
+      for (let done = step; done <= total; done = Math.min(total, done + step)) {
+        await sleep(180);
+        await emit(EVENTS.webpBatchProgress, { done, total });
+        if (done === total) break;
+      }
+      const savedBytes = total * 180_000;
+      webpStats = {
+        converted: webpStats.converted + total,
+        savedBytes: webpStats.savedBytes + savedBytes,
+        pending: 0,
+      };
+      return { converted: total, skipped: 0, failed: 0, savedBytes };
+    },
     get_pending_update: () => pendingUpdate,
     check_update: async () => {
       await sleep(600);
@@ -142,6 +235,14 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
     },
     open_settings: () => {
       console.info("[mock] open_settings");
+      return null;
+    },
+    "plugin:window|minimize": () => {
+      console.info("[mock] window minimize");
+      return null;
+    },
+    "plugin:window|toggle_maximize": () => {
+      console.info("[mock] window toggle_maximize");
       return null;
     },
     "plugin:window|close": () => {

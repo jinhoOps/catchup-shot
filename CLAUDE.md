@@ -133,23 +133,36 @@ cargo tauri build
 | `search(query: String, limit: u32)` | `Vec<ShotDto>` |
 | `start_drag(id: i64)` | `()` |
 | `copy_png(id: i64)` | `()` |
+| `copy_original(id: i64)` | `()` (원본 파일 형식 그대로 클립보드 복사) |
+| `copy_text(text: String)` | `()` (유니코드 텍스트 클립보드 복사) |
 | `reveal(id: i64)` | `()` |
+| `hide_shot(id: i64)` | `()` (갤러리·검색에서 숨김, 원본 파일 유지) |
 | `hide_gallery()` | `()` |
-| `open_settings()` | `()` |
+| `open_settings()` | `()` (비동기 창 생성) |
+| `open_editor(id: i64)` | `()` (간단 편집 창 열기/전환) |
+| `recognize_shot_text(id: i64)` | `Vec<OcrLineDto>` (편집 창의 OCR 텍스트 선택용 단어 좌표) |
+| `get_shot(id: i64)` | `ShotDto` |
+| `get_shot_image(id: i64)` | `Response` (원본 이미지 바이트) |
+| `save_edited_image(raw PNG bytes)` | `String` (연결된 기본 스크린샷 폴더 아래 `Catchup`에 새 PNG 저장) |
+| `copy_edited_image(raw PNG bytes)` | `()` (파일 저장 없이 클립보드 복사) |
 | `get_settings()` / `set_settings(settings: Settings)` | `Settings` |
 | `pick_folder()` | `Option<String>` |
 | `get_watch_folders()` | `Vec<WatchFolderDto>` |
 | `get_launch_at_login()` / `set_launch_at_login(on: bool)` | `bool` / `()` |
 | `get_webp_stats()` | `WebpStatsDto { converted, savedBytes, pending }` |
+| `get_ocr_stats()` | `OcrStatsDto { total, done, pending }` |
 | `get_app_version()` | `String` |
 | `check_update()` | `Option<UpdateInfoDto { version, notes }>` (네트워크 확인) |
 | `get_pending_update()` | `Option<UpdateInfoDto>` (네트워크 없이, 이미 찾은 업데이트) |
 | `install_update()` | `()` (내려받기·서명 확인 후 NSIS를 passive로 실행, 앱 종료) |
 | `open_url(url: String)` | `()` (`https://github.com/jinhoOps/catchup-shot`만 허용) |
 | `get_ocr_languages()` | `Vec<OcrLanguageDto { tag, installed }>` |
-| `install_ocr_language(tag: String)` | `()` (`ja`, `zh-Hans`, `zh-Hant`만. UAC 한 번, 취소하면 조용히 `Ok`. 성공하면 OCR 다시 읽기) |
-| `get_hotkey_error()` | `Option<String>` (단축키 등록 실패 문구) |
+| `install_ocr_language(tag: String)` | `()` (`ko`, `en`, `ja`, `zh-Hans`, `zh-Hant`. UAC 한 번 + `ocr-install:progress` 이벤트, 취소하면 조용히 `Ok`. 성공하면 OCR 다시 읽기) |
+| `get_hotkey_errors()` | `HotkeyErrorsDto { gallery, pasteLatest }` (단축키별 등록 실패 문구) |
 | `set_hotkey_suspended(suspended: bool)` | `()` (설정 창에서 단축키를 녹화하는 동안 잠시 해제) |
+| `get_organize_stats()` | `OrganizeStatsDto { unorganized }` (정리되지 않고 폴더 맨 위에 남은 장 수) |
+| `organize_existing_shots()` | `OrganizeResultDto { moved, failed }` (기존 스크린샷을 날짜 폴더로 정리) |
+| `convert_existing_webp()` | `WebpBatchResultDto { converted, skipped, failed, savedBytes }` (기존 PNG 일괄 WebP 변환) |
 
 | Event | Payload |
 |---|---|
@@ -157,6 +170,9 @@ cargo tauri build
 | `shot:updated` | `ShotDto` |
 | `shot:removed` | `{ id: i64 }` |
 | `update:available` | `UpdateInfoDto` |
+| `ocr-install:progress` | `OcrInstallProgress { tag: String, percent: Option<u8> }` |
+| `webp-batch:progress` | `WebpBatchProgress { done: u32, total: u32 }` |
+| `editor:open` | `EditorOpenPayload { id: i64 }` |
 | `index:progress` | `{ done: u32, total: u32 }` (OCR 진행률, 트레이·검색 결과 줄의 "글자 읽는 중") |
 
 - DTO는 `core`에 정의하고 `serde(rename_all = "camelCase")`를 붙입니다. TS 타입은 `ui/src/lib/types.ts`에 같은 모양으로 유지합니다.

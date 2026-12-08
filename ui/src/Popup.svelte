@@ -1,16 +1,18 @@
 <script lang="ts">
-  // 미니 팝업(DESIGN.md §6-3): 방금 들어온 스크린샷 한 장. 썸네일 전체가 드래그 핸들이고, 클릭하면 PNG 복사.
+  // 미니 팝업(DESIGN.md §6-3): 기본은 작은 토마토 접시 알약(232 × 66), 설정에 따라 썸네일 미리보기(300 × 238).
+  // 끌기 → 파일 드래그 아웃, 클릭 → 간단 편집 창, [복사] 버튼 → PNG/파일 복사.
   // 닫기: 5초(포인터가 위에 있으면 멈춤) / 끌기 끝 / 복사 후 / Esc / 포커스를 얻었다가 잃음.
-  // 창을 닫으면 Rust 쪽에서 창이 파괴됩니다(숨기지 않음).
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { onMount } from "svelte";
-  import { copyPng, listShots, startDrag, thumbUrl } from "./lib/api";
+  import { copyPng, getSettings, listShots, openEditor, startDrag, thumbUrl } from "./lib/api";
+  import Icon from "./lib/components/Icon.svelte";
   import { resolution } from "./lib/format";
   import { ko } from "./lib/i18n/ko";
   import { press } from "./lib/motion";
   import { Countdown } from "./lib/popup/countdown";
   import { isNewer, relativeTime } from "./lib/popup/relative";
+  import TomatoPlate from "./lib/popup/TomatoPlate.svelte";
   import { EVENTS, type ShotDto, type ShotRemoved } from "./lib/types";
 
   /** 이만큼 지나면 닫습니다(포인터가 위에 있는 동안은 멈춤). */
@@ -22,7 +24,10 @@
   /** 버튼을 누른 채 이만큼 움직이면 끌기로 봅니다(ShotCard와 같음). */
   const DRAG_THRESHOLD_PX = 4;
 
+  const urlMode = new URLSearchParams(location.search).get("mode");
+  let mode = $state<"compact" | "thumbnail">(urlMode === "thumbnail" ? "thumbnail" : "compact");
   let shot = $state<ShotDto | null>(null);
+  let dropSeq = $state(0);
   let copyState = $state<"idle" | "busy" | "done">("idle");
   let error = $state<string | null>(null);
   let dragging = $state(false);
@@ -38,7 +43,7 @@
   );
 
   const countdown = new Countdown(AUTO_CLOSE_MS, () => close());
-  let thumbEl: HTMLElement | undefined = $state();
+  let pressTarget: HTMLElement | undefined = $state();
   let focusedOnce = false;
 
   function close() {
@@ -55,6 +60,7 @@
   /** 더 최신 스크린샷이 들어오면 그걸 보여 주고 타이머를 다시 시작합니다. 백필(옛 파일)은 무시합니다. */
   function showShot(next: ShotDto) {
     if (closing || (shot && !isNewer(next, shot))) return;
+    if (shot?.id !== next.id) dropSeq += 1;
     shot = next;
     now = Date.now();
     error = null;
@@ -63,9 +69,10 @@
     countdown.restart();
   }
 
-  async function copy() {
+  async function copy(e?: MouseEvent) {
+    e?.stopPropagation();
     if (!shot || copyState !== "idle" || closing) return;
-    press(thumbEl ?? null);
+    press(pressTarget ?? null);
     copyState = "busy";
     error = null;
     countdown.hold("copy");
@@ -123,12 +130,24 @@
     origin = null;
   }
 
+  function edit() {
+    if (!shot || closing) return;
+    countdown.hold("edit");
+    openEditor(shot.id)
+      .then(close)
+      .catch((err) => {
+        console.error("open_editor failed", err);
+        error = ko.commandFailed;
+        countdown.release("edit");
+      });
+  }
+
   function onThumbClick() {
     if (suppressClick) {
       suppressClick = false;
       return;
     }
-    copy();
+    edit();
   }
 
   function onkeydown(e: KeyboardEvent) {
@@ -137,6 +156,13 @@
 
   onMount(() => {
     countdown.restart();
+    if (!urlMode) {
+      getSettings()
+        .then((s) => {
+          mode = s.miniPopupThumbnail ? "thumbnail" : "compact";
+        })
+        .catch(() => undefined);
+    }
     listShots(null, 1)
       .then((page) => {
         const latest = page.items[0];
@@ -174,68 +200,124 @@
 
 <svelte:window {onkeydown} />
 
-<div
-  class={[
-    "window-enter flex h-screen flex-col gap-2 overflow-hidden rounded-[10px] border border-border bg-bg p-2.5",
-    "transition-opacity duration-[120ms]",
-    closing && "opacity-0",
-  ]}
-  role="dialog"
-  aria-label={ko.popup.title}
-  tabindex="-1"
-  onpointerenter={() => countdown.hold("hover")}
-  onpointerleave={() => countdown.release("hover")}
->
-  <!-- 썸네일 전체가 드래그 핸들. 키보드는 아래 [복사] 버튼으로 같은 일을 합니다. -->
+{#if mode === "compact"}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <div
-    bind:this={thumbEl}
+    bind:this={pressTarget}
+    class={[
+      "window-enter group flex h-screen cursor-grab items-center gap-2 overflow-hidden rounded-[10px] border border-border bg-bg px-2.5",
+      "transition-opacity duration-[120ms] select-none",
+      closing && "opacity-0",
+      dragging && "opacity-70",
+    ]}
     role="button"
     tabindex="-1"
     aria-label={ko.popup.thumbLabel}
     title={shot?.fileName}
-    class="group relative aspect-[16/10] w-full shrink-0 cursor-grab overflow-hidden rounded-[7px] border border-border bg-surface"
-    class:opacity-50={dragging}
+    onpointerenter={() => countdown.hold("hover")}
+    onpointerleave={() => countdown.release("hover")}
     {onpointerdown}
     {onpointermove}
     onpointerup={onpointerend}
     onpointercancel={onpointerend}
     onclick={onThumbClick}
   >
-    {#if src}
-      <img {src} alt="" decoding="async" draggable="false" class="pointer-events-none size-full object-cover" />
-    {:else}
-      <div class="size-full animate-pulse bg-divider" role="img" aria-label={ko.thumbLoading}></div>
-    {/if}
-    <!-- hover: --surface 위 4% 어둡게 (DESIGN.md §7) -->
-    <div
-      class="pointer-events-none absolute inset-0 bg-text/4 opacity-0 transition-opacity duration-100 group-hover:opacity-100"
-    ></div>
-  </div>
-
-  <div class="flex min-h-0 items-center gap-2.5">
+    <TomatoPlate size={40} {dropSeq} {dragging} />
     <div class="min-w-0 flex-1">
-      <p class="truncate text-[13px] leading-[18px] font-bold">{ko.popup.title}</p>
+      <p class="m-0 truncate text-[13px] leading-[17px] font-bold">{ko.popup.compactTitle}</p>
       <p
-        class={["truncate text-xs leading-4 tabular-nums", error ? "text-tomato-text" : "text-text-muted"]}
+        class={[
+          "m-0 mt-[1px] truncate text-[11px] leading-[15px]",
+          error ? "text-tomato-text" : "text-text-muted",
+        ]}
         aria-live="polite"
       >
-        {error ?? meta}
+        {error ?? ko.popup.compactHint}
       </p>
     </div>
     <button
       type="button"
-      class={[
-        "h-[30px] min-w-14 shrink-0 rounded-lg bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato",
-        "transition-opacity duration-100 hover:opacity-90 active:opacity-80 disabled:cursor-default",
-      ]}
+      title={ko.popup.copy}
+      aria-label={ko.popup.copy}
+      class="grid size-[28px] shrink-0 place-items-center rounded-[7px] bg-tomato text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80 disabled:cursor-default disabled:opacity-50"
       disabled={!shot || copyState !== "idle"}
+      onpointerdown={(e) => e.stopPropagation()}
       onclick={copy}
     >
-      {copyState === "done" ? ko.popup.copied : ko.popup.copy}
+      <Icon name={copyState === "done" ? "check" : "copy"} size={14} />
     </button>
   </div>
-</div>
+{:else}
+  <div
+    class={[
+      "window-enter flex h-screen flex-col gap-2 overflow-hidden rounded-[10px] border border-border bg-bg p-2.5",
+      "transition-opacity duration-[120ms]",
+      closing && "opacity-0",
+    ]}
+    role="dialog"
+    aria-label={ko.popup.title}
+    tabindex="-1"
+    onpointerenter={() => countdown.hold("hover")}
+    onpointerleave={() => countdown.release("hover")}
+  >
+    <!-- 썸네일 전체가 드래그 핸들. 원본 비율을 유지해 잘리지 않게 보여 줍니다. -->
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
+    <div
+      bind:this={pressTarget}
+      role="button"
+      tabindex="-1"
+      aria-label={ko.popup.thumbLabel}
+      title={shot?.fileName}
+      class="group relative grid aspect-[16/10] w-full shrink-0 cursor-grab place-items-center overflow-hidden rounded-[7px] border border-border bg-divider/55 p-1"
+      class:opacity-50={dragging}
+      {onpointerdown}
+      {onpointermove}
+      onpointerup={onpointerend}
+      onpointercancel={onpointerend}
+      onclick={onThumbClick}
+    >
+      {#if src}
+        <img
+          {src}
+          alt=""
+          decoding="async"
+          draggable="false"
+          class="pointer-events-none max-h-full max-w-full rounded-[4px] object-contain shadow-2xs"
+        />
+      {:else}
+        <div class="size-full animate-pulse rounded-[4px] bg-divider" role="img" aria-label={ko.thumbLoading}></div>
+      {/if}
+      <!-- hover: --surface 위 4% 어둡게 (DESIGN.md §7) -->
+      <div
+        class="pointer-events-none absolute inset-0 bg-text/4 opacity-0 transition-opacity duration-100 group-hover:opacity-100"
+      ></div>
+    </div>
+
+    <div class="flex min-h-0 items-center gap-2">
+      <TomatoPlate size={22} {dropSeq} {dragging} />
+      <div class="min-w-0 flex-1">
+        <p class="m-0 truncate text-[13px] leading-[18px] font-bold">{ko.popup.title}</p>
+        <p
+          class={["m-0 truncate text-xs leading-4 tabular-nums", error ? "text-tomato-text" : "text-text-muted"]}
+          aria-live="polite"
+        >
+          {error ?? meta}
+        </p>
+      </div>
+      <button
+        type="button"
+        class={[
+          "h-[30px] min-w-14 shrink-0 rounded-lg bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato",
+          "transition-opacity duration-100 hover:opacity-90 active:opacity-80 disabled:cursor-default",
+        ]}
+        disabled={!shot || copyState !== "idle"}
+        onclick={copy}
+      >
+        {copyState === "done" ? ko.popup.copied : ko.popup.copy}
+      </button>
+    </div>
+  </div>
+{/if}
 
 <style>
   /* 창 열기: fade + 8px 위로 160ms (DESIGN.md §5). 모션 줄이기면 opacity만. */

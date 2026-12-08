@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use catchup_core::ShotSource;
-use catchup_index::{Cursor, Index, NewShot, OcrStatus, Shot};
+use catchup_index::{Cursor, Index, NewShot, OcrStats, OcrStatus, Shot};
 
 fn shot(path: &str, created_at: i64) -> NewShot {
     NewShot::new(PathBuf::from(path), ShotSource::File, created_at)
@@ -40,7 +40,7 @@ fn fresh_db_migrates_and_reopen_is_noop() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     let mode: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .unwrap();
@@ -428,4 +428,93 @@ fn case_only_rename_keeps_the_row() {
         .expect("get")
         .expect("row still exists");
     assert_eq!(row.path, PathBuf::from("/s/A.png"));
+}
+
+#[test]
+fn ocr_stats_counts_total_done_and_pending() {
+    let index = Index::open_in_memory().expect("open");
+    assert_eq!(index.ocr_stats().expect("empty"), OcrStats::default());
+
+    let _pending = index
+        .insert_shot(&shot("/s/pending.png", 1))
+        .expect("insert");
+    let _done = add_with_text(&index, "/s/done.png", 2, "hello");
+    let failed = index
+        .insert_shot(&shot("/s/failed.png", 3))
+        .expect("insert");
+    assert!(index.set_ocr(failed.id, OcrStatus::Failed, None).unwrap());
+
+    assert_eq!(
+        index.ocr_stats().expect("stats"),
+        OcrStats {
+            total: 3,
+            done: 1,
+            pending: 1,
+        }
+    );
+}
+
+#[test]
+fn hide_shot_excludes_from_listing_search_and_ocr_without_deleting_row() {
+    let index = Index::open_in_memory().expect("open");
+    let visible = add_with_text(&index, "/s/visible.png", 1, "결제 완료");
+    let to_hide = add_with_text(&index, "/s/hidden.png", 2, "결제 대기");
+    let pending_hidden = index
+        .insert_shot(&shot("/s/pending-hidden.png", 3))
+        .expect("insert");
+
+    assert!(index.hide_shot(to_hide.id).expect("hide 1"));
+    assert!(!index.hide_shot(to_hide.id).expect("hide again"));
+    assert!(index.hide_shot(pending_hidden.id).expect("hide 2"));
+
+    let listed: Vec<i64> = index
+        .list_shots(None, 20)
+        .expect("list")
+        .items
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(listed, vec![visible.id]);
+
+    assert_eq!(
+        index
+            .search("결제", 20)
+            .expect("search short")
+            .into_iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        vec![visible.id]
+    );
+    assert_eq!(
+        index
+            .search("결제 대", 20)
+            .expect("search fts")
+            .into_iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        Vec::<i64>::new()
+    );
+    assert!(index.pending_ocr(10).expect("pending").is_empty());
+    assert_eq!(index.count_pending_ocr().expect("count"), 0);
+    assert_eq!(
+        index.ocr_stats().expect("stats"),
+        OcrStats {
+            total: 1,
+            done: 1,
+            pending: 0,
+        }
+    );
+
+    // 원본 행은 유지되어 재색인 시 다시 드러나지 않습니다.
+    let kept = index
+        .find_by_path(Path::new("/s/hidden.png"))
+        .expect("find")
+        .expect("row kept");
+    assert!(kept.hidden);
+    assert!(
+        index
+            .insert_shot(&shot("/s/hidden.png", 99))
+            .expect("reinsert")
+            .hidden
+    );
 }

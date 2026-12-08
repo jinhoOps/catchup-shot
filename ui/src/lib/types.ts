@@ -17,15 +17,27 @@ export interface ShotDto {
   snippet: string | null;
 }
 
+export type WebpOriginalPolicy = "trash" | "delete";
+
 /** Rust `catchup_core::Settings` (camelCase). */
 export interface Settings {
   watchFolders: string[];
   galleryHotkey: string;
+  pasteLatestHotkey: string;
   galleryIdleDestroySecs: number;
   webpOptIn: boolean;
+  webpOriginalPolicy: WebpOriginalPolicy;
+  copyWebpAsPng: boolean;
   miniPopup: boolean;
-  /** 배터리·절전 모드일 때 OCR을 줄이거나 멈춤 (기본 true) */
+  miniPopupThumbnail: boolean;
+  organizeByDate: boolean;
+  dateFolderFormat: string;
+  watchSubfolders: boolean;
+  ocrEnabled: boolean;
+  /** 배터리·절전 모드일 때 OCR을 줄이거나 멈춤 (하위 호환용, 두 옵션과 동기화) */
   batterySaver: boolean;
+  ocrThrottleOnBattery: boolean;
+  ocrPauseOnBatterySaver: boolean;
   /** 시작할 때 새 버전 확인(24시간에 한 번까지, 기본 true) */
   autoUpdateCheck: boolean;
   /** 클립보드 이미지 자동 저장(기본 false) */
@@ -34,10 +46,67 @@ export interface Settings {
   onboardingDone: boolean;
 }
 
+/** 전역 단축키별 등록 오류(`get_hotkey_errors`). */
+export interface HotkeyErrors {
+  gallery: string | null;
+  pasteLatest: string | null;
+}
+
+/** 폴더 루트에 정리되지 않고 남은 스크린샷 수(`get_organize_stats`). */
+export interface OrganizeStats {
+  unorganized: number;
+}
+
+/** 기존 스크린샷 일괄 정리 결과(`organize_existing_shots`). */
+export interface OrganizeResult {
+  moved: number;
+  failed: number;
+}
+
+/** `webp-batch:progress` 이벤트 페이로드. */
+export interface WebpBatchProgress {
+  done: number;
+  total: number;
+}
+
+/** 기존 PNG 일괄 WebP 변환 결과(`convert_existing_webp`). */
+export interface WebpBatchResult {
+  converted: number;
+  skipped: number;
+  failed: number;
+  savedBytes: number;
+}
+
 /** Rust `catchup_core::OcrLanguageDto` (`get_ocr_languages`). */
 export interface OcrLanguage {
   tag: string;
   installed: boolean;
+}
+
+/** `ocr-install:progress` 이벤트 페이로드. */
+export interface OcrInstallProgress {
+  tag: string;
+  percent: number | null;
+}
+
+/** `editor:open` 이벤트 페이로드. */
+export interface EditorOpenPayload {
+  id: number;
+}
+
+/** 편집 화면 OCR 단어 좌표(`recognize_shot_text`). */
+export interface OcrWord {
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** 편집 화면 OCR 한 줄(`recognize_shot_text`). */
+export interface OcrLine {
+  text: string;
+  words: OcrWord[];
 }
 
 /** Rust `catchup_core::UpdateInfoDto` (`check_update`, `update:available`). */
@@ -64,6 +133,16 @@ export interface WebpStats {
   pending: number;
 }
 
+/** Rust `catchup_core::OcrStatsDto` (`get_ocr_stats`). */
+export interface OcrStats {
+  /** 전체 스크린샷 장 수 */
+  total: number;
+  /** 글자 읽기를 끝낸 장 수 */
+  done: number;
+  /** 아직 글자 읽기를 기다리는 장 수 */
+  pending: number;
+}
+
 export interface Page<T> {
   items: T[];
   /** 다음 요청에 넘길 마지막 항목 id */
@@ -86,4 +165,7 @@ export const EVENTS = {
   shotRemoved: "shot:removed",
   indexProgress: "index:progress",
   updateAvailable: "update:available",
+  ocrInstallProgress: "ocr-install:progress",
+  editorOpen: "editor:open",
+  webpBatchProgress: "webp-batch:progress",
 } as const;

@@ -103,9 +103,9 @@ impl Bin {
         }
     }
 
-    fn trash_fn(&self) -> TrashFn {
+    fn trash_fn(&self) -> OriginalRemoveFn {
         let bin = self.clone();
-        Box::new(move |path| bin.trash(path))
+        Box::new(move |path, _policy| bin.trash(path))
     }
 
     fn trash(&self, path: &Path) -> anyhow::Result<()> {
@@ -160,6 +160,7 @@ impl Fx {
             folder_ids: HashMap::new(),
             user_folders: Vec::new(),
             implicit_folder: None,
+            config: crate::pipeline::WatchConfig::default(),
         };
         p.set_folders(std::slice::from_ref(&self.shots));
         p
@@ -169,12 +170,13 @@ impl Fx {
         self.converter_with(self.bin.trash_fn())
     }
 
-    fn converter_with(&self, trash: TrashFn) -> Converter {
+    fn converter_with(&self, remove_original: OriginalRemoveFn) -> Converter {
         Converter {
             index: self.index.clone(),
             gate: self.gate.clone(),
             sink: Box::new(self.log.clone()),
-            trash,
+            original_policy: Arc::new(AtomicU8::new(0)),
+            remove_original,
         }
     }
 
@@ -425,9 +427,14 @@ fn existing_webp_is_never_touched_and_the_skip_is_remembered() {
 // --- 감시 이벤트 -----------------------------------------------------------------------------
 
 /// 휴지통으로 보내는 순간(관문이 잡혀 있는 동안) 감시자가 이벤트를 보낸 것처럼 파이프라인에 넣습니다.
-fn trash_with_events(fx: &Fx, p: Arc<Mutex<Pipeline>>, src: PathBuf, target: PathBuf) -> TrashFn {
+fn trash_with_events(
+    fx: &Fx,
+    p: Arc<Mutex<Pipeline>>,
+    src: PathBuf,
+    target: PathBuf,
+) -> OriginalRemoveFn {
     let bin = fx.bin.clone();
-    Box::new(move |path| {
+    Box::new(move |path, _policy| {
         bin.trash(path)?;
         let p = p.lock().unwrap();
         p.handle(WatchEvent::Created(target.clone()));
@@ -476,7 +483,7 @@ fn events_reach_the_pipeline_when_the_user_removed_the_original_mid_conversion()
     let target = fx.shots.join("f.webp");
     let (src, pp) = (shot.path.clone(), p.clone());
     // 사용자가 원본을 지운 뒤라 휴지통이 실패합니다.
-    let conv = fx.converter_with(Box::new(move |path| {
+    let conv = fx.converter_with(Box::new(move |path, _policy| {
         fs::remove_file(path)?;
         pp.lock().unwrap().handle(WatchEvent::Removed(src.clone()));
         anyhow::bail!("not found")
@@ -502,7 +509,7 @@ fn failed_conversion_releases_events_that_then_apply_normally() {
     let target = fx.shots.join("g.webp");
     let pp = p.clone();
     let t = target.clone();
-    let conv = fx.converter_with(Box::new(move |_path| {
+    let conv = fx.converter_with(Box::new(move |_path, _policy| {
         // 휴지통이 거부하기 전에 감시자가 .webp 생성을 알렸습니다.
         pp.lock().unwrap().handle(WatchEvent::Created(t.clone()));
         anyhow::bail!("in use")
@@ -867,6 +874,7 @@ fn worker_ignores_shots_of_folders_that_are_no_longer_watched() {
         folder_ids: HashMap::new(),
         user_folders: Vec::new(),
         implicit_folder: None,
+        config: crate::pipeline::WatchConfig::default(),
     };
     p.set_folders(std::slice::from_ref(&other));
     assert!(fx.index.get_shot(stale.id).unwrap().is_some());
@@ -887,4 +895,41 @@ fn worker_ignores_shots_of_folders_that_are_no_longer_watched() {
             .pending,
         0
     );
+}
+
+#[test]
+fn original_policy_delete_permanently_deletes_without_bin_and_batch_converts_young_pngs() {
+    let fx = Fx::new();
+    let p = fx.pipeline();
+    let a = fx.shot(&p, "young_batch.png", 71);
+    // 실제 system_remove_original()로 Delete 정책을 확인합니다.
+    let conv = Converter {
+        index: fx.index.clone(),
+        gate: fx.gate.clone(),
+        sink: Box::new(fx.log.clone()),
+        original_policy: Arc::new(AtomicU8::new(1)),
+        remove_original: system_remove_original(),
+    };
+    // 자동 변환은 끄고 최소 나이도 1시간으로 두어도, 수동 일괄 변환은 즉시 바꿉니다.
+    let h = spawn(
+        conv,
+        Options {
+            enabled: false,
+            policy: PowerPolicy::Paused,
+            min_age: Duration::from_secs(3600),
+            pause_between: Duration::ZERO,
+        },
+    )
+    .unwrap();
+
+    let res = h.convert_existing(false).unwrap();
+    h.stop();
+
+    assert_eq!(res.converted, 1);
+    assert_eq!(res.skipped, 0);
+    assert_eq!(res.failed, 0);
+    assert!(res.saved_bytes > 0);
+    assert!(fx.row(a.id).path.ends_with("young_batch.webp"));
+    assert!(!fx.shots.join("young_batch.png").exists());
+    assert!(!fx.bin.holds("young_batch.png"));
 }

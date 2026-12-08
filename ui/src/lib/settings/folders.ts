@@ -9,6 +9,14 @@ function normalize(path: string): string {
 
 export const samePath = (a: string, b: string) => normalize(a) === normalize(b);
 
+/** 경로에서 마지막 폴더 이름을 꺼냅니다. 드라이브 루트("C:\\")면 그대로 돌려줍니다. */
+export function folderDisplayName(path: string): string {
+  if (/^[a-zA-Z]:[\\/]?$/.test(path)) return path;
+  const trimmed = path.replace(/[\\/]+$/, "");
+  const parts = trimmed.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}
+
 /** 폴더를 끝에 더합니다. 이미 있으면 null. */
 export function withFolder(list: readonly string[], path: string): string[] | null {
   return list.some((p) => samePath(p, path)) ? null : [...list, path];

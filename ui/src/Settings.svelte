@@ -1,10 +1,10 @@
 <script lang="ts">
-  // 설정 창 (DESIGN.md §6-4, 560 × 680, 프레임 없음). 이미 동작하는 기능만 둡니다.
+  // 설정 창 (DESIGN.md §6-4, 560 × 840, 프레임 없음): 상단 4개 탭(일반 · 폴더 · 이미지 · 검색).
   import { onMount, tick } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import {
-    getHotkeyError,
+    getHotkeyErrors,
     getLaunchAtLogin,
     getSettings,
     getWatchFolders,
@@ -18,54 +18,153 @@
   import IconButton from "./lib/components/IconButton.svelte";
   import Mark from "./lib/components/Mark.svelte";
   import { ko } from "./lib/i18n/ko";
-  import { appVersion } from "./lib/settings/api";
-  import AdvancedSection from "./lib/settings/AdvancedSection.svelte";
+  import {
+    appVersion,
+    convertExistingWebp,
+    getOcrStats,
+    getOrganizeStats,
+    organizeExistingShots,
+  } from "./lib/settings/api";
+  import {
+    DEFAULT_DATE_FOLDER_FORMAT,
+    formatDateFolderPreview,
+    validateDateFolderFormat,
+  } from "./lib/settings/dateFormat";
   import FolderList from "./lib/settings/FolderList.svelte";
-  import { errorText, withFolder, withoutFolder } from "./lib/settings/folders";
+  import { errorText, folderDisplayName, withFolder, withoutFolder } from "./lib/settings/folders";
   import HotkeyRow from "./lib/settings/HotkeyRow.svelte";
+  import OcrLanguagesSection from "./lib/settings/OcrLanguagesSection.svelte";
   import Section, { type SectionMessage } from "./lib/settings/Section.svelte";
   import ToggleRow from "./lib/settings/ToggleRow.svelte";
   import UpdateSection from "./lib/settings/UpdateSection.svelte";
-  import { EVENTS, type Settings, type WatchFolder, type WebpStats } from "./lib/types";
+  import {
+    EVENTS,
+    type OcrStats,
+    type OrganizeStats,
+    type Settings,
+    type WatchFolder,
+    type WebpBatchProgress,
+    type WebpOriginalPolicy,
+    type WebpStats,
+  } from "./lib/types";
+
+  type SettingsTab = "general" | "folders" | "image" | "search";
 
   const t = ko.settings;
+  const TABS: readonly { id: SettingsTab; label: string }[] = [
+    { id: "general", label: t.tabs.general },
+    { id: "folders", label: t.tabs.folders },
+    { id: "image", label: t.tabs.image },
+    { id: "search", label: t.tabs.search },
+  ];
 
+  function initialTab(): SettingsTab {
+    const param = new URLSearchParams(location.search).get("tab");
+    return TABS.some((tab) => tab.id === param) ? (param as SettingsTab) : "general";
+  }
+
+  let activeTab = $state<SettingsTab>(initialTab());
   let settings = $state<Settings | null>(null);
   /** 실제로 감시 중인 폴더. 저장된 목록이 비어 있으면 기본 폴더 하나가 옵니다. */
   let folders = $state<WatchFolder[]>([]);
   let launchAtLogin = $state<boolean | null>(null);
   let version = $state<string | null>(null);
 
+  let startupMessage = $state<SectionMessage | null>(null);
+  let notificationsMessage = $state<SectionMessage | null>(null);
   let foldersMessage = $state<SectionMessage | null>(null);
-  let behaviorMessage = $state<SectionMessage | null>(null);
-  let hotkeyError = $state<string | null>(null);
-  let hotkeyRecording = $state(false);
-  let powerMessage = $state<SectionMessage | null>(null);
+  let organizeMessage = $state<SectionMessage | null>(null);
+  let imageMessage = $state<SectionMessage | null>(null);
+  let ocrMessage = $state<SectionMessage | null>(null);
+
+  let galleryHotkeyError = $state<string | null>(null);
+  let pasteHotkeyError = $state<string | null>(null);
+  let galleryRecording = $state(false);
+  let pasteRecording = $state(false);
+  const hotkeyRecording = $derived(galleryRecording || pasteRecording);
+
+  let clipboardError = $state<string | null>(null);
   let foldersBusy = $state(false);
+  let clipboardBusy = $state(false);
   let miniPopupBusy = false;
-  let clipboardBusy = false;
-  let batterySaverBusy = false;
+  let ocrBusy = false;
   let launchBusy = false;
   let webpBusy = false;
+  let copyAsPngBusy = false;
+  let policyBusy = false;
+  let organizeSubBusy = false;
 
-  /** WebP 통계. 못 불러왔으면 null. */
-  let webpStats = $state<WebpStats | null>(null);
-  /** 켜기 전 확인 중인지(창 안에서 묻습니다). */
-  let webpConfirming = $state(false);
-  let webpCancelButton = $state<HTMLButtonElement>();
-
-  const webpStatsText = $derived.by(() => {
-    if (!webpStats || !settings) return "";
-    const pending = settings.webpOptIn && webpStats.pending > 0 ? webpStats.pending : null;
-    return t.webpStats(webpStats.converted, bytesLabel(webpStats.savedBytes), pending);
+  /** 날짜 폴더 형식 입력 값 */
+  let dateFormatDraft = $state(DEFAULT_DATE_FOLDER_FORMAT);
+  let dateFormatBusy = $state(false);
+  const dateFormatError = $derived(validateDateFolderFormat(dateFormatDraft));
+  const dateFormatPreviewSub = $derived(formatDateFolderPreview(dateFormatDraft));
+  const dateFormatDirty = $derived(
+    settings !== null && dateFormatDraft.trim() !== settings.dateFolderFormat,
+  );
+  const defaultFolderName = $derived.by(() => {
+    const def = folders.find((f) => f.isDefault) ?? folders[0];
+    return def ? folderDisplayName(def.path) : "Screenshots";
   });
 
+  /** 정리 통계 & 일괄 정리 */
+  let organizeStats = $state<OrganizeStats | null>(null);
+  let organizeConfirming = $state(false);
+  let organizeRunning = $state(false);
+
+  /** WebP 통계 & 일괄 변환 */
+  let webpStats = $state<WebpStats | null>(null);
+  let webpConfirming = $state(false);
+  let webpCancelButton = $state<HTMLButtonElement>();
+  let batchConfirming = $state(false);
+  let batchRunning = $state(false);
+  let batchProgress = $state<WebpBatchProgress | null>(null);
+  let batchResultText = $state<string | null>(null);
+
+  /** OCR 색인 통계. 못 불러왔으면 null. */
+  let ocrStats = $state<OcrStats | null>(null);
+  let ocrStatsError = $state(false);
+
+  let mainEl = $state<HTMLElement>();
   let folderList = $state<ReturnType<typeof FolderList>>();
+  let galleryHotkeyRow = $state<ReturnType<typeof HotkeyRow>>();
+  let pasteHotkeyRow = $state<ReturnType<typeof HotkeyRow>>();
+  let tabButtons: Record<SettingsTab, HTMLButtonElement | undefined> = {
+    general: undefined,
+    folders: undefined,
+    image: undefined,
+    search: undefined,
+  };
 
   const error = (err: unknown, fallback: string): SectionMessage => ({
     text: errorText(err, fallback),
     tone: "error",
   });
+
+  function selectTab(next: SettingsTab) {
+    if (activeTab === next) return;
+    galleryHotkeyRow?.cancelRecording();
+    pasteHotkeyRow?.cancelRecording();
+    webpConfirming = false;
+    batchConfirming = false;
+    organizeConfirming = false;
+    activeTab = next;
+    mainEl?.scrollTo({ top: 0 });
+  }
+
+  function onTabKeydown(e: KeyboardEvent, idx: number) {
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % TABS.length;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + TABS.length) % TABS.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = TABS.length - 1;
+    if (nextIdx === null) return;
+    e.preventDefault();
+    const target = TABS[nextIdx];
+    if (!target) return;
+    selectTab(target.id);
+    tabButtons[target.id]?.focus();
+  }
 
   // 저장은 한 번에 하나씩 보내고, 각 저장은 바로 앞 저장 결과 위에 바뀐 값만 얹습니다.
   let saving: Promise<unknown> = Promise.resolve();
@@ -84,6 +183,7 @@
   async function saveFolders(next: string[]) {
     await save({ watchFolders: next });
     folders = await getWatchFolders();
+    void refreshOrganizeStats();
   }
 
   async function addFolder() {
@@ -129,14 +229,24 @@
   }
 
   // 스위치는 바로 바뀌어 보이고, 저장이 실패하면 되돌린 뒤 이유를 아래에 적습니다.
-  async function setHotkey(next: string) {
+  async function setGalleryHotkey(next: string) {
     if (!settings) return;
-    hotkeyError = null;
-    behaviorMessage = null;
+    galleryHotkeyError = null;
     try {
       await save({ galleryHotkey: next });
     } catch (err) {
-      hotkeyError = errorText(err, t.saveFailed);
+      galleryHotkeyError = errorText(err, t.saveFailed);
+      void setHotkeySuspended(false).catch(() => undefined);
+    }
+  }
+
+  async function setPasteLatestHotkey(next: string) {
+    if (!settings) return;
+    pasteHotkeyError = null;
+    try {
+      await save({ pasteLatestHotkey: next });
+    } catch (err) {
+      pasteHotkeyError = errorText(err, t.saveFailed);
       void setHotkeySuspended(false).catch(() => undefined);
     }
   }
@@ -144,45 +254,193 @@
   async function setMiniPopup(on: boolean) {
     if (!settings || miniPopupBusy) return;
     miniPopupBusy = true;
-    behaviorMessage = null;
+    notificationsMessage = null;
     settings.miniPopup = on;
     try {
       await save({ miniPopup: on });
     } catch (err) {
       if (settings) settings.miniPopup = !on;
-      behaviorMessage = error(err, t.saveFailed);
+      notificationsMessage = error(err, t.saveFailed);
     } finally {
       miniPopupBusy = false;
+    }
+  }
+
+  async function setMiniPopupThumbnail(on: boolean) {
+    if (!settings || miniPopupBusy) return;
+    miniPopupBusy = true;
+    notificationsMessage = null;
+    settings.miniPopupThumbnail = on;
+    try {
+      await save({ miniPopupThumbnail: on });
+    } catch (err) {
+      if (settings) settings.miniPopupThumbnail = !on;
+      notificationsMessage = error(err, t.saveFailed);
+    } finally {
+      miniPopupBusy = false;
+    }
+  }
+
+  async function setOrganizeByDate(on: boolean) {
+    if (!settings || organizeSubBusy) return;
+    organizeSubBusy = true;
+    organizeMessage = null;
+    const prevOrganize = settings.organizeByDate;
+    const prevSubfolders = settings.watchSubfolders;
+    settings.organizeByDate = on;
+    if (on) settings.watchSubfolders = true;
+    try {
+      await save({
+        organizeByDate: on,
+        ...(on ? { watchSubfolders: true } : {}),
+      });
+      void refreshOrganizeStats();
+    } catch (err) {
+      if (settings) {
+        settings.organizeByDate = prevOrganize;
+        settings.watchSubfolders = prevSubfolders;
+      }
+      organizeMessage = error(err, t.saveFailed);
+    } finally {
+      organizeSubBusy = false;
+    }
+  }
+
+  async function setWatchSubfolders(on: boolean) {
+    if (!settings || organizeSubBusy || settings.organizeByDate) return;
+    organizeSubBusy = true;
+    organizeMessage = null;
+    settings.watchSubfolders = on;
+    try {
+      await save({ watchSubfolders: on });
+      void refreshOrganizeStats();
+    } catch (err) {
+      if (settings) settings.watchSubfolders = !on;
+      organizeMessage = error(err, t.saveFailed);
+    } finally {
+      organizeSubBusy = false;
+    }
+  }
+
+  async function saveDateFormat() {
+    if (!settings || dateFormatBusy || dateFormatError !== null || !dateFormatDirty) return;
+    dateFormatBusy = true;
+    organizeMessage = null;
+    const next = dateFormatDraft.trim();
+    try {
+      const saved = await save({ dateFolderFormat: next });
+      dateFormatDraft = saved.dateFolderFormat;
+      organizeMessage = { text: t.dateFolderSaved, tone: "info" };
+    } catch (err) {
+      organizeMessage = error(err, t.saveFailed);
+    } finally {
+      dateFormatBusy = false;
+    }
+  }
+
+  function revertDateFormat() {
+    if (!settings) return;
+    dateFormatDraft = settings.dateFolderFormat;
+    organizeMessage = null;
+  }
+
+  async function runOrganizeExisting() {
+    if (organizeRunning || !settings) return;
+    organizeConfirming = false;
+    organizeRunning = true;
+    organizeMessage = null;
+    try {
+      if (dateFormatDirty && dateFormatError === null) {
+        const saved = await save({ dateFolderFormat: dateFormatDraft.trim() });
+        dateFormatDraft = saved.dateFolderFormat;
+      }
+      const res = await organizeExistingShots();
+      settings = await getSettings();
+      await refreshOrganizeStats();
+      organizeMessage = {
+        text: t.organizeDone(res.moved, res.failed),
+        tone: res.failed > 0 ? "error" : "info",
+      };
+    } catch (err) {
+      organizeMessage = error(err, t.saveFailed);
+    } finally {
+      organizeRunning = false;
     }
   }
 
   async function setClipboardCapture(on: boolean) {
     if (!settings || clipboardBusy) return;
     clipboardBusy = true;
-    behaviorMessage = null;
+    clipboardError = null;
     settings.clipboardCapture = on;
     try {
       await save({ clipboardCapture: on });
     } catch (err) {
       if (settings) settings.clipboardCapture = !on;
-      behaviorMessage = error(err, t.saveFailed);
+      clipboardError = errorText(err, t.saveFailed);
     } finally {
       clipboardBusy = false;
     }
   }
 
-  async function setBatterySaver(on: boolean) {
-    if (!settings || batterySaverBusy) return;
-    batterySaverBusy = true;
-    powerMessage = null;
-    settings.batterySaver = on;
+  async function setOcrEnabled(on: boolean) {
+    if (!settings || ocrBusy) return;
+    ocrBusy = true;
+    ocrMessage = null;
+    settings.ocrEnabled = on;
     try {
-      await save({ batterySaver: on });
+      await save({ ocrEnabled: on });
     } catch (err) {
-      if (settings) settings.batterySaver = !on;
-      powerMessage = error(err, t.saveFailed);
+      if (settings) settings.ocrEnabled = !on;
+      ocrMessage = error(err, t.saveFailed);
     } finally {
-      batterySaverBusy = false;
+      ocrBusy = false;
+    }
+  }
+
+  async function setOcrThrottle(on: boolean) {
+    if (!settings || ocrBusy) return;
+    ocrBusy = true;
+    ocrMessage = null;
+    const prevBatterySaver = settings.batterySaver;
+    settings.ocrThrottleOnBattery = on;
+    settings.batterySaver = on || settings.ocrPauseOnBatterySaver;
+    try {
+      await save({
+        ocrThrottleOnBattery: on,
+        batterySaver: settings.batterySaver,
+      });
+    } catch (err) {
+      if (settings) {
+        settings.ocrThrottleOnBattery = !on;
+        settings.batterySaver = prevBatterySaver;
+      }
+      ocrMessage = error(err, t.saveFailed);
+    } finally {
+      ocrBusy = false;
+    }
+  }
+
+  async function setOcrPause(on: boolean) {
+    if (!settings || ocrBusy) return;
+    ocrBusy = true;
+    ocrMessage = null;
+    const prevBatterySaver = settings.batterySaver;
+    settings.ocrPauseOnBatterySaver = on;
+    settings.batterySaver = settings.ocrThrottleOnBattery || on;
+    try {
+      await save({
+        ocrPauseOnBatterySaver: on,
+        batterySaver: settings.batterySaver,
+      });
+    } catch (err) {
+      if (settings) {
+        settings.ocrPauseOnBatterySaver = !on;
+        settings.batterySaver = prevBatterySaver;
+      }
+      ocrMessage = error(err, t.saveFailed);
+    } finally {
+      ocrBusy = false;
     }
   }
 
@@ -206,10 +464,28 @@
     }
   }
 
-  // 켜기는 원본을 휴지통으로 보내는 일이라 창 안에서 한 번 확인합니다. 끄기는 바로 저장합니다.
+  async function refreshOcrStats() {
+    try {
+      ocrStats = await getOcrStats();
+      ocrStatsError = false;
+    } catch (err) {
+      console.error(err);
+      if (ocrStats === null) ocrStatsError = true;
+    }
+  }
+
+  async function refreshOrganizeStats() {
+    try {
+      organizeStats = await getOrganizeStats();
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  // 켜기는 원본을 지우거나 휴지통으로 보내는 일이라 창 안에서 한 번 확인합니다. 끄기는 바로 저장합니다.
   async function setWebp(on: boolean) {
     if (!settings || webpBusy) return;
-    powerMessage = null;
+    imageMessage = null;
     if (on) {
       await refreshWebpStats();
       webpConfirming = true;
@@ -229,7 +505,7 @@
       await save({ webpOptIn: on });
     } catch (err) {
       if (settings) settings.webpOptIn = !on;
-      powerMessage = error(err, t.saveFailed);
+      imageMessage = error(err, t.saveFailed);
     } finally {
       webpBusy = false;
     }
@@ -246,16 +522,78 @@
     document.getElementById("webp")?.focus();
   }
 
+  async function setOriginalPolicy(e: Event) {
+    if (!settings || policyBusy) return;
+    const select = e.currentTarget as HTMLSelectElement;
+    const next = select.value as WebpOriginalPolicy;
+    const prev = settings.webpOriginalPolicy;
+    if (next === prev) return;
+    policyBusy = true;
+    imageMessage = null;
+    settings.webpOriginalPolicy = next;
+    try {
+      await save({ webpOriginalPolicy: next });
+    } catch (err) {
+      if (settings) settings.webpOriginalPolicy = prev;
+      select.value = prev;
+      imageMessage = error(err, t.saveFailed);
+    } finally {
+      policyBusy = false;
+    }
+  }
+
+  async function setCopyWebpAsPng(on: boolean) {
+    if (!settings || copyAsPngBusy) return;
+    copyAsPngBusy = true;
+    imageMessage = null;
+    settings.copyWebpAsPng = on;
+    try {
+      await save({ copyWebpAsPng: on });
+    } catch (err) {
+      if (settings) settings.copyWebpAsPng = !on;
+      imageMessage = error(err, t.saveFailed);
+    } finally {
+      copyAsPngBusy = false;
+    }
+  }
+
+  async function startBatchConvert() {
+    if (batchRunning || !settings) return;
+    await refreshWebpStats();
+    if (!webpStats || webpStats.pending === 0) return;
+    batchResultText = null;
+    batchConfirming = true;
+  }
+
+  async function runBatchConvert() {
+    if (batchRunning) return;
+    batchConfirming = false;
+    batchRunning = true;
+    batchProgress = null;
+    batchResultText = null;
+    imageMessage = null;
+    try {
+      const res = await convertExistingWebp();
+      batchResultText = t.webpConvertNowDone(res.converted, res.skipped, res.failed, bytesLabel(res.savedBytes));
+      await refreshWebpStats();
+    } catch (err) {
+      imageMessage = error(err, t.saveFailed);
+    } finally {
+      batchRunning = false;
+      batchProgress = null;
+    }
+  }
+
   async function setLaunch(on: boolean) {
     if (launchAtLogin === null || launchBusy) return;
     launchBusy = true;
-    behaviorMessage = null;
+    startupMessage = null;
     launchAtLogin = on;
     try {
       await setLaunchAtLogin(on);
     } catch (err) {
       launchAtLogin = !on;
-      behaviorMessage = error(err, t.saveFailed);
+      startupMessage = error(err, t.saveFailed);
     } finally {
       launchBusy = false;
     }
@@ -273,50 +611,88 @@
       e.preventDefault();
       // 확인 중이면 확인만 닫습니다.
       if (webpConfirming) cancelWebp();
+      else if (batchConfirming) batchConfirming = false;
+      else if (organizeConfirming) organizeConfirming = false;
       else close();
     }
   }
 
   onMount(() => {
-    // 변환이 끝날 때마다 shot:updated가 옵니다. 몰려 와도 통계는 잠깐 모아서 한 번만 다시 읽습니다.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const unlisten = listen(EVENTS.shotUpdated, () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => void refreshWebpStats(), 300);
+    let shotTimer: ReturnType<typeof setTimeout> | undefined;
+    let ocrTimer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleShotRefresh = () => {
+      clearTimeout(shotTimer);
+      shotTimer = setTimeout(() => {
+        void refreshWebpStats();
+        void refreshOcrStats();
+        void refreshOrganizeStats();
+      }, 300);
+    };
+    const unlistenShotNew = listen(EVENTS.shotNew, scheduleShotRefresh);
+    const unlistenShotUpdated = listen(EVENTS.shotUpdated, scheduleShotRefresh);
+    const unlistenShotRemoved = listen(EVENTS.shotRemoved, scheduleShotRefresh);
+    const unlistenOcr = listen(EVENTS.indexProgress, () => {
+      clearTimeout(ocrTimer);
+      ocrTimer = setTimeout(() => void refreshOcrStats(), 300);
+    });
+    const unlistenBatch = listen<WebpBatchProgress>(EVENTS.webpBatchProgress, (e) => {
+      batchProgress = e.payload;
     });
     void load();
     return () => {
-      clearTimeout(timer);
-      void unlisten.then((off) => off()).catch(() => undefined);
+      clearTimeout(shotTimer);
+      clearTimeout(ocrTimer);
+      void unlistenShotNew.then((off) => off()).catch(() => undefined);
+      void unlistenShotUpdated.then((off) => off()).catch(() => undefined);
+      void unlistenShotRemoved.then((off) => off()).catch(() => undefined);
+      void unlistenOcr.then((off) => off()).catch(() => undefined);
+      void unlistenBatch.then((off) => off()).catch(() => undefined);
     };
   });
 
   async function load() {
-    const [s, f, l, v, w, h] = await Promise.allSettled([
+    const [s, f, l, v, w, o, org, h] = await Promise.allSettled([
       getSettings(),
       getWatchFolders(),
       getLaunchAtLogin(),
       appVersion(),
       getWebpStats(),
-      getHotkeyError(),
+      getOcrStats(),
+      getOrganizeStats(),
+      getHotkeyErrors(),
     ]);
     if (w.status === "fulfilled") webpStats = w.value;
     else console.error(w.reason);
-    if (h.status === "fulfilled") hotkeyError = h.value;
-    if (s.status === "fulfilled") settings = s.value;
+    if (o.status === "fulfilled") {
+      ocrStats = o.value;
+      ocrStatsError = false;
+    } else {
+      console.error(o.reason);
+      ocrStatsError = true;
+    }
+    if (org.status === "fulfilled") organizeStats = org.value;
+    if (h.status === "fulfilled") {
+      galleryHotkeyError = h.value.gallery;
+      pasteHotkeyError = h.value.pasteLatest;
+    }
+    if (s.status === "fulfilled") {
+      settings = s.value;
+      dateFormatDraft = s.value.dateFolderFormat;
+    }
     if (f.status === "fulfilled") folders = f.value;
     if (l.status === "fulfilled") launchAtLogin = l.value;
     if (v.status === "fulfilled") version = v.value;
 
     if (s.status === "rejected") {
-      // 설정이 없으면 어느 쪽도 저장할 수 없습니다.
+      // 설정이 없으면 어느 탭에서도 저장할 수 없습니다.
+      startupMessage = error(s.reason, t.loadFailed);
       foldersMessage = error(s.reason, t.loadFailed);
-      behaviorMessage = error(s.reason, t.loadFailed);
-      powerMessage = error(s.reason, t.loadFailed);
+      imageMessage = error(s.reason, t.loadFailed);
+      ocrMessage = error(s.reason, t.loadFailed);
     } else if (f.status === "rejected") {
       foldersMessage = error(f.reason, t.loadFailed);
     }
-    if (s.status === "fulfilled" && l.status === "rejected") behaviorMessage = error(l.reason, t.loadFailed);
+    if (s.status === "fulfilled" && l.status === "rejected") startupMessage = error(l.reason, t.loadFailed);
     if (v.status === "rejected") console.error(v.reason);
   }
 </script>
@@ -325,62 +701,64 @@
 
 <div class="window-enter flex h-screen flex-col overflow-hidden rounded-[10px] border border-border bg-bg">
   <header
-    class="flex h-[60px] shrink-0 items-center gap-[6px] border-b border-divider pr-[14px] pl-[20px]"
+    class="grid h-[58px] shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-[8px] border-b border-divider pr-[14px] pl-[18px]"
     data-tauri-drag-region
   >
-    <!-- 드래그 영역은 그 요소 자신에만 적용되므로 마크 SVG의 클릭은 감싸는 span이 받게 합니다. -->
-    <span class="flex *:pointer-events-none" data-tauri-drag-region><Mark size={26} /></span>
-    <span
-      class="font-wordmark text-[22px] leading-none font-semibold tracking-[-0.02em]"
-      data-tauri-drag-region
+    <div class="flex min-w-0 items-center gap-[6px] self-stretch" data-tauri-drag-region>
+      <!-- 드래그 영역은 그 요소 자신에만 적용되므로 마크 SVG의 클릭은 감싸는 span이 받게 합니다. -->
+      <span class="flex *:pointer-events-none" data-tauri-drag-region><Mark size={24} /></span>
+      <span
+        class="font-wordmark text-[20px] leading-none font-semibold tracking-[-0.02em]"
+        data-tauri-drag-region
+      >
+        catchup
+      </span>
+    </div>
+
+    <div
+      role="tablist"
+      aria-label={t.tabsLabel}
+      class="inline-flex items-center gap-[2px] rounded-full border border-border bg-divider p-[3px]"
     >
-      catchup
-    </span>
-    <h1 class="m-0 ml-[6px] text-[14px] font-normal text-text-muted" data-tauri-drag-region>{t.title}</h1>
-    <span class="flex-1 self-stretch" data-tauri-drag-region></span>
-    <IconButton icon="x" label={t.close} onclick={close} />
+      {#each TABS as tab, idx (tab.id)}
+        {@const selected = activeTab === tab.id}
+        <button
+          bind:this={tabButtons[tab.id]}
+          id="tab-{tab.id}"
+          type="button"
+          role="tab"
+          aria-selected={selected}
+          aria-controls="panel-{tab.id}"
+          tabindex={selected ? 0 : -1}
+          class={[
+            "h-[28px] rounded-full px-[12px] text-[13px] whitespace-nowrap transition-colors duration-100 motion-reduce:transition-none",
+            selected
+              ? "bg-surface font-semibold text-text shadow-2xs"
+              : "font-medium text-text-muted hover:text-text",
+          ]}
+          onclick={() => selectTab(tab.id)}
+          onkeydown={(e) => onTabKeydown(e, idx)}
+        >
+          {tab.label}
+        </button>
+      {/each}
+    </div>
+
+    <div class="flex items-center justify-end self-stretch" data-tauri-drag-region>
+      <IconButton icon="x" label={t.close} onclick={close} />
+    </div>
   </header>
 
-  <main class="min-h-0 flex-1 overflow-y-auto p-[20px]">
-    <div class="flex flex-col gap-[24px]">
-      <Section id="folders" title={t.foldersTitle} message={foldersMessage}>
-        <FolderList
-          bind:this={folderList}
-          {folders}
-          editable={settings !== null}
-          busy={foldersBusy}
-          onadd={addFolder}
-          onremove={removeFolder}
-        />
-      </Section>
-
-      <Section id="behavior" title={t.behaviorTitle} message={behaviorMessage}>
-        <HotkeyRow
-          value={settings?.galleryHotkey ?? ""}
-          disabled={settings === null}
-          error={hotkeyError}
-          bind:recording={hotkeyRecording}
-          onchange={setHotkey}
-        />
-        <div class="mx-[16px] border-t border-divider"></div>
-        <ToggleRow
-          id="mini-popup"
-          label={t.miniPopup}
-          caption={t.miniPopupCaption}
-          checked={settings?.miniPopup ?? false}
-          disabled={settings === null}
-          onchange={setMiniPopup}
-        />
-        <div class="mx-[16px] border-t border-divider"></div>
-        <ToggleRow
-          id="clipboard-capture"
-          label={t.clipboardCapture}
-          caption={t.clipboardCaptureCaption}
-          checked={settings?.clipboardCapture ?? false}
-          disabled={settings === null}
-          onchange={setClipboardCapture}
-        />
-        <div class="mx-[16px] border-t border-divider"></div>
+  <main bind:this={mainEl} class="min-h-0 flex-1 overflow-y-auto p-[20px]">
+    <!-- 일반 -->
+    <div
+      id="panel-general"
+      role="tabpanel"
+      aria-labelledby="tab-general"
+      hidden={activeTab !== "general"}
+      class={activeTab === "general" ? "flex flex-col gap-[20px]" : "hidden"}
+    >
+      <Section id="startup" title={t.startupTitle} message={startupMessage}>
         <ToggleRow
           id="launch-at-login"
           label={t.launchAtLogin}
@@ -391,51 +769,54 @@
         />
       </Section>
 
-      <Section id="storage-power" title={t.storagePowerTitle} message={powerMessage}>
+      <div class="flex flex-col gap-[8px]">
+        <Section id="hotkey" title={t.hotkeyTitle}>
+          <HotkeyRow
+            bind:this={galleryHotkeyRow}
+            id="gallery-hotkey"
+            label={t.hotkeyGallery}
+            caption={t.hotkeyGalleryCaption}
+            value={settings?.galleryHotkey ?? ""}
+            disabled={settings === null}
+            error={galleryHotkeyError}
+            bind:recording={galleryRecording}
+            onstartrecord={() => pasteHotkeyRow?.cancelRecording()}
+            onchange={setGalleryHotkey}
+          />
+          <div class="mx-[16px] border-t border-divider"></div>
+          <HotkeyRow
+            bind:this={pasteHotkeyRow}
+            id="paste-latest-hotkey"
+            label={t.hotkeyPasteLatest}
+            caption={t.hotkeyPasteLatestCaption}
+            value={settings?.pasteLatestHotkey ?? ""}
+            disabled={settings === null}
+            error={pasteHotkeyError}
+            bind:recording={pasteRecording}
+            onstartrecord={() => galleryHotkeyRow?.cancelRecording()}
+            onchange={setPasteLatestHotkey}
+          />
+        </Section>
+        <p class="m-0 px-[4px] text-[12px] leading-[17px] text-text-muted">{t.hotkeyHint}</p>
+      </div>
+
+      <Section id="notifications" title={t.notificationsTitle} message={notificationsMessage}>
         <ToggleRow
-          id="webp"
-          label={t.webp}
-          caption={t.webpCaption}
-          checked={(settings?.webpOptIn ?? false) || webpConfirming}
+          id="mini-popup"
+          label={t.miniPopup}
+          caption={t.miniPopupCaption}
+          checked={settings?.miniPopup ?? false}
           disabled={settings === null}
-          onchange={setWebp}
+          onchange={setMiniPopup}
         />
-        {#if webpConfirming}
-          <div class="flex flex-col gap-[10px] px-[16px] pb-[14px]" role="group" aria-labelledby="webp-confirm-text">
-            <p id="webp-confirm-text" class="m-0 text-[13px]" aria-live="polite">
-              {t.webpConfirm(webpStats?.pending ?? 0)}
-            </p>
-            <div class="flex justify-end gap-[8px]">
-              <button
-                bind:this={webpCancelButton}
-                type="button"
-                class="h-[30px] rounded-lg border border-border px-3 text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
-                onclick={cancelWebp}
-              >
-                {t.webpCancel}
-              </button>
-              <button
-                type="button"
-                class="h-[30px] rounded-lg bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80"
-                onclick={confirmWebp}
-              >
-                {t.webpConfirmButton}
-              </button>
-            </div>
-          </div>
-        {:else if webpStatsText}
-          <p class="m-0 -mt-[6px] px-[16px] pb-[14px] text-[12px] text-text-muted tabular-nums" aria-live="polite">
-            {webpStatsText}
-          </p>
-        {/if}
         <div class="mx-[16px] border-t border-divider"></div>
         <ToggleRow
-          id="battery-saver"
-          label={t.batterySaver}
-          caption={t.batterySaverCaption}
-          checked={settings?.batterySaver ?? false}
-          disabled={settings === null}
-          onchange={setBatterySaver}
+          id="mini-popup-thumbnail"
+          label={t.miniPopupThumbnail}
+          caption={t.miniPopupThumbnailCaption}
+          checked={settings?.miniPopupThumbnail ?? false}
+          disabled={settings === null || !settings.miniPopup}
+          onchange={setMiniPopupThumbnail}
         />
       </Section>
 
@@ -445,12 +826,384 @@
         disabled={settings === null}
         onautocheck={setAutoUpdateCheck}
       />
+    </div>
 
-      <AdvancedSection />
+    <!-- 폴더 -->
+    <div
+      id="panel-folders"
+      role="tabpanel"
+      aria-labelledby="tab-folders"
+      hidden={activeTab !== "folders"}
+      class={activeTab === "folders" ? "flex flex-col gap-[20px]" : "hidden"}
+    >
+      <div class="flex flex-col gap-[8px]">
+        <Section id="folders" title={t.foldersTitle} message={foldersMessage}>
+          <FolderList
+            bind:this={folderList}
+            {folders}
+            editable={settings !== null}
+            busy={foldersBusy}
+            onadd={addFolder}
+            onremove={removeFolder}
+          />
+        </Section>
+        <p class="m-0 px-[4px] text-[12px] leading-[17px] text-text-muted">{t.foldersEditedNote}</p>
+      </div>
+
+      <Section id="organize" title={t.organizeTitle} message={organizeMessage}>
+        <ToggleRow
+          id="organize-by-date"
+          label={t.organizeByDate}
+          caption={t.organizeByDateCaption}
+          checked={settings?.organizeByDate ?? false}
+          disabled={settings === null}
+          onchange={setOrganizeByDate}
+        />
+
+        <div class="mx-[16px] border-t border-divider"></div>
+        <div class="flex flex-col gap-[10px] px-[16px] py-[13px]">
+          <div class="flex items-center justify-between gap-[16px]">
+            <label for="date-folder-format" class="shrink-0 text-[14px]">{t.dateFolderFormat}</label>
+            <input
+              id="date-folder-format"
+              type="text"
+              maxlength={64}
+              spellcheck="false"
+              placeholder={t.dateFolderPlaceholder}
+              disabled={settings === null || dateFormatBusy}
+              bind:value={dateFormatDraft}
+              onkeydown={(e) => {
+                if (e.key === "Enter" && dateFormatDirty && dateFormatError === null) {
+                  e.preventDefault();
+                  void saveDateFormat();
+                }
+              }}
+              class={[
+                "h-[30px] w-[240px] rounded-[7px] border bg-bg px-[10px] text-[13px] outline-none",
+                dateFormatError ? "border-tomato" : "border-border focus:border-tomato",
+              ]}
+            />
+          </div>
+
+          {#if dateFormatError}
+            <p class="m-0 text-[12px] text-tomato-text" role="alert">{dateFormatError}</p>
+          {:else if dateFormatPreviewSub}
+            <div class="flex items-center justify-between gap-[12px] text-[12px] text-text-muted">
+              <span class="shrink-0">{t.dateFolderPreview}</span>
+              <span
+                class="min-w-0 truncate tabular-nums"
+                title="{defaultFolderName}\{dateFormatPreviewSub}\{t.dateFolderSampleFile}"
+              >
+                {defaultFolderName}\{dateFormatPreviewSub}\{t.dateFolderSampleFile}
+              </span>
+            </div>
+          {/if}
+
+          <div class="flex items-center gap-[8px]">
+            <button
+              type="button"
+              disabled={!dateFormatDirty || dateFormatError !== null || dateFormatBusy}
+              class="inline-flex h-[28px] items-center rounded-[7px] border border-border bg-bg px-[10px] text-[12px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border disabled:cursor-default disabled:opacity-40 motion-reduce:transition-none"
+              onclick={() => void saveDateFormat()}
+            >
+              {t.dateFolderSave}
+            </button>
+            <button
+              type="button"
+              disabled={!dateFormatDirty || dateFormatBusy}
+              class="inline-flex h-[28px] items-center rounded-[7px] border border-border bg-bg px-[10px] text-[12px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border disabled:cursor-default disabled:opacity-40 motion-reduce:transition-none"
+              onclick={revertDateFormat}
+            >
+              {t.dateFolderRevert}
+            </button>
+          </div>
+        </div>
+
+        <div class="mx-[16px] border-t border-divider"></div>
+        <ToggleRow
+          id="watch-subfolders"
+          label={t.watchSubfolders}
+          caption={settings?.organizeByDate ? t.watchSubfoldersForcedNote : t.watchSubfoldersCaption}
+          checked={(settings?.watchSubfolders ?? false) || (settings?.organizeByDate ?? false)}
+          disabled={settings === null || (settings?.organizeByDate ?? false)}
+          onchange={setWatchSubfolders}
+        />
+
+        <div class="mx-[16px] border-t border-divider"></div>
+        <div class="px-[16px] py-[13px]">
+          <div class="flex items-center justify-between gap-[16px]">
+            <span class="text-[14px]">{t.unorganizedLabel}</span>
+            <span class="text-[13px] text-text-muted tabular-nums" aria-live="polite">
+              {organizeStats === null ? "—" : t.unorganizedCount(organizeStats.unorganized)}
+            </span>
+          </div>
+          {#if organizeConfirming}
+            <div class="mt-[10px] flex flex-col gap-[8px]" role="group" aria-labelledby="organize-confirm-text">
+              <p id="organize-confirm-text" class="m-0 text-[13px]" aria-live="polite">
+                {t.organizeConfirm(organizeStats?.unorganized ?? 0)}
+              </p>
+              <div class="flex justify-end gap-[8px]">
+                <button
+                  type="button"
+                  class="h-[30px] rounded-lg border border-border px-3 text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
+                  onclick={() => (organizeConfirming = false)}
+                >
+                  {t.webpCancel}
+                </button>
+                <button
+                  type="button"
+                  class="h-[30px] rounded-lg bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80"
+                  onclick={() => void runOrganizeExisting()}
+                >
+                  {t.organizeConfirmButton}
+                </button>
+              </div>
+            </div>
+          {:else}
+            <div class="mt-[10px]">
+              <button
+                type="button"
+                disabled={settings === null ||
+                  organizeRunning ||
+                  !organizeStats ||
+                  organizeStats.unorganized === 0 ||
+                  dateFormatError !== null}
+                class="inline-flex h-[30px] items-center rounded-[8px] border border-border bg-bg px-[10px] text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border disabled:cursor-default disabled:opacity-45 motion-reduce:transition-none"
+                onclick={() => (organizeConfirming = true)}
+              >
+                {organizeRunning ? t.organizeRunning : t.organizeNowButton(organizeStats?.unorganized ?? 0)}
+              </button>
+            </div>
+          {/if}
+        </div>
+      </Section>
+    </div>
+
+    <!-- 이미지 -->
+    <div
+      id="panel-image"
+      role="tabpanel"
+      aria-labelledby="tab-image"
+      hidden={activeTab !== "image"}
+      class={activeTab === "image" ? "flex flex-col gap-[20px]" : "hidden"}
+    >
+      <div class="flex flex-col gap-[8px]">
+        <Section id="webp" title={t.webpTitle} message={imageMessage}>
+          <ToggleRow
+            id="webp"
+            label={t.webp}
+            caption={t.webpCaption}
+            checked={(settings?.webpOptIn ?? false) || webpConfirming}
+            disabled={settings === null}
+            onchange={setWebp}
+          />
+          {#if webpConfirming}
+            <div class="flex flex-col gap-[10px] px-[16px] pb-[14px]" role="group" aria-labelledby="webp-confirm-text">
+              <p id="webp-confirm-text" class="m-0 text-[13px]" aria-live="polite">
+                {t.webpConfirm(webpStats?.pending ?? 0, settings?.webpOriginalPolicy ?? "trash")}
+              </p>
+              <div class="flex justify-end gap-[8px]">
+                <button
+                  bind:this={webpCancelButton}
+                  type="button"
+                  class="h-[30px] rounded-lg border border-border px-3 text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
+                  onclick={cancelWebp}
+                >
+                  {t.webpCancel}
+                </button>
+                <button
+                  type="button"
+                  class="h-[30px] rounded-lg bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80"
+                  onclick={confirmWebp}
+                >
+                  {t.webpConfirmButton}
+                </button>
+              </div>
+            </div>
+          {/if}
+
+          <div class="mx-[16px] border-t border-divider"></div>
+          <div class="flex items-center justify-between gap-[16px] px-[16px] py-[12px]">
+            <label for="webp-original-policy" class="text-[14px]">{t.webpOriginalPolicyLabel}</label>
+            <select
+              id="webp-original-policy"
+              value={settings?.webpOriginalPolicy ?? "trash"}
+              disabled={settings === null}
+              onchange={setOriginalPolicy}
+              class="h-[30px] rounded-[7px] border border-border bg-bg px-[10px] text-[13px] text-text outline-none focus:border-tomato disabled:opacity-50"
+            >
+              <option value="trash">{t.webpOriginalTrash}</option>
+              <option value="delete">{t.webpOriginalDelete}</option>
+            </select>
+          </div>
+
+          <div class="mx-[16px] border-t border-divider"></div>
+          <ToggleRow
+            id="copy-webp-as-png"
+            label={t.copyWebpAsPng}
+            caption={t.copyWebpAsPngCaption}
+            checked={settings?.copyWebpAsPng ?? true}
+            disabled={settings === null}
+            onchange={setCopyWebpAsPng}
+          />
+
+          <div class="mx-[16px] border-t border-divider"></div>
+          <div class="flex items-center justify-between gap-[16px] px-[16px] py-[13px]">
+            <span class="text-[14px]">{t.webpConvertedLabel}</span>
+            <span class="text-[13px] text-text-muted tabular-nums" aria-live="polite">
+              {#if webpStats === null}
+                —
+              {:else if webpStats.converted > 0}
+                {t.webpConvertedValue(webpStats.converted, bytesLabel(webpStats.savedBytes))}
+              {:else}
+                {t.noneValue}
+              {/if}
+            </span>
+          </div>
+
+          <div class="mx-[16px] border-t border-divider"></div>
+          <div class="px-[16px] py-[13px]">
+            <div class="flex items-center justify-between gap-[16px]">
+              <span class="text-[14px]">{t.webpPendingLabel}</span>
+              <span class="text-[13px] text-text-muted tabular-nums" aria-live="polite">
+                {#if webpStats === null}
+                  —
+                {:else if webpStats.pending > 0}
+                  {t.webpPendingValue(webpStats.pending)}
+                {:else}
+                  {t.noneValue}
+                {/if}
+              </span>
+            </div>
+
+            {#if batchConfirming}
+              <div class="mt-[10px] flex flex-col gap-[8px]" role="group" aria-labelledby="webp-batch-confirm-text">
+                <p id="webp-batch-confirm-text" class="m-0 text-[13px]" aria-live="polite">
+                  {t.webpConvertNowConfirm(webpStats?.pending ?? 0, settings?.webpOriginalPolicy ?? "trash")}
+                </p>
+                <div class="flex justify-end gap-[8px]">
+                  <button
+                    type="button"
+                    class="h-[30px] rounded-lg border border-border px-3 text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
+                    onclick={() => (batchConfirming = false)}
+                  >
+                    {t.webpCancel}
+                  </button>
+                  <button
+                    type="button"
+                    class="h-[30px] rounded-lg bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80"
+                    onclick={() => void runBatchConvert()}
+                  >
+                    {t.webpConfirmButton}
+                  </button>
+                </div>
+              </div>
+            {:else}
+              <div class="mt-[10px] flex items-center gap-[10px]">
+                <button
+                  type="button"
+                  disabled={settings === null || batchRunning || !webpStats || webpStats.pending === 0}
+                  class="inline-flex h-[30px] items-center rounded-[8px] border border-border bg-bg px-[10px] text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border disabled:cursor-default disabled:opacity-45 motion-reduce:transition-none"
+                  onclick={() => void startBatchConvert()}
+                >
+                  {#if batchRunning}
+                    {batchProgress
+                      ? t.webpConvertNowProgress(batchProgress.done, batchProgress.total)
+                      : t.webpConvertNowRunning}
+                  {:else}
+                    {t.webpConvertNowButton}
+                  {/if}
+                </button>
+                {#if batchResultText}
+                  <span class="min-w-0 truncate text-[12px] text-text-muted tabular-nums" aria-live="polite">
+                    {batchResultText}
+                  </span>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        </Section>
+        <p class="m-0 px-[4px] text-[12px] leading-[17px] text-text-muted">
+          {settings?.webpOriginalPolicy === "delete" ? t.webpNoteDelete : t.webpNoteTrash}
+        </p>
+      </div>
+
+      <Section
+        id="clipboard"
+        title={t.clipboardTitle}
+        message={clipboardError ? { text: clipboardError, tone: "error" } : null}
+      >
+        <ToggleRow
+          id="clipboard-capture"
+          label={t.clipboardCapture}
+          caption={t.clipboardCaptureCaption}
+          checked={settings?.clipboardCapture ?? false}
+          disabled={settings === null || clipboardBusy}
+          onchange={setClipboardCapture}
+        />
+      </Section>
+    </div>
+
+    <!-- 검색 -->
+    <div
+      id="panel-search"
+      role="tabpanel"
+      aria-labelledby="tab-search"
+      hidden={activeTab !== "search"}
+      class={activeTab === "search" ? "flex flex-col gap-[20px]" : "hidden"}
+    >
+      <Section id="ocr" title={t.ocrTitle} message={ocrMessage}>
+        <ToggleRow
+          id="ocr-enabled"
+          label={t.ocrEnabled}
+          caption={t.ocrEnabledCaption}
+          checked={settings?.ocrEnabled ?? true}
+          disabled={settings === null}
+          onchange={setOcrEnabled}
+        />
+
+        <div class="mx-[16px] border-t border-divider"></div>
+        <div class="flex items-center justify-between gap-[16px] px-[16px] py-[13px]">
+          <span class="text-[14px]">{t.ocrIndexLabel}</span>
+          <span class="text-[13px] text-text-muted tabular-nums" aria-live="polite">
+            {#if ocrStats}
+              {t.ocrIndexStats(ocrStats.total, ocrStats.done, ocrStats.pending)}
+            {:else if ocrStatsError}
+              <span class="text-tomato-text">{t.ocrIndexFailed}</span>
+            {:else}
+              {t.ocrIndexLoading}
+            {/if}
+          </span>
+        </div>
+
+        <div class="mx-[16px] border-t border-divider"></div>
+        <ToggleRow
+          id="ocr-throttle-on-battery"
+          label={t.ocrThrottleOnBattery}
+          caption={t.ocrThrottleOnBatteryCaption}
+          checked={settings?.ocrThrottleOnBattery ?? true}
+          disabled={settings === null || !settings.ocrEnabled}
+          onchange={setOcrThrottle}
+        />
+
+        <div class="mx-[16px] border-t border-divider"></div>
+        <ToggleRow
+          id="ocr-pause-on-battery-saver"
+          label={t.ocrPauseOnBatterySaver}
+          caption={t.ocrPauseOnBatterySaverCaption}
+          checked={settings?.ocrPauseOnBatterySaver ?? true}
+          disabled={settings === null || !settings.ocrEnabled}
+          onchange={setOcrPause}
+        />
+      </Section>
+
+      <OcrLanguagesSection active={activeTab === "search"} />
     </div>
   </main>
 
-  <footer class="shrink-0 py-[14px] text-center text-[12px] text-text-muted tabular-nums">{t.footer(version)}</footer>
+  <footer class="shrink-0 border-t border-divider py-[12px] text-center text-[12px] text-text-muted tabular-nums">
+    {t.footer(version)}
+  </footer>
 </div>
 
 <style>

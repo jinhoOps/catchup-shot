@@ -80,6 +80,7 @@ enum Engine {
 
 /// 워커들이 함께 보는 상태. 모두 [`Shared::state`] 잠금 안에서만 바꿉니다.
 struct State {
+    enabled: bool,
     policy: PowerPolicy,
     stopped: bool,
     engine: Engine,
@@ -98,9 +99,10 @@ struct State {
 }
 
 impl State {
-    /// 더 일할 워커가 없는지(멈춤, 엔진 없음, 남은 일 없음, 정책상 0명).
+    /// 더 일할 워커가 없는지(멈춤, 기능 끔, 엔진 없음, 남은 일 없음, 정책상 0명).
     fn idle(&self) -> bool {
         self.stopped
+            || !self.enabled
             || self.engine == Engine::Gone
             || !self.has_work
             || self.policy.ocr_workers() == 0
@@ -235,7 +237,8 @@ impl Shared {
             self.sink.run_finished();
         }
 
-        let resting = st.policy == PowerPolicy::Paused
+        let resting = st.enabled
+            && st.policy == PowerPolicy::Paused
             && st.engine == Engine::Ready
             && !st.stopped
             && st.has_work
@@ -264,6 +267,20 @@ pub struct OcrHandle {
 }
 
 impl OcrHandle {
+    /// OCR 기능 전체를 켜거나 끕니다. 끄면 진행 중인 회차를 정리하고 잠들며, 켜면 대기열을 깨웁니다.
+    pub fn set_enabled(&self, enabled: bool) {
+        let mut st = self.shared.lock();
+        if st.enabled == enabled {
+            return;
+        }
+        st.enabled = enabled;
+        if enabled {
+            st.has_work = true;
+        }
+        self.shared.settle(&mut st);
+        self.shared.cv.notify_all();
+    }
+
     /// 새 스크린샷이 색인됐습니다. 워커가 자고 있으면 깨웁니다. 블로킹하지 않습니다.
     pub fn wake(&self) {
         let mut st = self.shared.lock();
@@ -325,12 +342,18 @@ impl OcrHandle {
 }
 
 /// 워커 스레드를 띄웁니다. 엔진은 첫 워커 스레드 안에서 만들고 다른 워커와 나눠 씁니다.
-pub fn spawn(app: AppHandle, index: Arc<Index>, policy: PowerPolicy) -> anyhow::Result<OcrHandle> {
+pub fn spawn(
+    app: AppHandle,
+    index: Arc<Index>,
+    policy: PowerPolicy,
+    enabled: bool,
+) -> anyhow::Result<OcrHandle> {
     spawn_with(
         index,
         Box::new(TauriSink(app)),
         Box::new(catchup_ocr::default_engine),
         Options {
+            enabled,
             policy,
             progress_every: PROGRESS_EVERY,
             max_workers: MAX_WORKERS,
@@ -339,6 +362,7 @@ pub fn spawn(app: AppHandle, index: Arc<Index>, policy: PowerPolicy) -> anyhow::
 }
 
 struct Options {
+    enabled: bool,
     policy: PowerPolicy,
     progress_every: Duration,
     /// 띄울 스레드 수. 앱은 [`MAX_WORKERS`], 테스트는 순서를 확정하려고 1을 쓰기도 합니다.
@@ -358,6 +382,7 @@ fn spawn_with(
         progress_every: options.progress_every,
         max_workers: options.max_workers.max(1),
         state: Mutex::new(State {
+            enabled: options.enabled,
             policy: options.policy,
             stopped: false,
             engine: Engine::Starting,
@@ -459,7 +484,7 @@ impl Worker {
             if st.stopped || st.engine == Engine::Gone {
                 break;
             }
-            if self.k >= st.policy.ocr_workers() || !st.has_work {
+            if !st.enabled || self.k >= st.policy.ocr_workers() || !st.has_work {
                 if st.idle() && st.in_flight.is_empty() && st.slot.is_some() {
                     // 대기열 전체가 쉽니다. 엔진을 놓아 메모리를 돌려줍니다(잠금 밖에서 해제).
                     let engine = st.slot.take();
@@ -841,6 +866,7 @@ mod tests {
                 Box::new(rec.clone()),
                 Box::new(move || Ok(Box::new(e.clone()) as Box<dyn OcrEngine>)),
                 Options {
+                    enabled: true,
                     policy,
                     progress_every: every,
                     max_workers,
@@ -1023,6 +1049,7 @@ mod tests {
             Box::new(rec.clone()),
             Box::new(|| Err(OcrError::Unsupported)),
             Options {
+                enabled: true,
                 policy: PowerPolicy::Paused,
                 progress_every: Duration::ZERO,
                 max_workers: MAX_WORKERS,
@@ -1297,6 +1324,7 @@ mod tests {
                 }) as Box<dyn OcrEngine>)
             }),
             Options {
+                enabled: true,
                 policy: PowerPolicy::Normal,
                 progress_every: Duration::ZERO,
                 max_workers: MAX_WORKERS,
@@ -1351,6 +1379,7 @@ mod tests {
                 }
             }),
             Options {
+                enabled: true,
                 policy: PowerPolicy::Normal,
                 progress_every: Duration::ZERO,
                 max_workers: 1,
@@ -1408,6 +1437,7 @@ mod tests {
                 Ok(Box::new(e) as Box<dyn OcrEngine>)
             }),
             Options {
+                enabled: true,
                 policy: PowerPolicy::Paused,
                 progress_every: Duration::ZERO,
                 max_workers: 1,
@@ -1483,6 +1513,7 @@ mod tests {
                 }
             }),
             Options {
+                enabled: true,
                 policy: PowerPolicy::Normal,
                 progress_every: Duration::ZERO,
                 max_workers: 1,
@@ -1495,6 +1526,37 @@ mod tests {
 
         // 언어 팩 설치 뒤 재시도하면 워커를 다시 띄워 읽습니다.
         h.reload_and_requeue().unwrap();
+        eventually(|| fx.status(&shot).0 == OcrStatus::Done);
+        h.stop();
+    }
+
+    #[test]
+    fn disable_ocr_pauses_without_resting_and_reenable_resumes() {
+        let fx = Fixture::new();
+        let shot = fx.add("a.png", 1);
+        let rec = Recorder::default();
+        let h = spawn_with(
+            fx.index.clone(),
+            Box::new(rec.clone()),
+            Box::new(|| Ok(Box::new(FakeEngine::default()) as Box<dyn OcrEngine>)),
+            Options {
+                enabled: false,
+                policy: PowerPolicy::Paused,
+                progress_every: Duration::ZERO,
+                max_workers: 1,
+            },
+        )
+        .unwrap();
+        thread::sleep(Duration::from_millis(80));
+        assert_eq!(fx.status(&shot).0, OcrStatus::Pending);
+        // 기능이 꺼진 동안은 Paused여도 트레이를 "쉬는 중"으로 바꾸지 않습니다.
+        assert!(rec.resting().is_empty());
+
+        h.set_policy(PowerPolicy::Normal);
+        thread::sleep(Duration::from_millis(60));
+        assert_eq!(fx.status(&shot).0, OcrStatus::Pending);
+
+        h.set_enabled(true);
         eventually(|| fx.status(&shot).0 == OcrStatus::Done);
         h.stop();
     }

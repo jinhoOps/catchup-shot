@@ -391,3 +391,55 @@ fn only_currently_watched_folders_are_candidates() {
         None
     );
 }
+
+#[test]
+fn batch_candidates_ignore_age_and_retry_backoff_but_respect_ocr_flag() {
+    let db = Db::new();
+    // 방금 만든(1시간 미만) 완료 PNG와 방금 사용한 PNG 모두 수동 일괄 변환 대상에 들어갑니다.
+    let recent = db.png("recent.png", NOW);
+    db.index.mark_used(recent.id, NOW).unwrap();
+    // OCR 대기 중인 PNG는 include_pending_ocr가 true일 때만 포함됩니다.
+    let _pending_ocr = db.add("pending.png", NOW - 10, "png", OcrStatus::Pending);
+    // 일시 실패(retry_at 있음)도 수동 일괄 변환에서는 다시 시도합니다.
+    let transient = db.png("transient.png", NOW - 20);
+    let j1 = db
+        .index
+        .begin_conversion(&transient, &target(&transient), NOW - 10)
+        .unwrap();
+    db.index
+        .end_conversion(
+            j1,
+            ConversionStage::Failed,
+            "Trash",
+            Some(NOW + HOUR),
+            NOW - 5,
+        )
+        .unwrap();
+    // 영구 실패(retry_at 없음)나 건너뜀은 제외합니다.
+    let skipped = db.png("skip.png", NOW - 30);
+    let j2 = db
+        .index
+        .begin_conversion(&skipped, &target(&skipped), NOW - 10)
+        .unwrap();
+    db.index
+        .end_conversion(j2, ConversionStage::Skipped, "Larger", None, NOW - 5)
+        .unwrap();
+
+    let strict: Vec<String> = db
+        .index
+        .webp_batch_candidates(&db.folders(), false, 10)
+        .unwrap()
+        .into_iter()
+        .map(|s| s.path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(strict, vec!["transient.png", "recent.png"]);
+
+    let all: Vec<String> = db
+        .index
+        .webp_batch_candidates(&db.folders(), true, 10)
+        .unwrap()
+        .into_iter()
+        .map(|s| s.path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(all, vec!["transient.png", "pending.png", "recent.png"]);
+}

@@ -13,7 +13,24 @@ mod normalize;
 mod win;
 
 pub use lang::{is_language_installed, language_matches, pick_language_indices};
-pub use normalize::{merge_lines, normalize_line};
+pub use normalize::{dedup_layout_lines, merge_lines, normalize_line};
+
+/// 이미지 안의 단어 하나와 원본 이미지 좌표(px).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OcrWord {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// 이미지 안의 글자 한 줄과 포함된 단어 목록.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OcrLine {
+    pub text: String,
+    pub words: Vec<OcrWord>,
+}
 
 /// OCR 에러.
 #[derive(Debug, thiserror::Error)]
@@ -42,8 +59,21 @@ pub trait OcrEngine: Send + Sync {
     /// 블로킹 호출입니다. 앱은 전용 워커 스레드에서 부릅니다.
     fn recognize(&self, path: &Path) -> Result<String>;
 
+    /// `path` 이미지에서 단어 좌표를 포함한 줄 목록을 돌려줍니다.
+    fn recognize_layout(&self, _path: &Path) -> Result<Vec<OcrLine>> {
+        Err(Error::Unsupported)
+    }
+
     /// 이 엔진이 읽는 언어 태그(BCP-47, 예: `"ko"`, `"ja"`, `"en-US"`).
     fn languages(&self) -> Vec<String>;
+}
+
+/// 기본 OCR 엔진으로 이미지에서 단어 좌표 포함 줄 목록을 추출합니다.
+///
+/// [`OcrEngine::recognize`]와 마찬가지로 STA 스레드(UI 메인 스레드)에서 부르면 [`Error::Os`]를 돌려주므로
+/// 전용 스레드나 MTA 스레드에서 호출하세요.
+pub fn recognize_layout(path: &Path) -> Result<Vec<OcrLine>> {
+    default_engine()?.recognize_layout(path)
 }
 
 /// 이 PC에서 쓸 수 있는 기본 엔진을 만듭니다.

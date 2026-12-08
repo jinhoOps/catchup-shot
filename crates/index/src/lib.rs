@@ -14,7 +14,7 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use rusqlite_migration::{M, Migrations};
 
-pub use model::{Cursor, NewShot, OcrStatus, Page, Shot};
+pub use model::{Cursor, NewShot, OcrStats, OcrStatus, Page, Shot};
 use model::{source_from_str, source_to_str};
 pub use webp::{Conversion, ConversionStage, FinishedConversion, WebpStats};
 
@@ -25,7 +25,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const FTS_MIN_CHARS: usize = 3;
 
 const SHOT_COLUMNS: &str = "id, folder_id, path, source, created_at, width, height, bytes, \
-     hash, format, thumb_path, ocr_status, ocr_text, used_at";
+     hash, format, thumb_path, ocr_status, ocr_text, used_at, hidden";
 
 /// 이 크레이트의 오류.
 #[derive(Debug, thiserror::Error)]
@@ -45,6 +45,7 @@ fn migrations() -> Migrations<'static> {
     Migrations::new(vec![
         M::up(include_str!("migrations/0001_init.sql")),
         M::up(include_str!("migrations/0002_webp_conversions.sql")),
+        M::up(include_str!("migrations/0003_hidden_shots.sql")),
     ])
 }
 
@@ -221,12 +222,21 @@ impl Index {
         Ok(n > 0)
     }
 
+    /// 목록과 검색에서 숨깁니다(원본 파일은 건드리지 않습니다). 새로 숨긴 행이 있으면 `true`.
+    pub fn hide_shot(&self, id: i64) -> Result<bool> {
+        let n = self
+            .conn()
+            .prepare_cached("UPDATE shots SET hidden = 1 WHERE id = ?1 AND hidden = 0")?
+            .execute([id])?;
+        Ok(n > 0)
+    }
+
     /// OCR 대기 중인 스크린샷을 최신순으로 최대 `limit`개 돌려줍니다.
     pub fn pending_ocr(&self, limit: u32) -> Result<Vec<Shot>> {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(&format!(
             "SELECT {SHOT_COLUMNS} FROM shots
-             WHERE ocr_status = 0 OR ocr_status IS NULL
+             WHERE hidden = 0 AND (ocr_status = 0 OR ocr_status IS NULL)
              ORDER BY created_at DESC, id DESC
              LIMIT ?1"
         ))?;
@@ -239,10 +249,30 @@ impl Index {
         let n: i64 = self
             .conn()
             .prepare_cached(
-                "SELECT COUNT(*) FROM shots WHERE ocr_status = 0 OR ocr_status IS NULL",
+                "SELECT COUNT(*) FROM shots WHERE hidden = 0 AND (ocr_status = 0 OR ocr_status IS NULL)",
             )?
             .query_row([], |r| r.get(0))?;
         Ok(u64::try_from(n).unwrap_or(0))
+    }
+
+    /// 설정 창의 글자 읽기 통계: 전체, 읽음(`Done`), 대기(`Pending`).
+    pub fn ocr_stats(&self) -> Result<OcrStats> {
+        let (total, done, pending): (i64, i64, i64) = self
+            .conn()
+            .prepare_cached(
+                "SELECT
+                    COUNT(*),
+                    COALESCE(SUM(CASE WHEN ocr_status = 1 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN ocr_status = 0 OR ocr_status IS NULL THEN 1 ELSE 0 END), 0)
+                 FROM shots
+                 WHERE hidden = 0",
+            )?
+            .query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(OcrStats {
+            total: u64::try_from(total).unwrap_or(0),
+            done: u64::try_from(done).unwrap_or(0),
+            pending: u64::try_from(pending).unwrap_or(0),
+        })
     }
 
     /// 최신순 목록 한 페이지. `(created_at, id)` 키셋 페이지네이션이라 `created_at`이 같은 행도
@@ -261,6 +291,7 @@ impl Index {
             None => {
                 let mut stmt = conn.prepare_cached(&format!(
                     "SELECT {SHOT_COLUMNS} FROM shots
+                     WHERE hidden = 0
                      ORDER BY created_at DESC, id DESC
                      LIMIT ?1"
                 ))?;
@@ -270,7 +301,7 @@ impl Index {
             Some(c) => {
                 let mut stmt = conn.prepare_cached(&format!(
                     "SELECT {SHOT_COLUMNS} FROM shots
-                     WHERE created_at < ?1 OR (created_at = ?1 AND id < ?2)
+                     WHERE hidden = 0 AND (created_at < ?1 OR (created_at = ?1 AND id < ?2))
                      ORDER BY created_at DESC, id DESC
                      LIMIT ?3"
                 ))?;
@@ -303,6 +334,7 @@ impl Index {
                 "SELECT {SHOT_COLUMNS} FROM shots
                  JOIN (SELECT rowid AS fts_id, bm25(shots_fts) AS fts_rank
                        FROM shots_fts WHERE shots_fts MATCH ?1) ON id = fts_id
+                 WHERE hidden = 0
                  ORDER BY fts_rank, created_at DESC, id DESC
                  LIMIT ?2"
             ))?;
@@ -311,7 +343,7 @@ impl Index {
         } else {
             let mut stmt = conn.prepare_cached(&format!(
                 "SELECT {SHOT_COLUMNS} FROM shots
-                 WHERE ocr_text LIKE ?1 ESCAPE '\\'
+                 WHERE hidden = 0 AND ocr_text LIKE ?1 ESCAPE '\\'
                  ORDER BY created_at DESC, id DESC
                  LIMIT ?2"
             ))?;
@@ -371,6 +403,7 @@ fn shot_from_row(row: &Row<'_>) -> rusqlite::Result<Shot> {
         ocr_status: row.get(11)?,
         ocr_text: row.get(12)?,
         used_at: row.get(13)?,
+        hidden: row.get::<_, i64>(14)? != 0,
     })
 }
 

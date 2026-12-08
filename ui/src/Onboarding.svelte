@@ -21,7 +21,7 @@
   let busy = $state(false);
   let error = $state<string | null>(null);
 
-  const hotkeyParts = $derived(splitHotkey(settings?.galleryHotkey ?? "Ctrl+Alt+S"));
+  const hotkeyParts = $derived(splitHotkey(settings?.galleryHotkey ?? "Alt+Shift+A"));
 
   let saving: Promise<unknown> = Promise.resolve();
   function save(patch: Partial<Settings>): Promise<Settings> {
@@ -48,18 +48,6 @@
       error = errorText(err, ko.settings.saveFailed);
     } finally {
       busy = false;
-    }
-  }
-
-  async function setClipboardCapture(on: boolean) {
-    if (!settings || busy) return;
-    error = null;
-    settings.clipboardCapture = on;
-    try {
-      await save({ clipboardCapture: on });
-    } catch (err) {
-      if (settings) settings.clipboardCapture = !on;
-      error = errorText(err, ko.settings.saveFailed);
     }
   }
 
@@ -177,15 +165,6 @@
         <p class="m-0 mt-[8px] text-[14px] leading-[1.55] text-text-muted">{t.featuresBody}</p>
 
         <div class="mt-[22px] rounded-[10px] border border-border bg-surface">
-          <ToggleRow
-            id="ob-clipboard"
-            label={t.clipboardTitle}
-            caption={t.clipboardCaption}
-            checked={settings?.clipboardCapture ?? false}
-            disabled={settings === null || busy}
-            onchange={setClipboardCapture}
-          />
-          <div class="mx-[16px] border-t border-divider"></div>
           <ToggleRow
             id="ob-webp"
             label={t.webpTitle}

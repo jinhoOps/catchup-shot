@@ -17,6 +17,7 @@
     oncopy,
     onactivate,
     ondrag,
+    oncontextmenu,
   }: {
     shot: ShotDto;
     /** 선택 링과 굵은 시간 표시 */
@@ -31,10 +32,12 @@
     onselect: (id: number) => void;
     /** 복사 버튼(hover)을 눌렀을 때 */
     oncopy: (id: number) => void;
-    /** 카드를 클릭했을 때(끌기가 아니었을 때). 갤러리는 PNG 복사를 하고 창은 그대로 둡니다. */
+    /** 카드를 더블 클릭했을 때(끌기가 아니었을 때). 뷰어·편집 창을 엽니다. */
     onactivate: (id: number) => void;
     /** 끌기를 시작합니다. 놓거나 취소할 때까지 pending인 Promise를 돌려줍니다. */
     ondrag: (id: number) => Promise<void>;
+    /** 우클릭 메뉴를 열 때 */
+    oncontextmenu?: (id: number, e: MouseEvent) => void;
   } = $props();
 
   const src = $derived(shot.thumbPath ? thumbUrl(shot.thumbPath) : null);
@@ -87,14 +90,29 @@
     }
     (e.currentTarget as HTMLElement).focus({ preventScroll: true });
     onselect(shot.id);
-    // 더블클릭의 두 번째 click(detail 2)으로 한 번 더 복사하지 않습니다.
-    if (e.detail <= 1) onactivate(shot.id);
+  }
+
+  function ondblclick(e: MouseEvent) {
+    if (suppressClick || dragging) {
+      suppressClick = false;
+      return;
+    }
+    (e.currentTarget as HTMLElement).focus({ preventScroll: true });
+    onselect(shot.id);
+    onactivate(shot.id);
   }
 
   function onCopyClick(e: MouseEvent) {
     e.stopPropagation();
     onselect(shot.id);
     oncopy(shot.id);
+  }
+
+  function onContextMenu(e: MouseEvent) {
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).focus({ preventScroll: true });
+    onselect(shot.id);
+    oncontextmenu?.(shot.id, e);
   }
 </script>
 
@@ -114,12 +132,14 @@
   onpointerup={onpointerend}
   onpointercancel={onpointerend}
   {onclick}
+  {ondblclick}
+  oncontextmenu={onContextMenu}
   onfocus={() => onselect(shot.id)}
 >
-  <!-- 선택 링: 썸네일 바깥 2px 간격에 2px Tomato (DESIGN.md §6-1). 포커스 링도 이것으로 보입니다. -->
+  <!-- 선택 링: 타일 바깥 2px 간격에 2px Tomato (DESIGN.md §6-1). 일정 영역 안에 원본 비율을 그대로 담습니다. -->
   <div
     class={[
-      "relative aspect-[16/10] overflow-hidden rounded-lg border border-border bg-surface",
+      "relative grid aspect-[16/10] place-items-center overflow-hidden rounded-lg border border-border bg-divider/55 p-1",
       "outline-2 outline-offset-2",
       selected ? "outline-tomato" : "outline-transparent",
     ]}
@@ -131,16 +151,30 @@
         loading="lazy"
         decoding="async"
         draggable="false"
-        class="pointer-events-none size-full object-cover"
+        class="pointer-events-none max-h-full max-w-full rounded-[4px] object-contain shadow-xs"
       />
     {:else}
-      <div class="size-full animate-pulse bg-divider" role="img" aria-label={ko.thumbLoading}></div>
+      <div class="size-full animate-pulse rounded-[4px] bg-divider" role="img" aria-label={ko.thumbLoading}></div>
     {/if}
 
     <!-- hover: --surface 위 4% 어둡게 (DESIGN.md §7) -->
     <div
       class="pointer-events-none absolute inset-0 bg-text/4 opacity-0 transition-opacity duration-100 group-hover:opacity-100"
     ></div>
+
+    <!-- 평소에는 가리지 않고 hover·선택 시에만 영역 구석에 연하게 해상도를 띄웁니다. -->
+    {#if size}
+      <span
+        class={[
+          "pointer-events-none absolute bottom-1 left-1 rounded-[4px] bg-surface/80 px-1.5 py-[2px] text-[10px] leading-none text-text-muted/85 tabular-nums backdrop-blur-[2px]",
+          "transition-opacity duration-100 motion-reduce:transition-none",
+          selected ? "opacity-85" : "opacity-0 group-hover:opacity-85",
+        ]}
+        aria-hidden="true"
+      >
+        {size}
+      </span>
+    {/if}
 
     <!-- 마우스 전용 빠른 복사. 키보드는 Enter로 같은 일을 합니다. -->
     <button
@@ -155,6 +189,7 @@
       ]}
       onpointerdown={(e) => e.stopPropagation()}
       onclick={onCopyClick}
+      ondblclick={(e) => e.stopPropagation()}
     >
       <!-- lucide "copy" (stroke 1.75) -->
       <svg
@@ -173,14 +208,9 @@
       </svg>
     </button>
   </div>
-  <!-- 좁은 창(150% 배율)에서는 해상도를 말줄임하고 시간은 한 줄로 둡니다. -->
-  <div class="mt-1.5 flex justify-between gap-2 text-xs whitespace-nowrap text-text-muted tabular-nums">
-    <span class={["shrink-0", selected && "font-bold text-tomato-text"]}>{time}</span>
-    <span class="min-w-0 truncate">{size}</span>
-  </div>
   {#if query !== null}
-    <!-- 일치 문구 한 줄. 없으면 빈 줄로 높이를 맞춰 줄이 어긋나지 않게 합니다. -->
-    <p class="m-0 mt-0.5 truncate text-xs leading-[18px] text-text-muted" aria-hidden="true">
+    <!-- 검색일 때만 일치 문구 한 줄. 없으면 빈 줄로 높이를 맞춰 줄이 어긋나지 않게 합니다. -->
+    <p class="m-0 mt-1 truncate text-xs leading-[18px] text-text-muted" aria-hidden="true">
       {#each segments as seg, i (i)}{#if seg.hit}<mark class="rounded-[3px] bg-tomato-soft px-px text-text"
             >{seg.text}</mark
           >{:else}{seg.text}{/if}{:else}&nbsp;{/each}

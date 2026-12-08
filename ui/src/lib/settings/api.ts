@@ -1,6 +1,6 @@
 // 설정 창에서만 쓰는 IPC. 공용 커맨드는 ../api.ts에 있습니다.
 import { invoke } from "@tauri-apps/api/core";
-import type { OcrLanguage, UpdateInfo } from "../types";
+import type { OcrLanguage, OcrStats, OrganizeResult, OrganizeStats, UpdateInfo, WebpBatchResult } from "../types";
 
 /** 앱 버전(Cargo 패키지 버전). 설정 창 맨 아래와 업데이트 줄에 표시합니다. */
 export const appVersion = () => invoke<string>("get_app_version");
@@ -19,3 +19,15 @@ export const getOcrLanguages = () => invoke<OcrLanguage[]>("get_ocr_languages");
 
 /** 부족한 OCR 언어 팩을 설치합니다(UAC 취소 시 오류 없이 돌아옵니다). */
 export const installOcrLanguage = (tag: string) => invoke<void>("install_ocr_language", { tag });
+
+/** 설정 창 검색 탭에 표시할 OCR 색인 통계를 가져옵니다. */
+export const getOcrStats = () => invoke<OcrStats>("get_ocr_stats");
+
+/** 폴더 루트에 정리되지 않고 남은 스크린샷 수를 가져옵니다. */
+export const getOrganizeStats = () => invoke<OrganizeStats>("get_organize_stats");
+
+/** 폴더 맨 위에 있는 기존 스크린샷을 날짜 형식 하위 폴더로 정리합니다. */
+export const organizeExistingShots = () => invoke<OrganizeResult>("organize_existing_shots");
+
+/** 이미 있는 PNG를 지금 한꺼번에 무손실 WebP로 바꿉니다. */
+export const convertExistingWebp = () => invoke<WebpBatchResult>("convert_existing_webp");

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
-use catchup_core::{Settings, normalize_path};
+use catchup_core::{Settings, normalize_path, same_path};
 use catchup_index::Index;
 use tauri::{AppHandle, Manager};
 
@@ -67,9 +67,34 @@ pub fn default_watch_folder(app: &AppHandle) -> anyhow::Result<PathBuf> {
     Ok(normalize_path(&dir))
 }
 
-/// 클립보드 이미지를 PNG로 저장할 폴더(`사진\Screenshots\Catchup`).
+/// 클립보드·편집 이미지를 PNG로 저장할 기본 폴더(`사진\Screenshots\Catchup`).
 pub fn clipboard_folder(app: &AppHandle) -> anyhow::Result<PathBuf> {
     Ok(normalize_path(&default_watch_folder(app)?.join("Catchup")))
+}
+
+/// 편집한 스크린샷(또는 클립보드 캡처)을 저장할 `Catchup` 하위 폴더.
+///
+/// 연결된 폴더 중 Windows 기본 스크린샷 폴더가 있으면 그 아래 `Catchup`, 없으면 첫 번째 연결 폴더 아래 `Catchup`입니다.
+pub fn edited_output_folder(app: &AppHandle, settings: &Settings) -> anyhow::Result<PathBuf> {
+    let system = default_watch_folder(app)?;
+    let folders = watch_folders(app, settings)?;
+    let base = folders
+        .iter()
+        .find(|f| same_path(f, &system))
+        .unwrap_or(&folders[0]);
+    Ok(normalize_path(&base.join("Catchup")))
+}
+
+/// 파이프라인이 암시적으로 함께 감시할 `Catchup` 하위 폴더.
+///
+/// 클립보드 캡처가 켜져 있거나 이미 편집/저장 폴더(`Catchup`)가 존재하면 감시 목록에 넣어
+/// 편집본도 자동으로 갤러리·OCR·WebP 대상에 포함되게 합니다.
+pub fn implicit_watch_folder(
+    app: &AppHandle,
+    settings: &Settings,
+) -> anyhow::Result<Option<PathBuf>> {
+    let dir = edited_output_folder(app, settings)?;
+    Ok((settings.clipboard_capture || dir.is_dir()).then_some(dir))
 }
 
 /// 실제로 감시할 폴더 목록. 설정이 비어 있으면(또는 쓸 수 있는 경로가 없으면) 기본 폴더를 씁니다.

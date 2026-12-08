@@ -3,7 +3,12 @@
 //! 이 모듈이 올린 내용에는 빈 표식 형식 [`OWNED_FORMAT_NAME`]이 함께 붙습니다.
 //! [`crate::clipboard_watch`]는 이 표식을 보고 앱이 직접 복사한 이미지를 다시 캡처하지 않습니다.
 
+use std::path::Path;
+
 use crate::{PlatformError, Result};
+
+/// `DROPFILES` 헤더 크기(바이트: `pFiles` + `POINT` + `fNC` + `fWide`).
+pub const DROPFILES_HEADER_LEN: usize = 20;
 
 /// `BITMAPV5HEADER`의 크기(바이트).
 pub const DIBV5_HEADER_LEN: usize = 124;
@@ -31,6 +36,54 @@ pub const OWNED_FORMAT_NAME: &str = "Catchup.Owned";
 /// Windows가 아니면 [`PlatformError::Unsupported`]를 돌려줍니다.
 pub fn set_image(png: &[u8], width: u32, height: u32, rgba: &[u8]) -> Result<()> {
     imp::set_image(png, width, height, rgba)
+}
+
+/// 파일 하나를 `CF_HDROP`으로 클립보드에 올립니다(메신저·탐색기 붙여넣기용).
+///
+/// [`OWNED_FORMAT_NAME`] 표식도 함께 올려 [`crate::clipboard_watch`]가 다시 저장하지 않게 막습니다.
+pub fn set_file_drop(path: &Path) -> Result<()> {
+    imp::set_file_drop(path)
+}
+
+/// UTF-8 문자열을 NUL 종료 UTF-16LE(`CF_UNICODETEXT`) 바이트로 인코딩합니다.
+pub fn utf16_clipboard_bytes(text: &str) -> Vec<u8> {
+    text.encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+/// 유니코드 텍스트(`CF_UNICODETEXT`)를 클립보드에 넣습니다. 기존 클립보드 내용은 지워집니다.
+pub fn set_text(text: &str) -> Result<()> {
+    imp::set_text(text)
+}
+
+/// `DROPFILES` 헤더 + UTF-16 파일 경로 + 이중 NUL 종료 바이트를 만듭니다.
+pub fn dropfiles_bytes(path: &Path) -> Result<Vec<u8>> {
+    if path.as_os_str().is_empty() || !path.is_absolute() {
+        return Err(PlatformError::InvalidInput("절대 경로가 아닙니다"));
+    }
+    #[cfg(windows)]
+    let wide: Vec<u16> = {
+        use std::os::windows::ffi::OsStrExt;
+        path.as_os_str().encode_wide().collect()
+    };
+    #[cfg(not(windows))]
+    let wide: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
+
+    let mut out = Vec::with_capacity(DROPFILES_HEADER_LEN + (wide.len() + 2) * 2);
+    out.extend_from_slice(&(DROPFILES_HEADER_LEN as u32).to_le_bytes()); // pFiles
+    out.extend_from_slice(&0i32.to_le_bytes()); // pt.x
+    out.extend_from_slice(&0i32.to_le_bytes()); // pt.y
+    out.extend_from_slice(&0u32.to_le_bytes()); // fNC
+    out.extend_from_slice(&1u32.to_le_bytes()); // fWide = TRUE
+    debug_assert_eq!(out.len(), DROPFILES_HEADER_LEN);
+    for unit in wide {
+        out.extend_from_slice(&unit.to_le_bytes());
+    }
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    Ok(out)
 }
 
 /// RGBA 픽셀(위에서 아래로, 행 사이 패딩 없음)을 `CF_DIBV5` 클립보드 데이터로 만듭니다.
@@ -103,6 +156,7 @@ pub fn dibv5_bytes(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>> {
 
 #[cfg(windows)]
 pub(crate) mod imp {
+    use std::path::Path;
     use std::time::Duration;
 
     use windows::Win32::Foundation::{GlobalFree, HANDLE};
@@ -110,7 +164,7 @@ pub(crate) mod imp {
         CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
     };
     use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-    use windows::Win32::System::Ole::CF_DIBV5;
+    use windows::Win32::System::Ole::{CF_DIBV5, CF_HDROP, CF_UNICODETEXT};
     use windows::core::{HSTRING, PCWSTR, w};
 
     use crate::{PlatformError, Result, os_err};
@@ -135,6 +189,27 @@ pub(crate) mod imp {
         put(u32::from(CF_DIBV5.0), &dib)?;
         // 내용은 의미가 없는 표식입니다. 0바이트 할당은 "버려진 블록"이 되므로 1바이트를 씁니다.
         put(owned_format, &[0])?;
+        Ok(())
+    }
+
+    pub fn set_file_drop(path: &Path) -> Result<()> {
+        let dropfiles = super::dropfiles_bytes(path)?;
+        let owned_format = owned_format()?;
+
+        let _clipboard = Clipboard::open()?;
+        // SAFETY: 이 스레드가 바로 위에서 클립보드를 열었습니다.
+        unsafe { EmptyClipboard() }.map_err(|e| os_err("EmptyClipboard", &e))?;
+        put(u32::from(CF_HDROP.0), &dropfiles)?;
+        put(owned_format, &[0])?;
+        Ok(())
+    }
+
+    pub fn set_text(text: &str) -> Result<()> {
+        let bytes = super::utf16_clipboard_bytes(text);
+        let _clipboard = Clipboard::open()?;
+        // SAFETY: 이 스레드가 바로 위에서 클립보드를 열었습니다.
+        unsafe { EmptyClipboard() }.map_err(|e| os_err("EmptyClipboard", &e))?;
+        put(u32::from(CF_UNICODETEXT.0), &bytes)?;
         Ok(())
     }
 
@@ -225,9 +300,19 @@ pub(crate) mod imp {
 
 #[cfg(not(windows))]
 mod imp {
+    use std::path::Path;
+
     use crate::{PlatformError, Result};
 
     pub fn set_image(_png: &[u8], _width: u32, _height: u32, _rgba: &[u8]) -> Result<()> {
+        Err(PlatformError::Unsupported)
+    }
+
+    pub fn set_file_drop(_path: &Path) -> Result<()> {
+        Err(PlatformError::Unsupported)
+    }
+
+    pub fn set_text(_text: &str) -> Result<()> {
         Err(PlatformError::Unsupported)
     }
 }
@@ -352,6 +437,54 @@ mod tests {
             set_image(&[1], 2, 2, &[0; 4]),
             Err(PlatformError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn dropfiles_bytes_encodes_header_and_double_nul_utf16_path() {
+        assert!(matches!(
+            dropfiles_bytes(Path::new("relative.png")),
+            Err(PlatformError::InvalidInput(_))
+        ));
+        #[cfg(windows)]
+        let sample_path = Path::new(r"C:\shots\a.webp");
+        #[cfg(not(windows))]
+        let sample_path = Path::new("/shots/a.webp");
+
+        let b = dropfiles_bytes(sample_path).unwrap();
+        #[cfg(windows)]
+        assert_eq!(
+            std::mem::size_of::<windows::Win32::UI::Shell::DROPFILES>(),
+            DROPFILES_HEADER_LEN
+        );
+        assert_eq!(u32_at(&b, 0), DROPFILES_HEADER_LEN as u32);
+        assert_eq!(u32_at(&b, 16), 1); // fWide
+        let units: Vec<u16> = b[DROPFILES_HEADER_LEN..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        let expected_str = sample_path.to_string_lossy();
+        let mut expected: Vec<u16> = expected_str.encode_utf16().collect();
+        expected.push(0);
+        expected.push(0);
+        assert_eq!(units, expected);
+    }
+
+    #[test]
+    fn utf16_clipboard_bytes_encodes_korean_ascii_and_nul() {
+        assert_eq!(utf16_clipboard_bytes(""), vec![0, 0]);
+        let bytes = utf16_clipboard_bytes("가A\nB");
+        let units: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        assert_eq!(
+            units,
+            vec!['가' as u16, 'A' as u16, '\n' as u16, 'B' as u16, 0]
+        );
     }
 
     /// 실제 시스템 클립보드를 덮어쓰므로 기본으로는 돌리지 않습니다. 직접 돌리려면:

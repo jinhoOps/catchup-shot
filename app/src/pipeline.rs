@@ -25,13 +25,17 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
-use catchup_core::{ShotDto, ShotRemoved, ShotSource, events, normalize_path, path_key, same_path};
+use catchup_core::{
+    DEFAULT_DATE_FOLDER_FORMAT, ShotDto, ShotRemoved, ShotSource, events, normalize_path, path_key,
+    same_path,
+};
 use catchup_imaging::{self as imaging, THUMB_MAX_EDGE};
 use catchup_index::{Cursor, Index, NewShot, Shot};
-use catchup_watcher::{ShotWatcher, WatchEvent, is_watched_image};
+use catchup_watcher::{ShotWatcher, WatchEvent, WatchOptions, is_watched_image};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::ocr_queue::OcrHandle;
+use crate::organizer;
 use crate::webp_gate::ConversionGate;
 
 /// 뺀 폴더의 행을 찾을 때 한 번에 읽는 개수.
@@ -106,13 +110,39 @@ impl RecentIngests {
     }
 }
 
+/// 감시 깊이 및 날짜별 폴더 정리 옵션.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchConfig {
+    pub watch_subfolders: bool,
+    pub organize_by_date: bool,
+    pub date_folder_format: String,
+}
+
+impl Default for WatchConfig {
+    fn default() -> Self {
+        Self {
+            watch_subfolders: false,
+            organize_by_date: false,
+            date_folder_format: DEFAULT_DATE_FOLDER_FORMAT.to_owned(),
+        }
+    }
+}
+
+impl WatchConfig {
+    /// 하위 폴더 감시를 켰거나 날짜 정리가 켜져 있으면 재귀 감시를 씁니다.
+    pub fn effective_recursive(&self) -> bool {
+        self.watch_subfolders || self.organize_by_date
+    }
+}
+
 /// 파이프라인 스레드가 받는 메시지. 감시 이벤트와 제어 명령이 한 채널로 들어와 순서대로 처리됩니다.
 enum Msg {
     Watch(WatchEvent),
-    /// 감시 폴더 목록을 바꿉니다(사용자 폴더 + 선택적 암시 폴더, 정규화된 절대 경로).
+    /// 감시 폴더 목록과 감시·정리 옵션을 바꿉니다.
     Reconfigure {
         user: Vec<PathBuf>,
         implicit: Option<PathBuf>,
+        config: WatchConfig,
     },
     /// WebP 변환이 끝나 [`ConversionGate`]가 보관했던 이벤트를 풀었습니다.
     Flush,
@@ -125,9 +155,17 @@ pub struct PipelineHandle {
 }
 
 impl PipelineHandle {
-    /// 감시 폴더를 `user`(사용자 설정)와 `implicit`(클립보드 저장 폴더 등)으로 바꿉니다.
-    pub fn reconfigure(&self, user: Vec<PathBuf>, implicit: Option<PathBuf>) {
-        if self.tx.send(Msg::Reconfigure { user, implicit }).is_err() {
+    /// 감시 폴더와 재귀·정리 옵션을 바꿉니다.
+    pub fn reconfigure(&self, user: Vec<PathBuf>, implicit: Option<PathBuf>, config: WatchConfig) {
+        if self
+            .tx
+            .send(Msg::Reconfigure {
+                user,
+                implicit,
+                config,
+            })
+            .is_err()
+        {
             tracing::error!("pipeline thread is gone; folder change ignored");
         }
     }
@@ -149,6 +187,7 @@ pub fn spawn(
     recent: Arc<RecentIngests>,
     user_folders: Vec<PathBuf>,
     implicit_folder: Option<PathBuf>,
+    config: WatchConfig,
 ) -> anyhow::Result<PipelineHandle> {
     let (tx, rx) = mpsc::channel();
     let handle = PipelineHandle { tx: tx.clone() };
@@ -164,8 +203,9 @@ pub fn spawn(
                 folder_ids: HashMap::new(),
                 user_folders: Vec::new(),
                 implicit_folder: None,
+                config: WatchConfig::default(),
             };
-            pipeline.run(user_folders, implicit_folder, tx, rx);
+            pipeline.run(user_folders, implicit_folder, config, tx, rx);
         })
         .context("파이프라인 스레드를 시작할 수 없습니다")?;
     Ok(handle)
@@ -230,6 +270,7 @@ pub struct Pipeline {
     pub folder_ids: HashMap<PathBuf, i64>,
     pub user_folders: Vec<PathBuf>,
     pub implicit_folder: Option<PathBuf>,
+    pub config: WatchConfig,
 }
 
 impl Pipeline {
@@ -237,14 +278,17 @@ impl Pipeline {
         mut self,
         user_folders: Vec<PathBuf>,
         implicit_folder: Option<PathBuf>,
+        config: WatchConfig,
         tx: Sender<Msg>,
         rx: mpsc::Receiver<Msg>,
     ) {
+        self.config = config;
         let added = self.set_folders_split(&user_folders, implicit_folder.as_deref());
         let effective = self.effective_folders();
+        let recursive = self.config.effective_recursive();
         // 감시를 먼저 켜야 백필 중에 들어온 파일도 큐에 쌓입니다.
-        let mut watcher = start_watcher(&effective, &tx);
-        tracing::info!(folders = effective.len(), "pipeline started");
+        let mut watcher = start_watcher(&effective, &tx, recursive);
+        tracing::info!(folders = effective.len(), recursive, "pipeline started");
         for folder in &added {
             self.backfill(folder);
         }
@@ -257,26 +301,46 @@ impl Pipeline {
                     }
                 }
                 Msg::Flush => self.flush_parked(),
-                Msg::Reconfigure { user, implicit } => {
-                    if self.same_config(&user, implicit.as_deref()) {
+                Msg::Reconfigure {
+                    user,
+                    implicit,
+                    config,
+                } => {
+                    if self.same_config(&user, implicit.as_deref(), &config) {
                         continue;
                     }
                     let prev_keys = self.effective_keys();
+                    let prev_recursive = self.config.effective_recursive();
+                    self.config = config;
                     let added = self.set_folders_split(&user, implicit.as_deref());
                     let next_keys = self.effective_keys();
-                    if prev_keys != next_keys {
+                    let next_recursive = self.config.effective_recursive();
+
+                    if prev_recursive
+                        && !next_recursive
+                        && let Err(err) = self.forget_non_root_shots()
+                    {
+                        tracing::warn!("cannot forget subfolder shots: {err:#}");
+                    }
+
+                    if prev_keys != next_keys || prev_recursive != next_recursive {
                         let effective = self.effective_folders();
-                        // 새 감시자를 먼저 켜고 옛 감시자를 끕니다. 그 사이 두 감시자가 같은 파일을 알려도
-                        // 색인은 경로로 중복을 거르므로 괜찮고, 옮겨 가는 동안 놓치는 파일이 없습니다.
-                        let next = start_watcher(&effective, &tx);
+                        // 새 감시자를 먼저 켜고 옛 감시자를 끕니다.
+                        let next = start_watcher(&effective, &tx, next_recursive);
                         drop(watcher);
                         watcher = next;
                         tracing::info!(
                             folders = effective.len(),
                             added = added.len(),
+                            recursive = next_recursive,
                             "watch folders changed"
                         );
-                        for folder in &added {
+                        let to_backfill = if !prev_recursive && next_recursive {
+                            effective
+                        } else {
+                            added
+                        };
+                        for folder in &to_backfill {
                             self.backfill(folder);
                         }
                     }
@@ -298,8 +362,9 @@ impl Pipeline {
         keys
     }
 
-    fn same_config(&self, user: &[PathBuf], implicit: Option<&Path>) -> bool {
+    fn same_config(&self, user: &[PathBuf], implicit: Option<&Path>, config: &WatchConfig) -> bool {
         same_folder_set(&self.user_folders, user)
+            && self.config == *config
             && match (self.implicit_folder.as_deref(), implicit) {
                 (None, None) => true,
                 (Some(a), Some(b)) => same_path(a, b),
@@ -388,19 +453,40 @@ impl Pipeline {
         added
     }
 
-    /// `folders` 바로 아래 파일의 색인 행과 썸네일 캐시를 지웁니다(원본 아님).
+    /// `path`를 소유한 감시 폴더와 그 DB id. 재귀 감시 시 가장 깊은 일치 폴더(예: `Catchup`)를 고릅니다.
+    fn owner_folder(&self, path: &Path) -> Option<(PathBuf, i64)> {
+        if !self.config.effective_recursive() {
+            let parent = path.parent()?;
+            return self
+                .folder_ids
+                .iter()
+                .find(|(root, _)| same_path(root, parent))
+                .map(|(root, &id)| (root.clone(), id));
+        }
+        let best = self
+            .folder_ids
+            .iter()
+            .filter(|(root, _)| organizer::is_under_dir(path, root))
+            .max_by_key(|(root, _)| path_key(root).len())
+            .map(|(root, &id)| (root.clone(), id))?;
+        if has_hidden_relative_dir(path, &best.0) {
+            return None;
+        }
+        Some(best)
+    }
+
+    /// 뺀 폴더 아래 파일의 색인 행과 썸네일 캐시를 지웁니다(원본 아님).
     fn forget_folders(&self, folders: &[PathBuf]) -> anyhow::Result<()> {
-        let keys: Vec<String> = folders.iter().map(|f| path_key(f)).collect();
         let mut doomed = Vec::new();
         let mut cursor: Option<Cursor> = None;
         loop {
             let page = self.index.list_shots(cursor, SCAN_PAGE)?;
             doomed.extend(page.items.into_iter().filter(|shot| {
                 shot.source == ShotSource::File
-                    && shot
-                        .path
-                        .parent()
-                        .is_some_and(|p| keys.contains(&path_key(p)))
+                    && folders
+                        .iter()
+                        .any(|rem| organizer::is_under_dir(&shot.path, rem))
+                    && self.owner_folder(&shot.path).is_none()
             }));
             match page.next_cursor {
                 Some(next) => cursor = Some(next),
@@ -414,21 +500,41 @@ impl Pipeline {
         Ok(())
     }
 
+    /// 하위 폴더 감시를 껐을 때, 사용자 폴더 하위 폴더에 있던 색인 행을 정리합니다(원본과 `Catchup` 제외).
+    fn forget_non_root_shots(&self) -> anyhow::Result<()> {
+        let mut doomed = Vec::new();
+        let mut cursor: Option<Cursor> = None;
+        loop {
+            let page = self.index.list_shots(cursor, SCAN_PAGE)?;
+            doomed.extend(page.items.into_iter().filter(|shot| {
+                shot.source == ShotSource::File && self.owner_folder(&shot.path).is_none()
+            }));
+            match page.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        for shot in &doomed {
+            self.forget(shot)?;
+        }
+        if !doomed.is_empty() {
+            tracing::info!(count = doomed.len(), "forgot subfolder shots");
+        }
+        Ok(())
+    }
+
     /// 감시 폴더 밖의 이벤트를 거릅니다. 감시자를 바꾸는 동안 옛 감시자가 보낸 이벤트가 뺀 폴더의 파일을
     /// 다시 색인하지 않도록 합니다. 폴더 밖으로 이름이 바뀐 파일은 지워진 것으로 봅니다.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn screen(&self, event: WatchEvent) -> Option<WatchEvent> {
-        let watched = |path: &Path| {
-            path.parent().is_some_and(|parent| {
-                let key = path_key(parent);
-                self.folder_ids.keys().any(|f| path_key(f) == key)
-            })
-        };
         match event {
-            WatchEvent::Created(path) => watched(&path).then_some(WatchEvent::Created(path)),
+            WatchEvent::Created(path) => self
+                .owner_folder(&path)
+                .is_some()
+                .then_some(WatchEvent::Created(path)),
             WatchEvent::Removed(path) => Some(WatchEvent::Removed(path)),
             WatchEvent::Renamed { from, to } => {
-                if watched(&to) {
+                if self.owner_folder(&to).is_some() {
                     Some(WatchEvent::Renamed { from, to })
                 } else {
                     Some(WatchEvent::Removed(from))
@@ -471,24 +577,13 @@ impl Pipeline {
 
     /// 폴더의 기존 이미지를 최신순으로 색인합니다.
     pub fn backfill(&self, folder: &Path) {
-        let entries = match fs::read_dir(folder) {
-            Ok(entries) => entries,
-            Err(err) => {
-                tracing::warn!(%err, "cannot read watch folder");
-                return;
-            }
-        };
-        let mut files: Vec<(PathBuf, i64)> = entries
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.is_file() && is_watched_image(p))
-            // 변환 중인 원본·대상은 변환이 끝난 뒤 이벤트로 정리됩니다.
-            .filter(|p| !self.gate.is_held(p))
-            .map(|p| {
-                let t = modified_ms(&p).unwrap_or(0);
-                (p, t)
-            })
-            .collect();
+        let mut files = Vec::new();
+        self.collect_images(
+            folder,
+            folder,
+            self.config.effective_recursive(),
+            &mut files,
+        );
         files.sort_by_key(|(_, t)| Reverse(*t));
 
         let total = files.len();
@@ -500,11 +595,88 @@ impl Pipeline {
         tracing::info!(total, "backfill finished");
     }
 
+    fn collect_images(
+        &self,
+        dir: &Path,
+        root: &Path,
+        recursive: bool,
+        out: &mut Vec<(PathBuf, i64)>,
+    ) {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(err) => {
+                tracing::warn!(%err, "cannot read watch folder");
+                return;
+            }
+        };
+        for entry in entries.filter_map(Result::ok) {
+            if entry.file_type().is_ok_and(|t| t.is_symlink()) {
+                continue;
+            }
+            let p = entry.path();
+            if p.is_dir() {
+                if !recursive {
+                    continue;
+                }
+                let hidden = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|s| s.starts_with('.') || s.starts_with('~'));
+                if hidden {
+                    continue;
+                }
+                // Catchup 등 따로 등록된 루트는 그 루트의 backfill이 맡으므로 여기서 훑지 않습니다.
+                let other_root = !same_path(&p, root)
+                    && self.folder_ids.keys().any(|other| same_path(other, &p));
+                if !other_root {
+                    self.collect_images(&p, root, recursive, out);
+                }
+            } else if p.is_file() && is_watched_image(&p) && !self.gate.is_held(&p) {
+                let t = modified_ms(&p).unwrap_or(0);
+                out.push((p, t));
+            }
+        }
+    }
+
     /// 새 파일을 색인하고 썸네일을 만듭니다. 이미 처리된 파일이면 아무것도 하지 않습니다.
     pub fn ingest(&self, path: &Path, origin: Origin) -> anyhow::Result<()> {
-        let path = normalize_path(path);
+        let mut path = normalize_path(path);
+        let is_implicit = self.implicit_folder.as_deref().is_some_and(|implicit| {
+            organizer::is_direct_child_of(&path, implicit)
+                || organizer::is_under_dir(&path, implicit)
+        });
+
+        if origin == Origin::Live
+            && self.config.organize_by_date
+            && !is_implicit
+            && let Some(root) = self
+                .user_folders
+                .iter()
+                .find(|u| organizer::is_direct_child_of(&path, u))
+                .cloned()
+        {
+            let created_at = modified_ms(&path).unwrap_or_else(now_ms);
+            match organizer::move_into_date_folder(
+                &path,
+                &root,
+                created_at,
+                &self.config.date_folder_format,
+                &self.gate,
+                &|| {},
+            ) {
+                Ok(dst) => {
+                    path = dst;
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "failed to move screenshot into date folder; keeping original path");
+                }
+            }
+        }
 
         if let Some(shot) = self.index.find_by_path(&path)? {
+            if shot.hidden {
+                return Ok(());
+            }
             // 썸네일 캐시가 지워졌을 때만 다시 만듭니다.
             if shot.thumb_path.as_deref().is_some_and(Path::exists) {
                 return Ok(());
@@ -521,7 +693,10 @@ impl Pipeline {
             ShotSource::File,
             modified_ms(&path).unwrap_or_else(now_ms),
         );
-        new.folder_id = path.parent().and_then(|p| self.folder_ids.get(p)).copied();
+        new.folder_id = self
+            .owner_folder(&path)
+            .map(|(_, id)| id)
+            .or_else(|| path.parent().and_then(|p| self.folder_ids.get(p)).copied());
         new.width = Some(info.width);
         new.height = Some(info.height);
         new.bytes = Some(info.bytes);
@@ -530,10 +705,6 @@ impl Pipeline {
 
         let shot = self.index.insert_shot(&new)?;
         // Snipping Tool 자동 저장과 클립보드 캡처가 겹치지 않도록 실시간 감시로 들어온 파일을 기록합니다.
-        let is_implicit = self
-            .implicit_folder
-            .as_deref()
-            .is_some_and(|implicit| path.parent().is_some_and(|p| same_path(p, implicit)));
         if origin == Origin::Live && !is_implicit {
             self.recent.record(path.clone(), info.width, info.height);
         }
@@ -593,11 +764,30 @@ impl Pipeline {
             // 모르는 파일이 이미지 이름으로 바뀌었으면 새 파일로 봅니다.
             return self.ingest(&to, Origin::Live);
         }
-        if let Some(shot) = self.index.find_by_path(&to)? {
+        if let Some(shot) = self.index.find_by_path(&to)?
+            && !shot.hidden
+        {
             self.sink.emit_shot(events::SHOT_UPDATED, &to_dto(&shot));
         }
         Ok(())
     }
+}
+
+fn has_hidden_relative_dir(path: &Path, root: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let root_count = root.components().count();
+    for comp in parent.components().skip(root_count) {
+        if let std::path::Component::Normal(name) = comp
+            && name
+                .to_str()
+                .is_some_and(|s| s.starts_with('.') || s.starts_with('~'))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn same_folder_set(a: &[PathBuf], b: &[PathBuf]) -> bool {
@@ -612,7 +802,7 @@ fn same_folder_set(a: &[PathBuf], b: &[PathBuf]) -> bool {
 
 /// `folders`를 감시하는 감시자를 켭니다. 감시자 이벤트는 전용 스레드가 파이프라인 채널로 옮기고,
 /// 감시자를 드롭하면 그 스레드도 끝납니다. 접근할 수 없는 폴더는 빼고 감시합니다.
-fn start_watcher(folders: &[PathBuf], tx: &Sender<Msg>) -> Option<ShotWatcher> {
+fn start_watcher(folders: &[PathBuf], tx: &Sender<Msg>, recursive: bool) -> Option<ShotWatcher> {
     let reachable: Vec<PathBuf> = folders.iter().filter(|f| f.is_dir()).cloned().collect();
     if reachable.len() < folders.len() {
         tracing::warn!(
@@ -621,7 +811,11 @@ fn start_watcher(folders: &[PathBuf], tx: &Sender<Msg>) -> Option<ShotWatcher> {
         );
     }
     let (watch_tx, watch_rx) = mpsc::channel();
-    let watcher = match ShotWatcher::start(&reachable, watch_tx) {
+    let opts = WatchOptions {
+        recursive,
+        ..WatchOptions::default()
+    };
+    let watcher = match ShotWatcher::start_with(&reachable, watch_tx, opts) {
         Ok(watcher) => watcher,
         Err(err) => {
             tracing::error!(%err, "failed to start folder watcher");
@@ -734,6 +928,7 @@ mod tests {
             folder_ids: HashMap::new(),
             user_folders: Vec::new(),
             implicit_folder: None,
+            config: WatchConfig::default(),
         };
         (p, rec)
     }
@@ -986,5 +1181,100 @@ mod tests {
         fs::write(&bad, b"\x89PNG not really").unwrap();
         assert!(p.ingest(&bad, Origin::Live).is_err());
         assert!(log(&rec).is_empty());
+    }
+
+    #[test]
+    fn recursive_backfill_and_deepest_owner_keep_catchup_and_hidden_dirs_clean() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (mut p, _rec) = pipeline(root);
+        let shots = normalize_path(&root.join("Screenshots"));
+        let catchup = normalize_path(&shots.join("Catchup"));
+        let sub = normalize_path(&shots.join("2026-12-08"));
+        let hidden = normalize_path(&shots.join(".hidden"));
+        fs::create_dir_all(&catchup).unwrap();
+        fs::create_dir_all(&sub).unwrap();
+        fs::create_dir_all(&hidden).unwrap();
+        png(&sub.join("sub.png"), 16, 16);
+        png(&catchup.join("edit.png"), 16, 16);
+        png(&hidden.join("skip.png"), 16, 16);
+
+        p.config.watch_subfolders = true;
+        let added = p.set_folders_split(std::slice::from_ref(&shots), Some(&catchup));
+        for folder in &added {
+            p.backfill(folder);
+        }
+
+        let sub_row = p
+            .index
+            .find_by_path(&normalize_path(&sub.join("sub.png")))
+            .unwrap()
+            .unwrap();
+        let edit_row = p
+            .index
+            .find_by_path(&normalize_path(&catchup.join("edit.png")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(sub_row.folder_id, Some(p.folder_ids[&shots]));
+        assert_eq!(edit_row.folder_id, Some(p.folder_ids[&catchup]));
+        assert!(
+            p.index
+                .find_by_path(&normalize_path(&hidden.join("skip.png")))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            p.screen(WatchEvent::Created(hidden.join("live.png")))
+                .is_none()
+        );
+
+        // 하위 폴더 감시를 끄면 sub.png 행은 사라지고(파일은 유지), Catchup의 edit.png는 남습니다.
+        p.config.watch_subfolders = false;
+        p.forget_non_root_shots().unwrap();
+        assert!(
+            p.index
+                .find_by_path(&normalize_path(&sub.join("sub.png")))
+                .unwrap()
+                .is_none()
+        );
+        assert!(sub.join("sub.png").is_file());
+        assert!(
+            p.index
+                .find_by_path(&normalize_path(&catchup.join("edit.png")))
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn live_ingest_organizes_root_screenshots_into_date_subfolder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (mut p, _rec) = pipeline(root);
+        let shots = normalize_path(&root.join("Screenshots"));
+        let catchup = normalize_path(&shots.join("Catchup"));
+        fs::create_dir_all(&shots).unwrap();
+        fs::create_dir_all(&catchup).unwrap();
+        p.config = WatchConfig {
+            watch_subfolders: true,
+            organize_by_date: true,
+            date_folder_format: "yyyy-MM-dd".into(),
+        };
+        p.set_folders_split(std::slice::from_ref(&shots), Some(&catchup));
+
+        let live = shots.join("shot.png");
+        png(&live, 32, 32);
+        p.handle(WatchEvent::Created(live.clone()));
+
+        assert!(!live.exists(), "root shot should have been moved");
+        let page = p.index.list_shots(None, 10).unwrap();
+        assert_eq!(page.items.len(), 1);
+        let moved_path = &page.items[0].path;
+        assert!(moved_path.is_file());
+        assert_ne!(moved_path.parent(), Some(shots.as_path()));
+        assert_eq!(
+            moved_path.parent().and_then(|d| d.parent()),
+            Some(shots.as_path())
+        );
     }
 }

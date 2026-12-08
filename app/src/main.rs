@@ -4,10 +4,12 @@
 mod clipboard_capture;
 mod commands;
 mod drag_cache;
+mod editor_window;
 mod hotkey;
 mod ocr_languages;
 mod ocr_queue;
 mod onboarding_window;
+mod organizer;
 mod pipeline;
 mod popup;
 mod scheduler;
@@ -44,14 +46,26 @@ fn main() {
             commands::search,
             commands::start_drag,
             commands::copy_png,
+            commands::copy_original,
+            commands::copy_text,
             commands::reveal,
+            commands::hide_shot,
             commands::hide_gallery,
             commands::open_settings,
+            commands::open_editor,
+            commands::get_shot,
+            commands::get_shot_image,
+            commands::recognize_shot_text,
+            commands::save_edited_image,
+            commands::copy_edited_image,
             commands::open_url,
             commands::get_settings,
             commands::set_settings,
-            commands::get_hotkey_error,
+            commands::get_hotkey_errors,
             commands::set_hotkey_suspended,
+            commands::get_organize_stats,
+            commands::organize_existing_shots,
+            commands::convert_existing_webp,
             commands::get_ocr_languages,
             commands::install_ocr_language,
             commands::get_watch_folders,
@@ -60,6 +74,7 @@ fn main() {
             commands::set_launch_at_login,
             commands::get_app_version,
             commands::get_webp_stats,
+            commands::get_ocr_stats,
             commands::check_update,
             commands::get_pending_update,
             commands::install_update
@@ -77,26 +92,41 @@ fn main() {
             let settings = settings::load(&storage.settings_path);
             let folders = storage::watch_folders(handle, &settings)?;
             let clipboard_dir = storage::clipboard_folder(handle)?;
+            let implicit_folder = storage::implicit_watch_folder(handle, &settings)?;
+            let watch_config = settings::watch_config(&settings);
+            let power_options = settings::power_options(&settings);
             let gallery_hotkey = settings.gallery_hotkey.clone();
-            let battery_saver = settings.battery_saver;
+            let paste_latest_hotkey = settings.paste_latest_hotkey.clone();
+            let ocr_enabled = settings.ocr_enabled;
             let webp_opt_in = settings.webp_opt_in;
+            let webp_original_policy = settings.webp_original_policy;
             let auto_update_check = settings.auto_update_check;
             let clipboard_capture = settings.clipboard_capture;
             let onboarding_done = settings.onboarding_done;
             app.manage(settings::SettingsState::new(settings));
-            app.manage(hotkey::start(handle, &gallery_hotkey));
+            app.manage(hotkey::start(handle, &gallery_hotkey, &paste_latest_hotkey));
             // 전원 정책은 OCR 워커보다 먼저 정합니다(워커 수가 정책을 따름).
-            let scheduler = scheduler::Scheduler::start(battery_saver);
+            let scheduler = scheduler::Scheduler::start_with(power_options);
             #[cfg(debug_assertions)]
             ocr_queue::requeue_all_from_env(&storage.index);
             // OCR 워커가 먼저 떠 있어야 파이프라인이 새 스크린샷마다 깨울 수 있습니다.
-            let ocr = ocr_queue::spawn(handle.clone(), storage.index.clone(), scheduler.policy())?;
+            let ocr = ocr_queue::spawn(
+                handle.clone(),
+                storage.index.clone(),
+                scheduler.policy(),
+                ocr_enabled,
+            )?;
             let follower = ocr.clone();
             scheduler.subscribe(Box::new(move |policy| follower.set_policy(policy)));
             // WebP 변환(M5): 끝나지 않은 변환을 파이프라인(백필)보다 먼저 마무리합니다. 휴지통 호출이 COM을
             // 초기화하므로 메인 스레드가 아닌 스레드에서 돌리고 끝날 때까지 기다립니다.
             let gate = std::sync::Arc::new(webp_gate::ConversionGate::default());
-            let converter = webp_queue::converter(handle, storage.index.clone(), gate.clone());
+            let converter = webp_queue::converter(
+                handle,
+                storage.index.clone(),
+                gate.clone(),
+                webp_original_policy,
+            );
             let converter = std::thread::Builder::new()
                 .name("catchup-webp-recover".into())
                 .spawn(move || {
@@ -122,7 +152,6 @@ fn main() {
             app.manage(scheduler);
             app.manage(ocr.clone());
             let recent = std::sync::Arc::new(pipeline::RecentIngests::default());
-            let implicit_folder = clipboard_capture.then(|| clipboard_dir.clone());
             let pipeline = pipeline::spawn(
                 handle.clone(),
                 ocr,
@@ -132,6 +161,7 @@ fn main() {
                 recent.clone(),
                 folders,
                 implicit_folder,
+                watch_config,
             )?;
             let clip = clipboard_capture::ClipboardCapture::new(clipboard_dir, recent);
             if clipboard_capture {

@@ -1,8 +1,8 @@
 //! 갤러리 창 수명주기: 열 때 생성하고, 포커스를 잃으면 숨기고,
 //! 일정 시간 다시 열지 않으면 파괴해서 WebView2 프로세스를 해제합니다.
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -26,7 +26,19 @@ const BLUR_TOGGLE_GUARD: Duration = Duration::from_millis(300);
 pub struct GalleryState {
     /// 숨길 때마다 올리고, 열 때도 올려서 대기 중인 파괴 예약을 무효화합니다.
     generation: AtomicU64,
+    creating: AtomicBool,
     last_blur_hide: Mutex<Option<Instant>>,
+}
+
+struct CreatingReset(AppHandle);
+
+impl Drop for CreatingReset {
+    fn drop(&mut self) {
+        self.0
+            .state::<GalleryState>()
+            .creating
+            .store(false, Ordering::Release);
+    }
 }
 
 pub fn toggle(app: &AppHandle) {
@@ -40,18 +52,21 @@ pub fn toggle(app: &AppHandle) {
     let recently_blurred = state
         .last_blur_hide
         .lock()
-        .unwrap()
+        .unwrap_or_else(PoisonError::into_inner)
         .is_some_and(|t| t.elapsed() < BLUR_TOGGLE_GUARD);
     if !recently_blurred {
         open(app);
     }
 }
 
-/// 전역 단축키로 갤러리를 열거나 닫습니다. 보이고 포커스가 있으면 숨기고, 아니면 열어 포커스합니다.
+/// 전역 단축키로 갤러리를 열거나 닫습니다.
+///
+/// Windows 단일 WebView 창(`has_children == false`)에서는 키보드 포커스가 자식 WebView2 HWND에
+/// 있어서 `tao`의 `is_focused()`가 항상 `false`를 돌려줍니다. 갤러리는 포커스를 잃을 때
+/// `WindowEvent::Focused(false)`로 스스로 숨으므로 `is_visible()`로 열림 여부를 판정합니다.
 pub fn toggle_from_hotkey(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(GALLERY)
         && win.is_visible().unwrap_or(false)
-        && win.is_focused().unwrap_or(false)
     {
         hide(app);
     } else {
@@ -60,22 +75,40 @@ pub fn toggle_from_hotkey(app: &AppHandle) {
 }
 
 pub fn open(app: &AppHandle) {
-    let win = match app.get_webview_window(GALLERY) {
-        Some(win) => win,
-        None => match create(app) {
-            Ok(win) => win,
-            Err(err) => {
-                tracing::error!(%err, "failed to create gallery window");
-                return;
-            }
-        },
-    };
+    if let Some(win) = app.get_webview_window(GALLERY) {
+        show_and_focus(app, &win);
+        return;
+    }
+    if app
+        .state::<GalleryState>()
+        .creating
+        .swap(true, Ordering::AcqRel)
+    {
+        return;
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _reset = CreatingReset(handle.clone());
+        let win = match handle.get_webview_window(GALLERY) {
+            Some(win) => win,
+            None => match create(&handle) {
+                Ok(win) => win,
+                Err(err) => {
+                    tracing::error!(%err, "failed to create gallery window");
+                    return;
+                }
+            },
+        };
+        show_and_focus(&handle, &win);
+    });
+}
 
+fn show_and_focus(app: &AppHandle, win: &WebviewWindow) {
     app.state::<GalleryState>()
         .generation
         .fetch_add(1, Ordering::SeqCst);
 
-    if let Err(err) = place_bottom_right(&win) {
+    if let Err(err) = place_bottom_right(win) {
         tracing::warn!(%err, "failed to position gallery window");
     }
     let _ = win.show();
@@ -115,7 +148,7 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
                 .state::<GalleryState>()
                 .last_blur_hide
                 .lock()
-                .unwrap() = Some(Instant::now());
+                .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
             hide(&handle);
         }
     });

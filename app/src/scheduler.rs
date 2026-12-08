@@ -15,7 +15,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use catchup_core::{PowerPolicy, PowerStatus};
+use catchup_core::{PowerOptions, PowerPolicy, PowerStatus};
 use catchup_platform_win::power::{self, PowerWatch};
 
 /// 정책이 바뀔 때 부르는 구독자. 알림 스레드나 IPC 스레드에서 불리므로 오래 걸리면 안 됩니다.
@@ -35,7 +35,7 @@ struct Inner {
 
 struct State {
     status: PowerStatus,
-    battery_saver: bool,
+    options: PowerOptions,
     policy: PowerPolicy,
     listeners: Vec<Listener>,
 }
@@ -43,7 +43,7 @@ struct State {
 impl State {
     /// 정책을 다시 정하고, 바뀌었으면 로그를 남기고 구독자에게 알립니다.
     fn redecide(&mut self) {
-        let policy = PowerPolicy::decide(&self.status, self.battery_saver);
+        let policy = PowerPolicy::decide_with(&self.status, self.options);
         if policy == self.policy {
             return;
         }
@@ -53,7 +53,8 @@ impl State {
             on_ac = self.status.on_ac,
             battery = ?self.status.battery_percent,
             energy_saver = self.status.energy_saver,
-            battery_saver = self.battery_saver,
+            throttle_on_battery = self.options.throttle_on_battery,
+            pause_on_battery_saver = self.options.pause_on_battery_saver,
             "power policy changed"
         );
         self.policy = policy;
@@ -64,14 +65,14 @@ impl State {
 }
 
 impl Scheduler {
-    /// 주어진 전원 상태와 "배터리 절약" 설정으로 시작합니다. OS를 읽지 않습니다(테스트용으로도 씁니다).
-    pub fn new(status: PowerStatus, battery_saver: bool) -> Self {
-        let policy = PowerPolicy::decide(&status, battery_saver);
+    /// 주어진 전원 상태와 세부 옵션으로 시작합니다. OS를 읽지 않습니다(테스트용으로도 씁니다).
+    pub fn new_with(status: PowerStatus, options: PowerOptions) -> Self {
+        let policy = PowerPolicy::decide_with(&status, options);
         Self {
             inner: Arc::new(Inner {
                 state: Mutex::new(State {
                     status,
-                    battery_saver,
+                    options,
                     policy,
                     listeners: Vec::new(),
                 }),
@@ -80,13 +81,25 @@ impl Scheduler {
         }
     }
 
+    /// 주어진 전원 상태와 "배터리 절약" 설정으로 시작합니다. OS를 읽지 않습니다(테스트용으로도 씁니다).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn new(status: PowerStatus, battery_saver: bool) -> Self {
+        Self::new_with(
+            status,
+            PowerOptions {
+                throttle_on_battery: battery_saver,
+                pause_on_battery_saver: battery_saver,
+            },
+        )
+    }
+
     /// OS 전원 상태를 읽어 시작하고, 상태 변경 알림을 구독합니다.
     ///
     /// 디버그 빌드에서 `CATCHUP_FORCE_POWER`가 있으면 그 값을 쓰고 OS는 보지 않습니다.
-    pub fn start(battery_saver: bool) -> Self {
+    pub fn start_with(options: PowerOptions) -> Self {
         #[cfg(debug_assertions)]
         if let Some(status) = forced_status() {
-            let scheduler = Self::new(status, battery_saver);
+            let scheduler = Self::new_with(status, options);
             tracing::info!(policy = ?scheduler.policy(), "power status forced by CATCHUP_FORCE_POWER");
             return scheduler;
         }
@@ -95,7 +108,7 @@ impl Scheduler {
             Ok(status) => (status, None),
             Err(err) => (PowerStatus::default(), Some(err)),
         };
-        let scheduler = Self::new(status, battery_saver);
+        let scheduler = Self::new_with(status, options);
         let weak = Arc::downgrade(&scheduler.inner);
         let watched = power::watch(Box::new(move |status| {
             if let Some(inner) = weak.upgrade() {
@@ -154,11 +167,20 @@ impl Scheduler {
         state.redecide();
     }
 
-    /// 설정의 "배터리 절약"이 바뀌었습니다.
-    pub fn set_battery_saver(&self, on: bool) {
+    /// 세부 전원 옵션이 바뀌었습니다.
+    pub fn set_options(&self, options: PowerOptions) {
         let mut state = self.lock();
-        state.battery_saver = on;
+        state.options = options;
         state.redecide();
+    }
+
+    /// 설정의 "배터리 절약"이 바뀌었습니다.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn set_battery_saver(&self, on: bool) {
+        self.set_options(PowerOptions {
+            throttle_on_battery: on,
+            pause_on_battery_saver: on,
+        });
     }
 }
 
@@ -268,5 +290,38 @@ mod tests {
         // 배터리 절약을 끄면 강제 값도 Normal
         let low = parse_forced("low").unwrap();
         assert_eq!(PowerPolicy::decide(&low, false), PowerPolicy::Normal);
+    }
+
+    #[test]
+    fn split_options_trigger_independent_policy_transitions() {
+        let saver = PowerStatus {
+            on_ac: false,
+            battery_percent: Some(60),
+            energy_saver: true,
+        };
+        let s = Scheduler::new_with(
+            saver,
+            PowerOptions {
+                throttle_on_battery: false,
+                pause_on_battery_saver: true,
+            },
+        );
+        let seen = recording(&s);
+        s.set_options(PowerOptions {
+            throttle_on_battery: true,
+            pause_on_battery_saver: false,
+        });
+        s.set_options(PowerOptions {
+            throttle_on_battery: false,
+            pause_on_battery_saver: false,
+        });
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                PowerPolicy::Paused,
+                PowerPolicy::Throttle,
+                PowerPolicy::Normal
+            ]
+        );
     }
 }

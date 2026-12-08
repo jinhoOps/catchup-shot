@@ -3,7 +3,7 @@
 /** 붙잡았다 놓은 뒤에 남은 시간이 이보다 짧으면 이만큼은 더 보여 줍니다. */
 const MIN_AFTER_RELEASE_MS = 1500;
 
-export type HoldReason = "hover" | "drag" | "copy";
+export type HoldReason = "hover" | "drag" | "copy" | "edit";
 
 export class Countdown {
   readonly #duration: number;

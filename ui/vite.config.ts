@@ -21,6 +21,7 @@ export default defineConfig({
         popup: "popup.html",
         settings: "settings.html",
         onboarding: "onboarding.html",
+        editor: "editor.html",
       },
     },
   },

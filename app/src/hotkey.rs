@@ -4,8 +4,9 @@
 //! [`crate::window::toggle_from_hotkey`]를 부릅니다. 등록과 롤백 로직은 [`HotkeyRegistrar`]로
 //! 추상화해 가짜 구현으로도 단위 테스트합니다.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use catchup_core::HotkeyErrorsDto;
 use catchup_platform_win::PlatformError;
 use catchup_platform_win::hotkey::{self, Hotkey, HotkeyGuard};
 use tauri::AppHandle;
@@ -17,27 +18,17 @@ pub trait HotkeyRegistrar: Send + Sync {
     fn register(&self, hotkey: Hotkey) -> catchup_platform_win::Result<Self::Guard>;
 }
 
-/// 실제 Windows 전역 단축키 등록기. 누르면 Tauri 메인 스레드에서 갤러리를 열거나 닫습니다.
+/// 실제 Windows 전역 단축키 등록기. 누르면 `action`을 실행합니다.
 pub struct SystemRegistrar {
-    app: AppHandle,
+    action: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl HotkeyRegistrar for SystemRegistrar {
     type Guard = HotkeyGuard;
 
     fn register(&self, hotkey: Hotkey) -> catchup_platform_win::Result<Self::Guard> {
-        let app = self.app.clone();
-        hotkey::register(
-            hotkey,
-            Box::new(move || {
-                let handle = app.clone();
-                if let Err(err) = app.run_on_main_thread(move || {
-                    crate::window::toggle_from_hotkey(&handle);
-                }) {
-                    tracing::warn!(%err, "failed to dispatch hotkey toggle to main thread");
-                }
-            }),
-        )
+        let action = self.action.clone();
+        hotkey::register(hotkey, Box::new(move || action()))
     }
 }
 
@@ -59,22 +50,105 @@ impl<G> Default for State<G> {
     }
 }
 
-/// 전역 단축키 런타임 상태를 관리합니다. `app.manage()`에는 [`HotkeyManager`]로 등록합니다.
+/// 단축키 하나를 등록·유지·일시 해제하는 제어기.
 pub struct HotkeyController<R: HotkeyRegistrar> {
     registrar: R,
     state: Mutex<State<R::Guard>>,
 }
 
-/// 실제 앱이 쓰는 전역 단축키 관리자.
-pub type HotkeyManager = HotkeyController<SystemRegistrar>;
+/// 전역 단축키 두 개(갤러리 열고 닫기 · 최근 스크린샷 붙여넣기)를 함께 관리합니다.
+pub struct DualHotkeyManager<R: HotkeyRegistrar> {
+    gallery: HotkeyController<R>,
+    paste_latest: HotkeyController<R>,
+}
 
-/// 저장된 단축키로 전역 단축키를 시작합니다.
+impl<R: HotkeyRegistrar> DualHotkeyManager<R> {
+    pub fn new(gallery: HotkeyController<R>, paste_latest: HotkeyController<R>) -> Self {
+        Self {
+            gallery,
+            paste_latest,
+        }
+    }
+
+    pub fn startup(&self, gallery_raw: &str, paste_raw: &str) {
+        self.gallery.startup(gallery_raw);
+        self.paste_latest.startup(paste_raw);
+    }
+
+    pub fn apply_gallery(&self, raw: &str) -> Result<String, String> {
+        self.gallery.apply(raw)
+    }
+
+    pub fn apply_paste_latest(&self, raw: &str) -> Result<String, String> {
+        self.paste_latest.apply(raw)
+    }
+
+    pub fn rollback_gallery(&self, old_raw: &str) {
+        self.gallery.rollback(old_raw);
+    }
+
+    pub fn rollback_paste_latest(&self, old_raw: &str) {
+        self.paste_latest.rollback(old_raw);
+    }
+
+    pub fn suspend(&self) {
+        self.gallery.suspend();
+        self.paste_latest.suspend();
+    }
+
+    pub fn resume(&self) {
+        self.gallery.resume();
+        self.paste_latest.resume();
+    }
+
+    pub fn is_suspended(&self) -> bool {
+        self.gallery.is_suspended() || self.paste_latest.is_suspended()
+    }
+
+    pub fn errors(&self) -> HotkeyErrorsDto {
+        HotkeyErrorsDto {
+            gallery: self.gallery.error(),
+            paste_latest: self.paste_latest.error(),
+        }
+    }
+}
+
+/// 실제 앱이 쓰는 전역 단축키 관리자. `app.manage()`로 등록합니다.
+pub type HotkeyManager = DualHotkeyManager<SystemRegistrar>;
+
+/// 저장된 단축키(갤러리·최근 붙여넣기)로 전역 단축키를 시작합니다.
 ///
-/// 시작 시 다른 앱이 이미 쓰고 있거나 잘못된 값이면 info 로그만 남기고 단축키 없이 계속 실행하며,
+/// 시작 시 다른 앱이 이미 쓰고 있거나 잘못된 값이면 info 로그만 남기고 해당 단축키 없이 계속 실행하며,
 /// 설정 창에서 보여 줄 오류 문구를 기억합니다.
-pub fn start(app: &AppHandle, raw: &str) -> HotkeyManager {
-    let manager = HotkeyController::new(SystemRegistrar { app: app.clone() });
-    manager.startup(raw);
+pub fn start(app: &AppHandle, gallery_raw: &str, paste_raw: &str) -> HotkeyManager {
+    let g_app = app.clone();
+    let gallery_reg = SystemRegistrar {
+        action: Arc::new(move || {
+            let handle = g_app.clone();
+            if let Err(err) = g_app.run_on_main_thread(move || {
+                crate::window::toggle_from_hotkey(&handle);
+            }) {
+                tracing::warn!(%err, "failed to dispatch hotkey toggle to main thread");
+            }
+        }),
+    };
+    let p_app = app.clone();
+    let paste_reg = SystemRegistrar {
+        action: Arc::new(move || {
+            let handle = p_app.clone();
+            if let Err(err) = std::thread::Builder::new()
+                .name("catchup-paste-latest".into())
+                .spawn(move || crate::commands::paste_latest_shot(&handle))
+            {
+                tracing::warn!(%err, "failed to spawn paste-latest worker thread");
+            }
+        }),
+    };
+    let manager = DualHotkeyManager::new(
+        HotkeyController::new(gallery_reg),
+        HotkeyController::new(paste_reg),
+    );
+    manager.startup(gallery_raw, paste_raw);
     manager
 }
 
@@ -427,5 +501,36 @@ mod tests {
         ctrl.rollback("Ctrl+Alt+S");
         assert_eq!(reg.live(), vec!["Ctrl+Alt+S"]);
         assert_eq!(ctrl.error(), None);
+    }
+
+    #[test]
+    fn dual_manager_tracks_independent_errors_and_suspends_both() {
+        let reg = FakeRegistrar::default();
+        reg.mark_taken("Ctrl+Alt+V");
+        let manager = DualHotkeyManager::new(
+            HotkeyController::new(reg.clone()),
+            HotkeyController::new(reg.clone()),
+        );
+        manager.startup("Alt+Shift+A", "Ctrl+Alt+V");
+        assert_eq!(reg.live(), vec!["Alt+Shift+A"]);
+        let errs = manager.errors();
+        assert_eq!(errs.gallery, None);
+        assert!(errs.paste_latest.is_some());
+
+        // 정상 조합으로 변경
+        assert_eq!(
+            manager.apply_paste_latest("Ctrl+Shift+V").unwrap(),
+            "Ctrl+Shift+V"
+        );
+        assert_eq!(reg.live(), vec!["Alt+Shift+A", "Ctrl+Shift+V"]);
+        assert_eq!(manager.errors(), HotkeyErrorsDto::default());
+
+        // 일시 해제 및 복원
+        manager.suspend();
+        assert!(manager.is_suspended());
+        assert!(reg.live().is_empty());
+        manager.resume();
+        assert!(!manager.is_suspended());
+        assert_eq!(reg.live(), vec!["Alt+Shift+A", "Ctrl+Shift+V"]);
     }
 }

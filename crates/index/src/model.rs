@@ -128,6 +128,8 @@ pub struct Shot {
     pub ocr_text: Option<String>,
     /// 마지막으로 사용(복사·붙여넣기 등)한 시각(unix ms).
     pub used_at: Option<i64>,
+    /// 갤러리 목록·검색에서 숨겼는지. 원본 파일은 지우지 않습니다.
+    pub hidden: bool,
 }
 
 /// 키셋 페이지네이션 커서. 마지막으로 받은 행의 `(created_at, id)`입니다.
@@ -151,4 +153,12 @@ impl From<&Shot> for Cursor {
 pub struct Page {
     pub items: Vec<Shot>,
     pub next_cursor: Option<Cursor>,
+}
+
+/// 설정 창의 OCR 색인 통계.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OcrStats {
+    pub total: u64,
+    pub done: u64,
+    pub pending: u64,
 }

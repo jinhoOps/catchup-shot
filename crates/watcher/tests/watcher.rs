@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use catchup_watcher::{ShotWatcher, WatchError, WatchEvent, wait_until_complete};
+use catchup_watcher::{ShotWatcher, WatchError, WatchEvent, WatchOptions, wait_until_complete};
 
 /// 이벤트 하나를 기다리는 최대 시간. 정상이면 1초 안쪽으로 옵니다.
 const EVENT_WAIT: Duration = Duration::from_secs(4);
@@ -278,4 +278,29 @@ fn wait_until_complete_fails_on_missing_file() {
         Duration::from_millis(100),
     );
     assert!(matches!(result, Err(WatchError::Io(_))), "got {result:?}");
+}
+
+#[test]
+fn recursive_option_controls_subdirectory_events() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sub = dir.path().join("2026-12-08");
+    fs::create_dir_all(&sub).expect("create sub");
+
+    let (_non_rec, rx) = start(dir.path());
+    write_file(&sub.join("ignored.png"), b"png-bytes");
+    assert_quiet(&rx);
+    drop(_non_rec);
+
+    let (tx, rx) = mpsc::channel();
+    let _rec = ShotWatcher::start_with(
+        &[dir.path().to_path_buf()],
+        tx,
+        WatchOptions {
+            recursive: true,
+            ..WatchOptions::default()
+        },
+    )
+    .expect("recursive watcher");
+    write_file(&sub.join("seen.png"), b"png-bytes");
+    assert_eq!(next(&rx), Ev::Created("seen.png".into()));
 }

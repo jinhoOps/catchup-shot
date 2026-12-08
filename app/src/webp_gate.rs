@@ -31,12 +31,21 @@ pub struct ConversionGate {
 
 #[derive(Default)]
 struct GateState {
-    /// 지금 잡아 둔 경로의 비교 키([`path_key`]). 변환은 한 번에 하나라 몇 개뿐입니다.
-    held: Vec<String>,
+    next_id: u64,
+    /// 지금 잡아 둔 잠금들 `(잠금 id, 비교 키)`.
+    holds: Vec<(u64, Vec<String>)>,
     /// 잡아 둔 동안 들어온 이벤트(도착 순서).
     parked: Vec<WatchEvent>,
     /// 풀려나 파이프라인이 처리할 이벤트(도착 순서).
     released: VecDeque<WatchEvent>,
+}
+
+fn event_touches(event: &WatchEvent, keys: &[String]) -> bool {
+    let has = |p: &Path| keys.contains(&path_key(p));
+    match event {
+        WatchEvent::Created(p) | WatchEvent::Removed(p) => has(p),
+        WatchEvent::Renamed { from, to } => has(from) || has(to),
+    }
 }
 
 impl ConversionGate {
@@ -57,13 +66,17 @@ impl ConversionGate {
             .clone()
     }
 
-    /// `paths`를 잡습니다. 돌려준 값을 드롭하면 풀리고, 보관한 이벤트가 있으면 `on_release`를 부릅니다
+    /// `paths`를 잡습니다. 돌려준 값을 드롭하면 풀리고, 풀려난 이벤트가 있으면 `on_release`를 부릅니다
     /// (파이프라인을 깨우는 용도. 잠금 밖에서 부릅니다).
     pub fn hold<'a>(&'a self, paths: &[&Path], on_release: &'a dyn Fn()) -> GateHold<'a> {
         let mut st = self.lock();
-        st.held = paths.iter().map(|p| path_key(p)).collect();
+        st.next_id = st.next_id.wrapping_add(1);
+        let id = st.next_id;
+        let keys = paths.iter().map(|p| path_key(p)).collect();
+        st.holds.push((id, keys));
         GateHold {
             gate: self,
+            id,
             on_release,
         }
     }
@@ -71,16 +84,8 @@ impl ConversionGate {
     /// 이벤트가 잡아 둔 경로에 닿으면 보관하고 `None`, 아니면 그대로 돌려줍니다.
     pub fn park(&self, event: WatchEvent) -> Option<WatchEvent> {
         let mut st = self.lock();
-        if st.held.is_empty() {
-            return Some(event);
-        }
-        let touches = |p: &Path| st.held.contains(&path_key(p));
-        let hit = match &event {
-            WatchEvent::Created(p) | WatchEvent::Removed(p) => touches(p),
-            WatchEvent::Renamed { from, to } => touches(from) || touches(to),
-        };
-        if hit {
-            tracing::debug!(?event, "watch event parked during a WebP conversion");
+        if st.holds.iter().any(|(_, keys)| event_touches(&event, keys)) {
+            tracing::debug!(?event, "watch event parked during an active hold");
             st.parked.push(event);
             None
         } else {
@@ -88,10 +93,11 @@ impl ConversionGate {
         }
     }
 
-    /// `path`가 지금 잡혀 있는지. 백필이 변환 중인 파일을 건너뛸 때 씁니다.
+    /// `path`가 지금 잡혀 있는지. 백필·정리가 작업 중인 파일을 건너뛸 때 씁니다.
     pub fn is_held(&self, path: &Path) -> bool {
         let st = self.lock();
-        !st.held.is_empty() && st.held.contains(&path_key(path))
+        let key = path_key(path);
+        st.holds.iter().any(|(_, keys)| keys.contains(&key))
     }
 
     /// 풀려난 이벤트를 모두 꺼냅니다(도착 순서).
@@ -99,13 +105,20 @@ impl ConversionGate {
         self.lock().released.drain(..).collect()
     }
 
-    /// 잡은 경로를 풀고 보관한 이벤트를 `released`로 옮깁니다. 옮긴 것이 있으면 `true`.
-    fn release(&self) -> bool {
+    /// `id` 잠금을 풀고, 남은 다른 잠금에 걸리지 않는 보관 이벤트만 `released`로 옮깁니다.
+    fn release(&self, id: u64) -> bool {
         let mut st = self.lock();
-        st.held.clear();
+        st.holds.retain(|(hid, _)| *hid != id);
         let parked = std::mem::take(&mut st.parked);
-        let any = !parked.is_empty();
-        st.released.extend(parked);
+        let mut any = false;
+        for event in parked {
+            if st.holds.iter().any(|(_, keys)| event_touches(&event, keys)) {
+                st.parked.push(event);
+            } else {
+                st.released.push_back(event);
+                any = true;
+            }
+        }
         any
     }
 }
@@ -113,12 +126,13 @@ impl ConversionGate {
 /// [`ConversionGate::hold`]가 돌려주는 잠금. 드롭하면 풀립니다(패닉으로 풀려도).
 pub struct GateHold<'a> {
     gate: &'a ConversionGate,
+    id: u64,
     on_release: &'a dyn Fn(),
 }
 
 impl Drop for GateHold<'_> {
     fn drop(&mut self) {
-        if self.gate.release() {
+        if self.gate.release(self.id) {
             (self.on_release)();
         }
     }
@@ -196,5 +210,32 @@ mod tests {
             gate.park(WatchEvent::Removed(PathBuf::from(r"c:\shots\a.PNG")))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn concurrent_holds_release_only_their_own_parked_events() {
+        let gate = ConversionGate::default();
+        let a = PathBuf::from("/s/a.png");
+        let b = PathBuf::from("/s/b.png");
+        let wakes = Cell::new(0);
+        let wake = || wakes.set(wakes.get() + 1);
+
+        let hold_a = gate.hold(&[&a], &wake);
+        let hold_b = gate.hold(&[&b], &wake);
+        assert!(gate.is_held(&a));
+        assert!(gate.is_held(&b));
+        assert!(gate.park(WatchEvent::Removed(a.clone())).is_none());
+        assert!(gate.park(WatchEvent::Removed(b.clone())).is_none());
+
+        drop(hold_a);
+        assert!(!gate.is_held(&a));
+        assert!(gate.is_held(&b));
+        assert_eq!(wakes.get(), 1);
+        assert_eq!(gate.take_released(), vec![WatchEvent::Removed(a)]);
+
+        drop(hold_b);
+        assert!(!gate.is_held(&b));
+        assert_eq!(wakes.get(), 2);
+        assert_eq!(gate.take_released(), vec![WatchEvent::Removed(b)]);
     }
 }

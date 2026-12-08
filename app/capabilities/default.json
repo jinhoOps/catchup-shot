@@ -2,6 +2,12 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "갤러리, 미니 팝업, 설정, 온보딩 창 기본 권한",
-  "windows": ["gallery", "popup", "settings", "onboarding"],
-  "permissions": ["core:default", "core:window:allow-start-dragging", "core:window:allow-close"]
+  "windows": ["gallery", "popup", "settings", "onboarding", "editor"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-close",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize"
+  ]
 }

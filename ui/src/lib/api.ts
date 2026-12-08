@@ -1,5 +1,5 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import type { Page, Settings, ShotDto, WatchFolder, WebpStats } from "./types";
+import type { HotkeyErrors, OcrLine, Page, Settings, ShotDto, WatchFolder, WebpStats } from "./types";
 
 export const listShots = (cursor: number | null, limit: number) =>
   invoke<Page<ShotDto>>("list_shots", { cursor, limit });
@@ -15,11 +15,40 @@ export const startDrag = (id: number) => invoke<void>("start_drag", { id });
 /** 원본을 PNG로 클립보드에 복사합니다. */
 export const copyPng = (id: number) => invoke<void>("copy_png", { id });
 
+/** 원본 파일을 그대로 클립보드에 복사합니다. */
+export const copyOriginal = (id: number) => invoke<void>("copy_original", { id });
+
+/** 선택한 텍스트를 클립보드에 복사합니다. */
+export const copyText = (text: string) => invoke<void>("copy_text", { text });
+
 /** 탐색기에서 원본 파일을 선택한 채로 폴더를 엽니다. */
 export const reveal = (id: number) => invoke<void>("reveal", { id });
 
+/** 갤러리 목록·검색에서 숨깁니다(원본 파일은 남김). */
+export const hideShot = (id: number) => invoke<void>("hide_shot", { id });
+
+/** 편집 창 텍스트 선택용 OCR 단어 좌표 목록을 읽습니다. */
+export const recognizeShotText = (id: number) => invoke<OcrLine[]>("recognize_shot_text", { id });
+
 /** 설정 창을 엽니다(트레이 메뉴 "설정…"과 같음). */
 export const openSettings = () => invoke<void>("open_settings");
+
+/** 간단 스크린샷 편집 창을 엽니다. */
+export const openEditor = (id: number) => invoke<void>("open_editor", { id });
+
+/** 편집 창에서 스크린샷 한 건의 메타데이터를 가져옵니다. */
+export const getShot = (id: number) => invoke<ShotDto>("get_shot", { id });
+
+/** 편집 창에서 원본 이미지 바이트를 가져옵니다. */
+export const getShotImage = (id: number) => invoke<ArrayBuffer>("get_shot_image", { id });
+
+/** 편집한 PNG를 Catchup 폴더에 새 파일로 저장하고 파일 이름을 돌려줍니다. */
+export const saveEditedImage = (pngBytes: ArrayBuffer | Uint8Array) =>
+  invoke<string>("save_edited_image", pngBytes);
+
+/** 편집한 PNG를 파일 저장 없이 클립보드에 복사합니다. */
+export const copyEditedImage = (pngBytes: ArrayBuffer | Uint8Array) =>
+  invoke<void>("copy_edited_image", pngBytes);
 
 /** 허용된 프로젝트 저장소 링크만 기본 브라우저로 엽니다. */
 export const openUrl = (url: string) => invoke<void>("open_url", { url });
@@ -29,8 +58,8 @@ export const getSettings = () => invoke<Settings>("get_settings");
 /** 저장하고 바로 적용합니다(감시 폴더·단축키·클립보드 캡처 변경 포함). 저장된 설정을 돌려줍니다. */
 export const setSettings = (settings: Settings) => invoke<Settings>("set_settings", { settings });
 
-/** 시작 시(또는 재등록 시) 남은 전역 단축키 오류. 정상이면 null. */
-export const getHotkeyError = () => invoke<string | null>("get_hotkey_error");
+/** 시작 시(또는 재등록 시) 남은 전역 단축키별 오류. */
+export const getHotkeyErrors = () => invoke<HotkeyErrors>("get_hotkey_errors");
 
 /** 새 단축키를 녹화하는 동안 기존 전역 단축키를 잠시 끕니다. */
 export const setHotkeySuspended = (suspended: boolean) =>

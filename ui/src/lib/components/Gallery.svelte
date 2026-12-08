@@ -1,7 +1,17 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-  import { copyPng, hideGallery, listShots, openSettings, reveal, startDrag } from "../api";
+  import {
+    copyOriginal,
+    copyPng,
+    hideGallery,
+    hideShot,
+    listShots,
+    openEditor,
+    openSettings,
+    reveal,
+    startDrag,
+  } from "../api";
   import { groupByDay, insertionIndex } from "../format";
   import { ko } from "../i18n/ko";
   import { press } from "../motion";
@@ -36,6 +46,8 @@
 
   /** 선택된 카드. 처음에는 없고, ↓/→ 또는 클릭으로 고릅니다. */
   let selectedId = $state<number | null>(null);
+  let contextMenu = $state<{ shot: ShotDto; x: number; y: number } | null>(null);
+  let menuEl = $state<HTMLDivElement>();
 
   const groups = $derived(groupByDay(shots));
   const isEmpty = $derived(shots.length === 0 && !hasMore && !failed);
@@ -85,6 +97,44 @@
   async function revealShot(id: number) {
     try {
       await reveal(id);
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  function editShot(id: number) {
+    openEditor(id).catch(showError);
+  }
+
+  function openContextMenu(id: number, e: MouseEvent) {
+    const shot = visible.find((s) => s.id === id) ?? shots.find((s) => s.id === id);
+    if (!shot) return;
+    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - 196));
+    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - 210));
+    contextMenu = { shot, x, y };
+  }
+
+  function closeContextMenu() {
+    contextMenu = null;
+  }
+
+  async function copyOriginalShot(id: number) {
+    press(cardEl(id));
+    try {
+      await copyOriginal(id);
+      showToast(ko.copiedOriginal);
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  async function hideShotItem(id: number) {
+    try {
+      await hideShot(id);
+      shots = shots.filter((s) => s.id !== id);
+      finder.remove(id);
+      if (selectedId === id) selectedId = null;
+      showToast(ko.hiddenToast);
     } catch (err) {
       showError(err);
     }
@@ -155,14 +205,22 @@
     }
   }
 
-  // DESIGN.md §8. TODO(M6): Space 미리보기, Ctrl+C 원본 복사.
+  // DESIGN.md §8
   function onKeydown(e: KeyboardEvent) {
     if (e.defaultPrevented || e.isComposing || e.altKey || e.metaKey) return;
-    // Esc: 검색어 지우기 → 창 닫기 (미리보기 닫기는 M6)
+    // Esc: 우클릭 메뉴 닫기 → 검색어 지우기 → 창 닫기
     if (e.key === "Escape") {
       e.preventDefault();
-      if (finder.query) clearSearch();
+      if (contextMenu) closeContextMenu();
+      else if (finder.query) clearSearch();
       else hideGallery().catch(showError);
+      return;
+    }
+    if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "c") {
+      if (!isEditable(e.target) && activeId !== null) {
+        e.preventDefault();
+        if (!e.repeat) void copyOriginalShot(activeId);
+      }
       return;
     }
     if (isEditable(e.target)) return;
@@ -181,6 +239,11 @@
     }
     if (e.key === "Enter" && !e.shiftKey && activeId !== null && !isHeaderButton(e.target)) {
       activate(activeId, e);
+      return;
+    }
+    if (e.key === " " && !e.ctrlKey && !e.shiftKey && activeId !== null && !isHeaderButton(e.target)) {
+      e.preventDefault();
+      if (!e.repeat) editShot(activeId);
     }
   }
 
@@ -243,10 +306,13 @@
     focusSearch();
     // 갤러리는 숨겼다가 다시 보여 줍니다. 다시 열 때마다 검색창으로 돌아옵니다 (DESIGN.md §6-1 자동 포커스).
     const onWindowFocus = () => focusSearch(true);
+    const onWindowBlur = () => closeContextMenu();
     window.addEventListener("focus", onWindowFocus);
+    window.addEventListener("blur", onWindowBlur);
     return () => {
       unlisten.forEach((p) => p.then((off) => off()));
       window.removeEventListener("focus", onWindowFocus);
+      window.removeEventListener("blur", onWindowBlur);
       finder.dispose();
     };
   });
@@ -279,7 +345,14 @@
   });
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+<svelte:window
+  onkeydown={onKeydown}
+  onpointerdown={(e) => {
+    if (contextMenu && menuEl && e.target instanceof Node && !menuEl.contains(e.target)) {
+      closeContextMenu();
+    }
+  }}
+/>
 
 <div class="relative flex h-screen flex-col">
   <header
@@ -298,7 +371,7 @@
   </header>
 
   <main class="relative min-h-0 flex-1">
-    <div bind:this={scroller} class="h-full overflow-y-auto px-4 pt-3 pb-14">
+    <div bind:this={scroller} onscroll={closeContextMenu} class="h-full overflow-y-auto px-4 pt-3 pb-14">
       {#if results}
         {@const particle = subjectParticle(results.query)}
         {#if results.failed}
@@ -337,8 +410,9 @@
                 tabbable={shot.id === tabbableId}
                 onselect={select}
                 oncopy={(id) => copy(id)}
-                onactivate={(id) => copy(id)}
+                onactivate={editShot}
                 ondrag={drag}
+                oncontextmenu={openContextMenu}
               />
             {/each}
           </div>
@@ -379,8 +453,9 @@
                     tabbable={shot.id === tabbableId}
                     onselect={select}
                     oncopy={(id) => copy(id)}
-                    onactivate={(id) => copy(id)}
+                    onactivate={editShot}
                     ondrag={drag}
+                    oncontextmenu={openContextMenu}
                   />
                 {/each}
               </div>
@@ -403,14 +478,19 @@
       <kbd>Enter</kbd>
       {ko.hintCopy}
       <span aria-hidden="true">·</span>
+      <kbd>Ctrl</kbd><kbd>C</kbd>
+      {ko.hintCopyOriginal}
+      <span aria-hidden="true">·</span>
       <kbd>Ctrl</kbd><kbd>Enter</kbd>
       {ko.hintReveal}
+      <span aria-hidden="true">·</span>
+      <kbd>Space</kbd>
+      {ko.hintEdit}
       {#if searching}
         <span aria-hidden="true">·</span>
         <kbd>Esc</kbd>
         {ko.search.hintClear}
       {/if}
-      <!-- TODO(M6): Space 미리보기 힌트는 미리보기를 만들 때 넣습니다. -->
     </span>
     <!-- OCR 진행은 검색 중이면 결과 줄에, 아니면 여기(끌기 힌트 자리)에 둡니다. -->
     {#if progress && !searching}
@@ -421,6 +501,78 @@
   </footer>
 
   <Toast />
+
+  {#if contextMenu}
+    {@const target = contextMenu.shot}
+    <div
+      bind:this={menuEl}
+      role="menu"
+      aria-label={ko.menu.label}
+      style="left: {contextMenu.x}px; top: {contextMenu.y}px;"
+      class="fixed z-40 min-w-[180px] rounded-[10px] border border-border bg-surface p-1 shadow-md"
+    >
+      <button
+        type="button"
+        role="menuitem"
+        class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider"
+        onclick={() => {
+          closeContextMenu();
+          editShot(target.id);
+        }}
+      >
+        <span>{ko.menu.edit}</span>
+        <span class="text-[11px] text-text-muted">Space</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider"
+        onclick={() => {
+          closeContextMenu();
+          void copy(target.id);
+        }}
+      >
+        <span>{ko.menu.copyPng}</span>
+        <span class="text-[11px] text-text-muted">Enter</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider"
+        onclick={() => {
+          closeContextMenu();
+          void copyOriginalShot(target.id);
+        }}
+      >
+        <span>{ko.menu.copyOriginal}</span>
+        <span class="text-[11px] text-text-muted">Ctrl+C</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider"
+        onclick={() => {
+          closeContextMenu();
+          void revealShot(target.id);
+        }}
+      >
+        <span>{ko.menu.reveal}</span>
+        <span class="text-[11px] text-text-muted">Ctrl+Enter</span>
+      </button>
+      <div class="my-1 border-t border-divider" role="separator"></div>
+      <button
+        type="button"
+        role="menuitem"
+        class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text-muted transition-colors duration-75 hover:bg-divider hover:text-text"
+        onclick={() => {
+          closeContextMenu();
+          void hideShotItem(target.id);
+        }}
+      >
+        <span>{ko.menu.hide}</span>
+      </button>
+    </div>
+  {/if}
 </div>
 
 <style>

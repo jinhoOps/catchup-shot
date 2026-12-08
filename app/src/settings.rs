@@ -10,12 +10,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{PoisonError, RwLock};
 
 use anyhow::Context;
-use catchup_core::{Settings, normalize_path, path_key};
+use catchup_core::{PowerOptions, Settings, normalize_path, path_key};
+use catchup_platform_win::hotkey::Hotkey;
 use tauri::{AppHandle, Manager};
 
 use crate::clipboard_capture::ClipboardCapture;
 use crate::hotkey::HotkeyManager;
-use crate::pipeline::PipelineHandle;
+use crate::ocr_queue::OcrHandle;
+use crate::pipeline::{PipelineHandle, WatchConfig};
 use crate::scheduler::Scheduler;
 use crate::storage::{self, Storage};
 use crate::webp_queue::WebpHandle;
@@ -39,11 +41,52 @@ pub fn current(app: &AppHandle) -> Settings {
         .clone()
 }
 
-/// 설정을 검증·정규화해 저장하고, 상태를 바꾸고, 감시 폴더 변경을 파이프라인에 반영합니다.
+/// 설정에서 파이프라인 감시·정리 설정만 뽑아옵니다.
+pub fn watch_config(settings: &Settings) -> WatchConfig {
+    WatchConfig {
+        watch_subfolders: settings.watch_subfolders || settings.organize_by_date,
+        organize_by_date: settings.organize_by_date,
+        date_folder_format: settings.date_folder_format.clone(),
+    }
+}
+
+/// 설정에서 OCR 전원 정책 세부 옵션을 뽑아옵니다.
+pub fn power_options(settings: &Settings) -> PowerOptions {
+    PowerOptions {
+        throttle_on_battery: settings.ocr_throttle_on_battery,
+        pause_on_battery_saver: settings.ocr_pause_on_battery_saver,
+    }
+}
+
+fn parse_optional_hotkey(raw: &str) -> anyhow::Result<Option<Hotkey>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(Hotkey::parse(trimmed).map_err(anyhow::Error::msg)?))
+    }
+}
+
+/// 설정을 검증·정규화해 저장하고, 상태를 바꾸고, 각 워커·파이프라인에 반영합니다.
 /// 저장한 값을 돌려줍니다. 에러 메시지는 그대로 사용자에게 보여 줄 수 있는 한국어입니다.
 pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Settings> {
     let state = app.state::<SettingsState>();
     let storage = app.state::<Storage>();
+    settings.date_folder_format =
+        catchup_core::validate_date_folder_format(&settings.date_folder_format)
+            .map_err(anyhow::Error::msg)?;
+    if settings.organize_by_date {
+        settings.watch_subfolders = true;
+    }
+    settings.battery_saver =
+        settings.ocr_throttle_on_battery || settings.ocr_pause_on_battery_saver;
+
+    let parsed_gallery = parse_optional_hotkey(&settings.gallery_hotkey)?;
+    let parsed_paste = parse_optional_hotkey(&settings.paste_latest_hotkey)?;
+    if parsed_gallery.is_some() && parsed_gallery == parsed_paste {
+        anyhow::bail!("갤러리 열기와 최근 스크린샷 붙여넣기 단축키는 서로 다르게 지정해야 해요");
+    }
+
     // 동시에 두 번 저장해도 파일과 상태가 어긋나지 않도록 쓰기 잠금을 쥔 채 저장합니다.
     let mut guard = state.0.write().unwrap_or_else(PoisonError::into_inner);
     // 기본 폴더만 쓰던 상태에서 다른 설정을 바꿀 때는 빈 목록(기본 폴더 사용)을 그대로 둡니다.
@@ -54,48 +97,92 @@ pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Setting
         normalize_folders(&settings.watch_folders)?
     };
 
-    let old_hotkey = guard.gallery_hotkey.clone();
+    let old_gallery = guard.gallery_hotkey.clone();
+    let old_paste = guard.paste_latest_hotkey.clone();
     let hotkey = app.try_state::<HotkeyManager>();
-    let hotkey_changed = hotkey
-        .as_ref()
-        .is_some_and(|hk| guard.gallery_hotkey != settings.gallery_hotkey || hk.is_suspended());
-    if let (Some(hk), true) = (&hotkey, hotkey_changed) {
-        settings.gallery_hotkey = hk
-            .apply(&settings.gallery_hotkey)
-            .map_err(anyhow::Error::msg)?;
+    let was_suspended = hotkey.as_ref().is_some_and(|hk| hk.is_suspended());
+    let gallery_changed = guard.gallery_hotkey != settings.gallery_hotkey || was_suspended;
+    let paste_changed = guard.paste_latest_hotkey != settings.paste_latest_hotkey || was_suspended;
+
+    let mut gallery_applied = false;
+    let mut paste_applied = false;
+    if let Some(hk) = &hotkey {
+        if gallery_changed {
+            settings.gallery_hotkey = hk
+                .apply_gallery(&settings.gallery_hotkey)
+                .map_err(anyhow::Error::msg)?;
+            gallery_applied = true;
+        }
+        if paste_changed {
+            match hk.apply_paste_latest(&settings.paste_latest_hotkey) {
+                Ok(canon) => {
+                    settings.paste_latest_hotkey = canon;
+                    paste_applied = true;
+                }
+                Err(err) => {
+                    if gallery_applied {
+                        hk.rollback_gallery(&old_gallery);
+                    }
+                    anyhow::bail!("{err}");
+                }
+            }
+        }
     }
 
     if let Err(err) = save(&storage.settings_path, &settings) {
-        if let (Some(hk), true) = (&hotkey, hotkey_changed) {
-            hk.rollback(&old_hotkey);
+        if let Some(hk) = &hotkey {
+            if gallery_applied {
+                hk.rollback_gallery(&old_gallery);
+            }
+            if paste_applied {
+                hk.rollback_paste_latest(&old_paste);
+            }
         }
         return Err(err).context("설정을 저장하지 못했어요");
     }
 
-    let folders_changed = guard.watch_folders != settings.watch_folders;
-    let saver_changed = guard.battery_saver != settings.battery_saver;
+    let power_changed = guard.ocr_throttle_on_battery != settings.ocr_throttle_on_battery
+        || guard.ocr_pause_on_battery_saver != settings.ocr_pause_on_battery_saver
+        || guard.battery_saver != settings.battery_saver;
+    let ocr_enabled_changed = guard.ocr_enabled != settings.ocr_enabled;
     let webp_changed = guard.webp_opt_in != settings.webp_opt_in;
+    let webp_policy_changed = guard.webp_original_policy != settings.webp_original_policy;
+    let pipeline_changed = guard.watch_folders != settings.watch_folders
+        || guard.clipboard_capture != settings.clipboard_capture
+        || guard.watch_subfolders != settings.watch_subfolders
+        || guard.organize_by_date != settings.organize_by_date
+        || guard.date_folder_format != settings.date_folder_format;
     let clipboard_changed = guard.clipboard_capture != settings.clipboard_capture;
+    let popup_changed = guard.mini_popup != settings.mini_popup
+        || guard.mini_popup_thumbnail != settings.mini_popup_thumbnail;
     *guard = settings.clone();
-    // 잠금 안에서 알려야 동시에 저장해도 Scheduler가 마지막 값을 갖습니다.
-    if saver_changed && let Some(scheduler) = app.try_state::<Scheduler>() {
-        scheduler.set_battery_saver(settings.battery_saver);
+
+    // 잠금 안에서 알려야 동시에 저장해도 워커들이 마지막 값을 갖습니다.
+    if power_changed && let Some(scheduler) = app.try_state::<Scheduler>() {
+        scheduler.set_options(power_options(&settings));
+    }
+    if ocr_enabled_changed && let Some(ocr) = app.try_state::<OcrHandle>() {
+        ocr.set_enabled(settings.ocr_enabled);
     }
     if webp_changed && let Some(webp) = app.try_state::<WebpHandle>() {
         webp.set_enabled(settings.webp_opt_in);
     }
+    if webp_policy_changed && let Some(webp) = app.try_state::<WebpHandle>() {
+        webp.set_original_policy(settings.webp_original_policy);
+    }
     drop(guard);
 
-    if folders_changed || clipboard_changed {
+    if pipeline_changed {
         let folders = storage::watch_folders(app, &settings)?;
-        let implicit = settings
-            .clipboard_capture
-            .then(|| storage::clipboard_folder(app))
-            .transpose()?;
-        app.state::<PipelineHandle>().reconfigure(folders, implicit);
+        let implicit = storage::implicit_watch_folder(app, &settings)?;
+        app.state::<PipelineHandle>()
+            .reconfigure(folders, implicit, watch_config(&settings));
     }
     if clipboard_changed && let Some(clip) = app.try_state::<ClipboardCapture>() {
         clip.set_enabled(settings.clipboard_capture);
+    }
+    if popup_changed {
+        crate::popup::close_if_open(app);
     }
     Ok(settings)
 }
@@ -114,13 +201,26 @@ pub fn mark_onboarding_done(app: &AppHandle) {
     }
 }
 
+fn decode_settings_bytes(bytes: &[u8]) -> anyhow::Result<Settings> {
+    let val: serde_json::Value = serde_json::from_slice(bytes)?;
+    let mut settings: Settings = serde_json::from_value(val.clone())?;
+    let is_legacy_battery = val.get("batterySaver") == Some(&serde_json::Value::Bool(false))
+        && val.get("ocrThrottleOnBattery").is_none()
+        && val.get("ocrPauseOnBatterySaver").is_none();
+    if is_legacy_battery {
+        settings.ocr_throttle_on_battery = false;
+        settings.ocr_pause_on_battery_saver = false;
+    }
+    Ok(settings)
+}
+
 /// `settings.json`을 읽습니다.
 ///
 /// 파일이 없으면 기본값을 씁니다. 읽을 수 없거나 내용이 깨졌으면 경고를 남기고 파일을
 /// `settings.json.bad`로 옮겨 둔 뒤 기본값을 씁니다(다음 저장이 덮어쓰지 않게).
 pub fn load(path: &Path) -> Settings {
     let parsed = match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice::<Settings>(&bytes).map_err(anyhow::Error::from),
+        Ok(bytes) => decode_settings_bytes(&bytes),
         Err(err) if err.kind() == ErrorKind::NotFound => return Settings::default(),
         Err(err) => Err(err.into()),
     };
@@ -174,7 +274,7 @@ pub fn normalize_folders(folders: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {
         }
     }
     let cleaned = clean_folders(folders);
-    anyhow::ensure!(!cleaned.is_empty(), "감시 폴더가 하나는 있어야 해요");
+    anyhow::ensure!(!cleaned.is_empty(), "폴더가 하나는 있어야 해요");
     Ok(cleaned)
 }
 
@@ -278,9 +378,9 @@ mod tests {
     #[test]
     fn at_least_one_folder_is_required() {
         let err = normalize_folders(&[]).unwrap_err();
-        assert_eq!(err.to_string(), "감시 폴더가 하나는 있어야 해요");
+        assert_eq!(err.to_string(), "폴더가 하나는 있어야 해요");
         let err = normalize_folders(&[PathBuf::new()]).unwrap_err();
-        assert_eq!(err.to_string(), "감시 폴더가 하나는 있어야 해요");
+        assert_eq!(err.to_string(), "폴더가 하나는 있어야 해요");
     }
 
     #[test]
@@ -289,5 +389,16 @@ mod tests {
         assert!(err.to_string().contains("올바르지 않아요"));
         // 설정 파일을 읽을 때는 조용히 버립니다.
         assert!(clean_folders(&[PathBuf::from("shots")]).is_empty());
+    }
+
+    #[test]
+    fn legacy_battery_saver_false_migrates_split_power_flags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        fs::write(&path, br#"{"batterySaver": false}"#).unwrap();
+        let loaded = load(&path);
+        assert!(!loaded.battery_saver);
+        assert!(!loaded.ocr_throttle_on_battery);
+        assert!(!loaded.ocr_pause_on_battery_saver);
     }
 }

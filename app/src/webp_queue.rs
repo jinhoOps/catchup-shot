@@ -32,12 +32,15 @@
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
 use anyhow::Context;
-use catchup_core::{PowerPolicy, events};
+use catchup_core::{
+    PowerPolicy, WebpBatchProgress, WebpBatchResultDto, WebpOriginalPolicy, events,
+};
 use catchup_imaging::{self as imaging, ConvertOutcome, ImagingError, SkipReason};
 use catchup_index::{Conversion, ConversionStage, Index, Shot};
 use tauri::{AppHandle, Emitter, Manager};
@@ -58,13 +61,30 @@ const RETRY_MAX: Duration = Duration::from_secs(24 * 60 * 60);
 /// 같은 파일에서 일시적 실패가 이만큼 쌓이면 파일이 바뀔 때까지 더 시도하지 않습니다.
 const MAX_ATTEMPTS: u32 = 8;
 
-/// 원본을 휴지통으로 보내는 함수. 테스트는 진짜 휴지통 대신 가짜를 넣습니다.
-pub type TrashFn = Box<dyn Fn(&Path) -> anyhow::Result<()> + Send + Sync>;
+/// 원본 PNG 처리 함수. 테스트는 가짜를 넣고 앱은 휴지통/직접 삭제를 씁니다.
+pub type OriginalRemoveFn =
+    Box<dyn Fn(&Path, WebpOriginalPolicy) -> anyhow::Result<()> + Send + Sync>;
 
-/// 진짜 휴지통. `trash`는 `FOF_ALLOWUNDO | FOF_WANTNUKEWARNING`이라 휴지통이 없는 드라이브에서는
-/// 영구 삭제하지 않고 실패합니다.
-pub fn system_trash() -> TrashFn {
-    Box::new(|path| trash::delete(path).map_err(anyhow::Error::new))
+/// 실제 원본 처리: 휴지통으로 옮기거나(`Trash`), 바로 지웁니다(`Delete`).
+pub fn system_remove_original() -> OriginalRemoveFn {
+    Box::new(|path, policy| match policy {
+        WebpOriginalPolicy::Trash => trash::delete(path).map_err(anyhow::Error::new),
+        WebpOriginalPolicy::Delete => fs::remove_file(path).map_err(anyhow::Error::new),
+    })
+}
+
+fn policy_to_u8(policy: WebpOriginalPolicy) -> u8 {
+    match policy {
+        WebpOriginalPolicy::Trash => 0,
+        WebpOriginalPolicy::Delete => 1,
+    }
+}
+
+fn policy_from_u8(raw: u8) -> WebpOriginalPolicy {
+    match raw {
+        1 => WebpOriginalPolicy::Delete,
+        _ => WebpOriginalPolicy::Trash,
+    }
 }
 
 /// 변환기가 밖으로 알리는 일. 테스트에서는 Tauri 없이 기록만 합니다.
@@ -75,6 +95,8 @@ pub trait ConvertSink: Send + Sync {
     fn shot_removed(&self, id: i64);
     /// [`ConversionGate`]가 보관했던 감시 이벤트를 풀었습니다. 파이프라인을 깨웁니다.
     fn release_parked(&self);
+    /// 수동 일괄 변환 진행률(`webp-batch:progress`).
+    fn batch_progress(&self, _progress: WebpBatchProgress) {}
 }
 
 struct TauriSink(AppHandle);
@@ -92,6 +114,9 @@ impl ConvertSink for TauriSink {
         if let Some(pipeline) = self.0.try_state::<PipelineHandle>() {
             pipeline.flush_parked();
         }
+    }
+    fn batch_progress(&self, progress: WebpBatchProgress) {
+        let _ = self.0.emit(events::WEBP_BATCH_PROGRESS, progress);
     }
 }
 
@@ -111,7 +136,8 @@ pub struct Converter {
     pub index: Arc<Index>,
     pub gate: Arc<ConversionGate>,
     pub sink: Box<dyn ConvertSink>,
-    pub trash: TrashFn,
+    pub original_policy: Arc<AtomicU8>,
+    pub remove_original: OriginalRemoveFn,
 }
 
 impl Converter {
@@ -194,21 +220,27 @@ impl Converter {
         self.index
             .mark_conversion_committed(journal, before, after, now_ms())?;
 
-        if let Err(err) = (self.trash)(src) {
+        let policy = policy_from_u8(self.original_policy.load(Ordering::Acquire));
+        if let Err(err) = (self.remove_original)(src, policy) {
             // 원본은 그대로 있습니다. 우리가 만든 .webp만 지우고 나중에 다시 시도합니다.
             tracing::warn!(
                 id = shot.id,
-                "cannot move the original to the recycle bin: {err:#}"
+                ?policy,
+                "cannot remove the original PNG: {err:#}"
             );
             if exists(src) {
                 self.remove_our_target(target);
-                return self.fail(journal, shot, "Trash", true);
+                let reason = match policy {
+                    WebpOriginalPolicy::Trash => "Trash",
+                    WebpOriginalPolicy::Delete => "Delete",
+                };
+                return self.fail(journal, shot, reason, true);
             }
-            // 휴지통 호출은 실패했다는데 원본이 없습니다(이미 옮겨졌거나 누가 치움). .webp가 유일한 사본이므로
+            // 호출은 실패했다는데 원본이 없습니다(이미 옮겨졌거나 누가 치움). .webp가 유일한 사본이므로
             // 지우지 않고 DB를 마저 바꿉니다.
             tracing::warn!(
                 id = shot.id,
-                "original is gone although trashing failed; keeping the WebP"
+                "original is gone although removal failed; keeping the WebP"
             );
         }
 
@@ -333,14 +365,20 @@ impl Converter {
                                 now_ms(),
                             )?;
                         }
-                        if let Err(err) = (self.trash)(src) {
+                        let policy = policy_from_u8(self.original_policy.load(Ordering::Acquire));
+                        if let Err(err) = (self.remove_original)(src, policy) {
                             tracing::warn!(
                                 journal = row.id,
-                                "recovery cannot trash the original: {err:#}"
+                                ?policy,
+                                "recovery cannot remove the original: {err:#}"
                             );
                             if exists(src) {
                                 self.remove_our_target(target);
-                                self.fail(row.id, &probe, "Trash", true)?;
+                                let reason = match policy {
+                                    WebpOriginalPolicy::Trash => "Trash",
+                                    WebpOriginalPolicy::Delete => "Delete",
+                                };
+                                self.fail(row.id, &probe, reason, true)?;
                                 return Ok(());
                             }
                         }
@@ -390,6 +428,7 @@ fn recovery_shot(row: &Conversion) -> Shot {
         ocr_status: catchup_index::OcrStatus::Done,
         ocr_text: None,
         used_at: None,
+        hidden: false,
     }
 }
 
@@ -454,12 +493,21 @@ fn remove_quietly(tmp: &Path) {
 
 // --- 워커 ----------------------------------------------------------------------------------
 
+const BATCH_LIMIT: u32 = 10_000;
+
+struct BatchRequest {
+    include_pending_ocr: bool,
+    reply: mpsc::Sender<anyhow::Result<WebpBatchResultDto>>,
+}
+
 struct State {
     enabled: bool,
     policy: PowerPolicy,
     stopped: bool,
     /// 깨움이 왔음. 후보를 다시 봅니다.
     woken: bool,
+    batch: Option<BatchRequest>,
+    batch_running: bool,
 }
 
 impl State {
@@ -469,6 +517,7 @@ impl State {
 }
 
 struct Shared {
+    original_policy: Arc<AtomicU8>,
     state: Mutex<State>,
     cv: Condvar,
 }
@@ -495,6 +544,36 @@ impl WebpHandle {
         st.enabled = on;
         st.woken = true;
         self.shared.cv.notify_all();
+    }
+
+    /// 원본 PNG 처리 방식(휴지통 vs 바로 지우기)이 바뀌었습니다.
+    pub fn set_original_policy(&self, policy: WebpOriginalPolicy) {
+        self.shared
+            .original_policy
+            .store(policy_to_u8(policy), Ordering::Release);
+    }
+
+    /// 이미 있는 PNG를 지금 한꺼번에 WebP로 바꿉니다(1시간 조건과 자동 옵트인을 우회).
+    pub fn convert_existing(
+        &self,
+        include_pending_ocr: bool,
+    ) -> anyhow::Result<WebpBatchResultDto> {
+        let (tx, rx) = mpsc::channel();
+        {
+            let mut st = self.shared.lock();
+            anyhow::ensure!(!st.stopped, "변환기가 종료 중이에요");
+            anyhow::ensure!(
+                st.batch.is_none() && !st.batch_running,
+                "이미 기존 PNG를 변환하고 있어요"
+            );
+            st.batch = Some(BatchRequest {
+                include_pending_ocr,
+                reply: tx,
+            });
+            st.woken = true;
+            self.shared.cv.notify_all();
+        }
+        rx.recv().context("일괄 변환 결과를 받지 못했어요")?
     }
 
     /// 전원 정책이 바뀌었습니다. WebP는 Normal(AC)에서만 돕니다.
@@ -529,13 +608,19 @@ pub struct Options {
     pub pause_between: Duration,
 }
 
-/// 진짜 앱의 변환기(Tauri 이벤트, 진짜 휴지통).
-pub fn converter(app: &AppHandle, index: Arc<Index>, gate: Arc<ConversionGate>) -> Converter {
+/// 진짜 앱의 변환기(Tauri 이벤트, 설정에 따른 원본 처리).
+pub fn converter(
+    app: &AppHandle,
+    index: Arc<Index>,
+    gate: Arc<ConversionGate>,
+    original_policy: WebpOriginalPolicy,
+) -> Converter {
     Converter {
         index,
         gate,
         sink: Box::new(TauriSink(app.clone())),
-        trash: system_trash(),
+        original_policy: Arc::new(AtomicU8::new(policy_to_u8(original_policy))),
+        remove_original: system_remove_original(),
     }
 }
 
@@ -558,11 +643,14 @@ pub fn min_age_from_env() -> Duration {
 /// 워커 스레드를 띄웁니다.
 pub fn spawn(converter: Converter, options: Options) -> anyhow::Result<WebpHandle> {
     let shared = Arc::new(Shared {
+        original_policy: converter.original_policy.clone(),
         state: Mutex::new(State {
             enabled: options.enabled,
             policy: options.policy,
             stopped: false,
             woken: true,
+            batch: None,
+            batch_running: false,
         }),
         cv: Condvar::new(),
     });
@@ -581,12 +669,66 @@ pub fn spawn(converter: Converter, options: Options) -> anyhow::Result<WebpHandl
     Ok(handle)
 }
 
+fn run_batch(
+    shared: &Shared,
+    converter: &Converter,
+    include_pending_ocr: bool,
+) -> anyhow::Result<WebpBatchResultDto> {
+    let folders = converter.gate.watched_folders();
+    let candidates =
+        converter
+            .index
+            .webp_batch_candidates(&folders, include_pending_ocr, BATCH_LIMIT)?;
+    let total = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
+    converter
+        .sink
+        .batch_progress(WebpBatchProgress { done: 0, total });
+
+    let mut result = WebpBatchResultDto::default();
+    for (idx, shot) in candidates.iter().enumerate() {
+        if shared.lock().stopped {
+            break;
+        }
+        match converter.convert(shot) {
+            Ok(Attempt::Converted { before, after }) => {
+                result.converted = result.converted.saturating_add(1);
+                result.saved_bytes = result
+                    .saved_bytes
+                    .saturating_add(before.saturating_sub(after));
+            }
+            Ok(Attempt::Skipped(_)) => {
+                result.skipped = result.skipped.saturating_add(1);
+            }
+            Ok(Attempt::Failed(_)) | Err(_) => {
+                result.failed = result.failed.saturating_add(1);
+            }
+        }
+        let done = u32::try_from(idx + 1).unwrap_or(u32::MAX);
+        converter
+            .sink
+            .batch_progress(WebpBatchProgress { done, total });
+    }
+    Ok(result)
+}
+
 fn run(shared: &Shared, converter: &Converter, options: &Options) {
     let min_age = duration_ms(options.min_age);
     let mut st = shared.lock();
     loop {
         if st.stopped {
             break;
+        }
+        if let Some(req) = st.batch.take() {
+            st.batch_running = true;
+            st.woken = false;
+            drop(st);
+            let res = run_batch(shared, converter, req.include_pending_ocr);
+            st = shared.lock();
+            st.batch_running = false;
+            drop(st);
+            let _ = req.reply.send(res);
+            st = shared.lock();
+            continue;
         }
         if !st.may_run() {
             st.woken = false;

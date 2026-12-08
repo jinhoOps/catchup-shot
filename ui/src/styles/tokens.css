@@ -1,9 +1,9 @@
 /* DESIGN.md §3-2 디자인 토큰. 색은 여기서만 정의하고 컴포넌트는 변수만 씁니다. */
 :root {
-  --bg: #fbf8f5;
+  --bg: #fbfaf9;
   --surface: #ffffff;
-  --border: #e9e2dd;
-  --divider: #efe9e4;
+  --border: #eae5e1;
+  --divider: #f2efec;
   --text: #231c1a;
   --text-muted: #6b615d;
   --placeholder: #8a807c;
@@ -15,7 +15,7 @@
   --plate: #ffffff;
   --plate-line: #e3ddd8;
   --toast-bg: #231c1a;
-  --toast-text: #fbf8f5;
+  --toast-text: #fbfaf9;
   --switch-off: #d9d1cb;
 
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
@@ -26,7 +26,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #1d1715;
+    --bg: #1b1817;
     --surface: #282120;
     --border: #3a302d;
     --divider: #2e2523;

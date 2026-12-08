@@ -15,11 +15,29 @@ use tauri::{
 /// 팝업 창 라벨. `ui/popup.html`을 엽니다.
 pub const POPUP: &str = "popup";
 
-/// DESIGN.md §6-3 (300 × 약 230). 높이는 팝업 내용(썸네일 16:10 + 두 줄 + 여백)에 맞췄습니다.
-const WIDTH: f64 = 300.0;
-const HEIGHT: f64 = 238.0;
+/// 작은 토마토 접시 팝업 크기(DESIGN.md §6-3).
+const COMPACT_WIDTH: f64 = 232.0;
+const COMPACT_HEIGHT: f64 = 66.0;
+/// 썸네일 미리보기 켜짐 팝업 크기(DESIGN.md §6-3).
+const FULL_WIDTH: f64 = 300.0;
+const FULL_HEIGHT: f64 = 238.0;
 /// 작업 영역 오른쪽 아래에서 띄우는 간격(논리 px).
 const MARGIN: f64 = 12.0;
+
+fn size_for(thumbnail: bool) -> (f64, f64) {
+    if thumbnail {
+        (FULL_WIDTH, FULL_HEIGHT)
+    } else {
+        (COMPACT_WIDTH, COMPACT_HEIGHT)
+    }
+}
+
+/// 미니 팝업 설정이나 표시 모드가 바뀌었을 때 떠 있는 팝업을 닫습니다.
+pub fn close_if_open(app: &AppHandle) {
+    if let Some(popup) = app.get_webview_window(POPUP) {
+        let _ = popup.close();
+    }
+}
 
 /// 새 스크린샷 `shot`을 팝업으로 보여 줍니다. 설정에서 미니 팝업을 껐거나 갤러리가 보이면
 /// 아무것도 하지 않습니다.
@@ -50,11 +68,18 @@ pub fn show(app: &AppHandle, shot: &ShotDto) {
 }
 
 fn create(app: &AppHandle) -> tauri::Result<()> {
-    tracing::debug!("creating popup window");
-    let anchor = bottom_right(app)?;
-    let mut builder = WebviewWindowBuilder::new(app, POPUP, WebviewUrl::App("popup.html".into()))
+    let thumbnail = crate::settings::current(app).mini_popup_thumbnail;
+    let size = size_for(thumbnail);
+    let url = if thumbnail {
+        "popup.html?mode=thumbnail"
+    } else {
+        "popup.html?mode=compact"
+    };
+    tracing::debug!(thumbnail, "creating popup window");
+    let anchor = bottom_right(app, size)?;
+    let mut builder = WebviewWindowBuilder::new(app, POPUP, WebviewUrl::App(url.into()))
         .title("Catchup")
-        .inner_size(WIDTH, HEIGHT)
+        .inner_size(size.0, size.1)
         .decorations(false)
         .resizable(false)
         .maximizable(false)
@@ -93,6 +118,7 @@ fn place_client_at(win: &WebviewWindow, client: PhysicalPosition<i32>) -> tauri:
 /// (논리 좌표, 물리 좌표)를 돌려줍니다. 모니터를 못 찾으면 `None`.
 fn bottom_right(
     app: &AppHandle,
+    win_size: (f64, f64),
 ) -> tauri::Result<Option<(tauri::LogicalPosition<f64>, PhysicalPosition<i32>)>> {
     let Some(monitor) = app.primary_monitor()? else {
         return Ok(None);
@@ -102,6 +128,7 @@ fn bottom_right(
     let (x, y) = anchor_in(
         (area.position.x, area.position.y),
         (area.size.width, area.size.height),
+        win_size,
         scale,
     );
     let physical = PhysicalPosition::new(x, y);
@@ -109,13 +136,18 @@ fn bottom_right(
 }
 
 /// 작업 영역(물리 px) 안에서 팝업(논리 크기 × 배율)의 왼쪽 위 물리 좌표.
-fn anchor_in(origin: (i32, i32), size: (u32, u32), scale: f64) -> (i32, i32) {
+fn anchor_in(
+    origin: (i32, i32),
+    area_size: (u32, u32),
+    win_size: (f64, f64),
+    scale: f64,
+) -> (i32, i32) {
     let px = |logical: f64| (logical * scale).round() as i32;
-    let right = origin.0 + size.0 as i32;
-    let bottom = origin.1 + size.1 as i32;
+    let right = origin.0 + area_size.0 as i32;
+    let bottom = origin.1 + area_size.1 as i32;
     (
-        right - px(WIDTH) - px(MARGIN),
-        bottom - px(HEIGHT) - px(MARGIN),
+        right - px(win_size.0) - px(MARGIN),
+        bottom - px(win_size.1) - px(MARGIN),
     )
 }
 
@@ -126,13 +158,20 @@ mod tests {
     #[test]
     fn anchors_above_taskbar_at_100_percent() {
         // 1920×1080, 아래쪽 작업 표시줄 48px
-        assert_eq!(anchor_in((0, 0), (1920, 1032), 1.0), (1608, 782));
+        assert_eq!(
+            anchor_in((0, 0), (1920, 1032), (FULL_WIDTH, FULL_HEIGHT), 1.0),
+            (1608, 782)
+        );
+        assert_eq!(
+            anchor_in((0, 0), (1920, 1032), (COMPACT_WIDTH, COMPACT_HEIGHT), 1.0),
+            (1920 - 232 - 12, 1032 - 66 - 12)
+        );
     }
 
     #[test]
     fn scales_size_and_margin_at_150_percent() {
         // 2880×1620, 작업 표시줄 72px
-        let (x, y) = anchor_in((0, 0), (2880, 1548), 1.5);
+        let (x, y) = anchor_in((0, 0), (2880, 1548), (FULL_WIDTH, FULL_HEIGHT), 1.5);
         assert_eq!(x, 2880 - 450 - 18);
         assert_eq!(y, 1548 - 357 - 18);
     }
@@ -140,6 +179,9 @@ mod tests {
     #[test]
     fn respects_work_area_offset() {
         // 작업 표시줄이 왼쪽/위에 있으면 작업 영역 원점이 0이 아닙니다.
-        assert_eq!(anchor_in((62, 0), (1858, 1080), 1.0), (1608, 830));
+        assert_eq!(
+            anchor_in((62, 0), (1858, 1080), (FULL_WIDTH, FULL_HEIGHT), 1.0),
+            (1608, 830)
+        );
     }
 }

@@ -312,6 +312,33 @@ impl Index {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// 수동 일괄 변환("이미 있는 PNG 변환…") 대상: 1시간 조건·사용 시각·일시 실패 백오프를 무시하고
+    /// 영구 차단(`skipped`/완료/진행 중/한도 초과)이 없는 PNG를 오래된 것부터 가져옵니다.
+    pub fn webp_batch_candidates(
+        &self,
+        folders: &[i64],
+        include_pending_ocr: bool,
+        limit: u32,
+    ) -> Result<Vec<Shot>> {
+        let blocked = blocked_by_journal("NULL", true);
+        let png = png_file("?2");
+        let ocr_filter = if include_pending_ocr {
+            ""
+        } else {
+            " AND ocr_status IN (1, 2)"
+        };
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT {SHOT_COLUMNS} FROM shots
+             WHERE {png}{ocr_filter}
+               AND NOT {blocked}
+             ORDER BY created_at ASC, id ASC
+             LIMIT ?1"
+        ))?;
+        let rows = stmt.query_map(params![limit, folder_list(folders)], shot_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// 지금은 후보가 아니지만 시간이 지나면 후보가 되는 가장 이른 시각(unix ms).
     ///
     /// `min_age_ms`가 지나야 하는 장(만든 시각·마지막 사용 시각 기준)과 다시 시도할 시각이 정해진

@@ -14,6 +14,7 @@ pub mod dialog;
 pub mod drag;
 pub mod ecoqos;
 pub mod hotkey;
+pub mod keyboard;
 #[cfg(windows)]
 mod msg_window;
 pub mod power;

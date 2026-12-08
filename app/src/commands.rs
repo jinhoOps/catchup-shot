@@ -5,21 +5,26 @@ use std::sync::{Arc, mpsc};
 
 use anyhow::Context;
 use catchup_core::{
-    OcrLanguageDto, Page, Settings, ShotDto, UpdateInfoDto, WatchFolderDto, WebpStatsDto, events,
-    normalize_path, same_path,
+    HotkeyErrorsDto, OcrInstallProgress, OcrLanguageDto, OcrLineDto, OcrStatsDto, OcrWordDto,
+    OrganizeResultDto, OrganizeStatsDto, Page, Settings, ShotDto, ShotRemoved, UpdateInfoDto,
+    WatchFolderDto, WebpBatchResultDto, WebpStatsDto, events, normalize_path, same_path,
 };
 use catchup_index::{Cursor, Index, Shot};
 use catchup_platform_win::drag::DragOutcome;
-use tauri::{AppHandle, Emitter, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 use crate::drag_cache::DragCache;
 use crate::hotkey::HotkeyManager;
 use crate::ocr_languages::{self, InstallOutcome, OcrInstallLock};
 use crate::ocr_queue::OcrHandle;
-use crate::pipeline::{now_ms, to_dto};
+use crate::pipeline::{PipelineHandle, now_ms, to_dto};
 use crate::storage::Storage;
 use crate::webp_gate::ConversionGate;
-use crate::{settings, storage, tray, updater, window};
+use crate::webp_queue::WebpHandle;
+use crate::{clipboard_capture, organizer, settings, storage, tray, updater, window};
+
+/// 편집기에서 IPC로 넘기는 PNG의 최대 크기(64 MiB).
+const MAX_EDITED_PNG_BYTES: usize = 64 * 1024 * 1024;
 
 /// 한 번에 돌려줄 수 있는 최대 개수.
 const MAX_LIMIT: u32 = 200;
@@ -105,10 +110,12 @@ pub async fn start_drag(
     let shot = original_shot(&index, id).map_err(readable)?;
     let hwnd = window_handle(&window).map_err(readable)?;
     let drag_dir = storage.drag_dir.clone();
-    let path = tauri::async_runtime::spawn_blocking(move || drag_path(&drag_dir, &shot))
-        .await
-        .map_err(|e| readable(e.into()))?
-        .map_err(readable)?;
+    let copy_webp_as_png = settings::current(&app).copy_webp_as_png;
+    let path =
+        tauri::async_runtime::spawn_blocking(move || drag_path(&drag_dir, &shot, copy_webp_as_png))
+            .await
+            .map_err(|e| readable(e.into()))?
+            .map_err(readable)?;
 
     let (tx, rx) = mpsc::channel();
     app.run_on_main_thread(move || {
@@ -127,25 +134,102 @@ pub async fn start_drag(
     Ok(())
 }
 
-/// 원본을 PNG로 클립보드에 넣습니다. 앱마다 읽는 형식이 달라 PNG와 DIB를 함께 올립니다.
+/// 원본을 클립보드에 넣습니다. WebP는 설정(`copy_webp_as_png`)에 따라 PNG 변환 또는 파일 드롭으로 올립니다.
 #[tauri::command]
 pub async fn copy_png(app: AppHandle, storage: State<'_, Storage>, id: i64) -> Result<(), String> {
     let index = storage.index.clone();
-    let path = original_path(&index, id).map_err(readable)?;
-    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<()> {
-        let image = catchup_imaging::clipboard_image(&path).context("이미지를 읽을 수 없어요")?;
-        catchup_platform_win::clipboard::set_image(
-            &image.png,
-            image.width,
-            image.height,
-            &image.rgba,
-        )
-        .context("클립보드에 넣을 수 없어요")
+    let shot = original_shot(&index, id).map_err(readable)?;
+    let is_webp = is_webp_shot(&shot);
+    let path = shot.path;
+    let copy_webp_as_png = settings::current(&app).copy_webp_as_png;
+    tauri::async_runtime::spawn_blocking(move || {
+        copy_shot_to_clipboard(&path, is_webp, copy_webp_as_png)
     })
     .await
     .map_err(|e| readable(e.into()))?
     .map_err(readable)?;
     mark_used(&app, &index, id);
+    Ok(())
+}
+
+/// 원본 파일(`CF_HDROP`)을 그대로 클립보드에 넣습니다.
+#[tauri::command]
+pub async fn copy_original(
+    app: AppHandle,
+    storage: State<'_, Storage>,
+    id: i64,
+) -> Result<(), String> {
+    let index = storage.index.clone();
+    let path = original_path(&index, id).map_err(readable)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        catchup_platform_win::clipboard::set_file_drop(&path).context("클립보드에 넣을 수 없어요")
+    })
+    .await
+    .map_err(|e| readable(e.into()))?
+    .map_err(readable)?;
+    mark_used(&app, &index, id);
+    Ok(())
+}
+
+/// 선택한 OCR 글자 등 유니코드 텍스트를 클립보드에 넣습니다.
+#[tauri::command]
+pub async fn copy_text(text: String) -> Result<(), String> {
+    if text.is_empty() {
+        return Err("복사할 글자가 없어요".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        catchup_platform_win::clipboard::set_text(&text).context("클립보드에 넣을 수 없어요")
+    })
+    .await
+    .map_err(|e| readable(e.into()))?
+    .map_err(readable)?;
+    Ok(())
+}
+
+/// 전역 단축키로 가장 최근 스크린샷을 클립보드에 넣고 현재 활성 창에 `Ctrl+V`를 보냅니다.
+pub fn paste_latest_shot(app: &AppHandle) {
+    let storage = app.state::<Storage>();
+    let page = match storage.index.list_shots(None, 1) {
+        Ok(page) => page,
+        Err(err) => {
+            tracing::warn!(%err, "paste_latest_shot: cannot list latest shot");
+            return;
+        }
+    };
+    let Some(shot) = page.items.into_iter().next() else {
+        tracing::debug!("paste_latest_shot: no screenshot to paste");
+        return;
+    };
+    if !shot.path.is_file() {
+        tracing::debug!(id = shot.id, "paste_latest_shot: original file missing");
+        return;
+    }
+    let copy_webp_as_png = settings::current(app).copy_webp_as_png;
+    let is_webp = is_webp_shot(&shot);
+    if let Err(err) = copy_shot_to_clipboard(&shot.path, is_webp, copy_webp_as_png) {
+        tracing::warn!(id = shot.id, %err, "paste_latest_shot: clipboard failed");
+        return;
+    }
+    if let Err(err) = catchup_platform_win::keyboard::paste_shortcut() {
+        tracing::warn!(id = shot.id, %err, "paste_latest_shot: SendInput failed");
+        return;
+    }
+    mark_used(app, &storage.index, shot.id);
+}
+
+fn copy_shot_to_clipboard(
+    path: &Path,
+    is_webp: bool,
+    copy_webp_as_png: bool,
+) -> anyhow::Result<()> {
+    if is_webp && !copy_webp_as_png {
+        catchup_platform_win::clipboard::set_file_drop(path)
+            .context("클립보드에 넣을 수 없어요")?;
+        return Ok(());
+    }
+    let image = catchup_imaging::clipboard_image(path).context("이미지를 읽을 수 없어요")?;
+    catchup_platform_win::clipboard::set_image(&image.png, image.width, image.height, &image.rgba)
+        .context("클립보드에 넣을 수 없어요")?;
     Ok(())
 }
 
@@ -159,6 +243,19 @@ pub async fn reveal(app: AppHandle, storage: State<'_, Storage>, id: i64) -> Res
         .map_err(|e| readable(e.into()))?
         .map_err(|e| readable(anyhow::Error::new(e).context("폴더를 열 수 없어요")))?;
     mark_used(&app, &index, id);
+    Ok(())
+}
+
+/// 스크린샷을 갤러리 목록·검색에서만 숨깁니다(원본 파일은 지우지 않습니다).
+#[tauri::command]
+pub async fn hide_shot(app: AppHandle, storage: State<'_, Storage>, id: i64) -> Result<(), String> {
+    if storage
+        .index
+        .hide_shot(id)
+        .map_err(|err| readable(err.into()))?
+    {
+        let _ = app.emit(events::SHOT_REMOVED, ShotRemoved { id });
+    }
     Ok(())
 }
 
@@ -176,14 +273,17 @@ fn original_shot(index: &Index, id: i64) -> anyhow::Result<Shot> {
     Ok(shot)
 }
 
-/// 끌 파일. WebP면 PNG 사본, 아니면 원본 그대로.
-fn drag_path(drag_dir: &Path, shot: &Shot) -> anyhow::Result<PathBuf> {
-    let is_webp = shot.format.as_deref() == Some("webp")
+fn is_webp_shot(shot: &Shot) -> bool {
+    shot.format.as_deref() == Some("webp")
         || shot
             .path
             .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("webp"));
-    if !is_webp {
+            .is_some_and(|e| e.eq_ignore_ascii_case("webp"))
+}
+
+/// 끌 파일. `copy_webp_as_png`가 켜진 WebP면 PNG 사본, 아니면 원본 그대로.
+fn drag_path(drag_dir: &Path, shot: &Shot, copy_webp_as_png: bool) -> anyhow::Result<PathBuf> {
+    if !copy_webp_as_png || !is_webp_shot(shot) {
         return Ok(shot.path.clone());
     }
     let started = std::time::Instant::now();
@@ -240,10 +340,169 @@ pub async fn get_webp_stats(
     })
 }
 
-/// 갤러리 헤더의 설정 버튼.
+/// 설정 창의 OCR 색인 통계: 전체, 읽음, 대기 중인 장 수.
 #[tauri::command]
-pub fn open_settings(app: AppHandle) {
+pub async fn get_ocr_stats(storage: State<'_, Storage>) -> Result<OcrStatsDto, String> {
+    let stats = storage
+        .index
+        .ocr_stats()
+        .context("글자 읽기 통계를 읽지 못했어요")
+        .map_err(readable)?;
+    let clamp = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
+    Ok(OcrStatsDto {
+        total: clamp(stats.total),
+        done: clamp(stats.done),
+        pending: clamp(stats.pending),
+    })
+}
+
+/// 갤러리 헤더의 설정 버튼.
+///
+/// Windows에서 동기 커맨드 안의 `WebviewWindowBuilder::build()`는 WebView2 콜백 재진입으로
+/// 교착 상태에 빠지므로(`wry#583`) `async` 커맨드로 두고 창 생성도 워커 스레드로 넘깁니다.
+#[tauri::command]
+pub async fn open_settings(app: AppHandle) {
     crate::settings_window::open(&app);
+}
+
+/// 간단 스크린샷 편집 창을 엽니다.
+#[tauri::command]
+pub async fn open_editor(app: AppHandle, id: i64) {
+    crate::editor_window::open(&app, id);
+}
+
+/// 편집 창에서 스크린샷 한 건의 메타데이터를 가져옵니다.
+#[tauri::command]
+pub async fn get_shot(storage: State<'_, Storage>, id: i64) -> Result<ShotDto, String> {
+    let shot = original_shot(&storage.index, id).map_err(readable)?;
+    Ok(to_dto(&shot))
+}
+
+/// 편집 창에서 원본 이미지 바이트(PNG/JPG/WebP)를 그대로 읽어 갑니다.
+#[tauri::command]
+pub async fn get_shot_image(
+    storage: State<'_, Storage>,
+    id: i64,
+) -> Result<tauri::ipc::Response, String> {
+    let path = original_path(&storage.index, id).map_err(readable)?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        std::fs::read(&path).context("원본 이미지를 읽을 수 없어요")
+    })
+    .await
+    .map_err(|e| readable(e.into()))?
+    .map_err(readable)?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// 편집 창에서 글자를 선택·복사할 수 있도록 스크린샷에서 단어 좌표 포함 OCR 결과를 읽습니다.
+#[tauri::command]
+pub async fn recognize_shot_text(
+    storage: State<'_, Storage>,
+    id: i64,
+) -> Result<Vec<OcrLineDto>, String> {
+    let path = original_path(&storage.index, id).map_err(readable)?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("catchup-ocr-select".into())
+        .spawn(move || {
+            let _ = tx.send(catchup_ocr::recognize_layout(&path));
+        })
+        .map_err(|e| readable(e.into()))?;
+    let lines = tauri::async_runtime::spawn_blocking(move || rx.recv())
+        .await
+        .map_err(|e| readable(e.into()))?
+        .map_err(|e| readable(e.into()))?
+        .map_err(|e| readable(anyhow::Error::new(e).context("글자를 읽지 못했어요")))?;
+    Ok(lines
+        .into_iter()
+        .map(|line| OcrLineDto {
+            text: line.text,
+            words: line
+                .words
+                .into_iter()
+                .map(|w| OcrWordDto {
+                    text: w.text,
+                    x: w.x,
+                    y: w.y,
+                    width: w.width,
+                    height: w.height,
+                })
+                .collect(),
+        })
+        .collect())
+}
+
+fn extract_raw_png_body(body: &tauri::ipc::InvokeBody) -> anyhow::Result<Vec<u8>> {
+    match body {
+        tauri::ipc::InvokeBody::Raw(bytes) => {
+            anyhow::ensure!(!bytes.is_empty(), "이미지 데이터가 비어 있어요");
+            anyhow::ensure!(
+                bytes.len() <= MAX_EDITED_PNG_BYTES,
+                "이미지 파일이 너무 큽니다"
+            );
+            Ok(bytes.clone())
+        }
+        tauri::ipc::InvokeBody::Json(_) => anyhow::bail!("이미지 데이터 형식이 올바르지 않아요"),
+    }
+}
+
+fn extract_raw_png(request: &tauri::ipc::Request<'_>) -> anyhow::Result<Vec<u8>> {
+    extract_raw_png_body(request.body())
+}
+
+/// 편집한 PNG를 연결된 기본 스크린샷 폴더 아래 `Catchup` 폴더에 새 파일로 저장합니다.
+///
+/// 원본은 건드리지 않으며, 저장 폴더가 감시 목록에 없으면 파이프라인을 재설정해 갤러리·OCR·WebP 대상에 포함합니다.
+#[tauri::command]
+pub async fn save_edited_image(
+    app: AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<String, String> {
+    let bytes = extract_raw_png(&request).map_err(readable)?;
+    let current_settings = settings::current(&app);
+    let out_dir = storage::edited_output_folder(&app, &current_settings).map_err(readable)?;
+    let folders = storage::watch_folders(&app, &current_settings).map_err(readable)?;
+    app.state::<PipelineHandle>().reconfigure(
+        folders,
+        Some(out_dir.clone()),
+        settings::watch_config(&current_settings),
+    );
+
+    let saved = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<PathBuf> {
+        let stem = clipboard_capture::edited_stem_now();
+        clipboard_capture::save_edited_png_bytes(&out_dir, &stem, &bytes)
+    })
+    .await
+    .map_err(|e| readable(e.into()))?
+    .map_err(readable)?;
+
+    let name = saved
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| saved.to_string_lossy().into_owned());
+    Ok(name)
+}
+
+/// 편집한 PNG를 파일 저장 없이 바로 클립보드에 넣습니다(`Catchup.Owned` 표식 포함).
+#[tauri::command]
+pub async fn copy_edited_image(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let bytes = extract_raw_png(&request).map_err(readable)?;
+    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<()> {
+        let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+            .context("유효한 PNG 이미지가 아닙니다")?;
+        let rgba = img.to_rgba8();
+        catchup_platform_win::clipboard::set_image(
+            &bytes,
+            rgba.width(),
+            rgba.height(),
+            rgba.as_raw(),
+        )
+        .context("클립보드에 넣을 수 없어요")
+    })
+    .await
+    .map_err(|e| readable(e.into()))?
+    .map_err(readable)?;
+    Ok(())
 }
 
 /// Esc를 누르면 UI가 호출합니다.
@@ -315,19 +574,41 @@ pub async fn get_ocr_languages() -> Result<Vec<OcrLanguageDto>, String> {
         .map_err(readable)
 }
 
-/// 부족한 OCR 언어 팩을 관리자 권한으로 설치하고, 성공하면 기존 스크린샷을 다시 읽게 합니다.
-/// 사용자가 UAC 창에서 취소하면 오류 없이 돌아옵니다.
+/// 부족한 OCR 언어 팩을 관리자 권한으로 설치하고 진행률(`ocr-install:progress`)을 보냅니다.
+/// 설치에 성공하면 기존 스크린샷을 다시 읽게 하며, 사용자가 UAC 창에서 취소하면 오류 없이 돌아옵니다.
 #[tauri::command]
 pub async fn install_ocr_language(
+    app: AppHandle,
     ocr: State<'_, OcrHandle>,
     lock: State<'_, OcrInstallLock>,
     tag: String,
 ) -> Result<(), String> {
     let guard = lock.try_acquire().map_err(readable)?;
+    let _ = app.emit(
+        events::OCR_INSTALL_PROGRESS,
+        OcrInstallProgress {
+            tag: tag.clone(),
+            percent: None,
+        },
+    );
     let tag_for_install = tag.clone();
+    let app_for_emit = app.clone();
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
-        ocr_languages::install_with(&tag_for_install, catchup_platform_win::shell::run_elevated)
+        let mut emit_progress = |percent: u8| {
+            let _ = app_for_emit.emit(
+                events::OCR_INSTALL_PROGRESS,
+                OcrInstallProgress {
+                    tag: tag_for_install.clone(),
+                    percent: Some(percent),
+                },
+            );
+        };
+        ocr_languages::install_with_progress(
+            &tag_for_install,
+            &mut emit_progress,
+            catchup_platform_win::shell::run_elevated_with_pipe,
+        )
     })
     .await
     .map_err(|e| readable(e.into()))?
@@ -343,10 +624,86 @@ pub async fn install_ocr_language(
     Ok(())
 }
 
-/// 시작 시(또는 재등록 시) 전역 단축키 등록 오류. 정상이면 `None`.
+/// 시작 시(또는 재등록 시) 전역 단축키 등록 오류.
 #[tauri::command]
-pub fn get_hotkey_error(hotkey: State<'_, HotkeyManager>) -> Option<String> {
-    hotkey.error()
+pub fn get_hotkey_errors(hotkey: State<'_, HotkeyManager>) -> HotkeyErrorsDto {
+    hotkey.errors()
+}
+
+/// 폴더 맨 위에 남아 아직 날짜 폴더로 정리되지 않은 스크린샷 수.
+#[tauri::command]
+pub async fn get_organize_stats(
+    app: AppHandle,
+    storage: State<'_, Storage>,
+) -> Result<OrganizeStatsDto, String> {
+    let current = settings::current(&app);
+    let user_folders = storage::watch_folders(&app, &current).map_err(readable)?;
+    let implicit = storage::implicit_watch_folder(&app, &current).map_err(readable)?;
+    let index = storage.index.clone();
+    let unorganized = tauri::async_runtime::spawn_blocking(move || {
+        organizer::count_unorganized(&index, &user_folders, implicit.as_deref())
+    })
+    .await
+    .map_err(|e| readable(e.into()))?
+    .map_err(readable)?;
+    Ok(OrganizeStatsDto { unorganized })
+}
+
+/// 폴더 맨 위에 남아 있는 기존 스크린샷을 날짜 형식 하위 폴더로 옮깁니다.
+#[tauri::command]
+pub async fn organize_existing_shots(
+    app: AppHandle,
+    storage: State<'_, Storage>,
+    gate: State<'_, Arc<ConversionGate>>,
+) -> Result<OrganizeResultDto, String> {
+    let mut current = settings::current(&app);
+    // 하위 폴더 감시가 꺼져 있으면 옮긴 스크린샷이 갤러리에서 빠지지 않게 먼저 켭니다.
+    if !current.watch_subfolders && !current.organize_by_date {
+        current.watch_subfolders = true;
+        current = settings::update(&app, current).map_err(readable)?;
+    }
+    let user_folders = storage::watch_folders(&app, &current).map_err(readable)?;
+    let implicit = storage::implicit_watch_folder(&app, &current).map_err(readable)?;
+    let format = current.date_folder_format.clone();
+    let index = storage.index.clone();
+    let gate = gate.inner().clone();
+    let app_for_emit = app.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let on_release = || {
+            if let Some(pipeline) = app_for_emit.try_state::<PipelineHandle>() {
+                pipeline.flush_parked();
+            }
+        };
+        organizer::organize_existing(
+            &index,
+            &gate,
+            &user_folders,
+            implicit.as_deref(),
+            &format,
+            |shot| {
+                let _ = app_for_emit.emit(events::SHOT_UPDATED, to_dto(shot));
+            },
+            &on_release,
+        )
+    })
+    .await
+    .map_err(|e| readable(e.into()))?
+    .map_err(readable)
+}
+
+/// 이미 있는 PNG 스크린샷을 지금 한꺼번에 무손실 WebP로 바꿉니다.
+#[tauri::command]
+pub async fn convert_existing_webp(
+    app: AppHandle,
+    webp: State<'_, WebpHandle>,
+) -> Result<WebpBatchResultDto, String> {
+    let include_pending_ocr = !settings::current(&app).ocr_enabled;
+    let handle = webp.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || handle.convert_existing(include_pending_ocr))
+        .await
+        .map_err(|e| readable(e.into()))?
+        .map_err(readable)
 }
 
 /// 설정 창에서 새 단축키를 녹화하는 동안 기존 전역 단축키가 발동하지 않도록 잠시 끕니다.
@@ -571,5 +928,20 @@ Thank you",
         ] {
             assert!(validate_open_url(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn extract_raw_png_rejects_json_empty_and_oversized() {
+        use tauri::ipc::InvokeBody;
+
+        assert!(extract_raw_png_body(&InvokeBody::Json(serde_json::json!({}))).is_err());
+        assert!(extract_raw_png_body(&InvokeBody::Raw(Vec::new())).is_err());
+        assert!(
+            extract_raw_png_body(&InvokeBody::Raw(vec![0u8; MAX_EDITED_PNG_BYTES + 1])).is_err()
+        );
+        assert_eq!(
+            extract_raw_png_body(&InvokeBody::Raw(vec![1, 2, 3])).unwrap(),
+            vec![1, 2, 3]
+        );
     }
 }

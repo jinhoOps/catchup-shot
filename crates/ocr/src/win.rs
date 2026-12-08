@@ -35,7 +35,7 @@ use windows::Win32::System::WinRT::{
 };
 use windows::core::HSTRING;
 
-use crate::{Error, OcrEngine, Result, merge_lines};
+use crate::{Error, OcrEngine, OcrLine, OcrWord, Result, dedup_layout_lines, merge_lines};
 
 /// 언어마다 하나씩, [`WinOcr::languages`] 순서대로 만든 WinRT 엔진 묶음.
 type EngineSet = Vec<WinRtOcrEngine>;
@@ -103,14 +103,20 @@ impl WinOcr {
     }
 }
 
+struct LoadedBitmap {
+    bitmap: SoftwareBitmap,
+    scale_x: f32,
+    scale_y: f32,
+}
+
 impl OcrEngine for WinOcr {
     fn recognize(&self, path: &Path) -> Result<String> {
         ensure_mta()?;
         let started = Instant::now();
-        let bitmap = load_bitmap(path, self.max_dimension)?;
+        let loaded = load_bitmap(path, self.max_dimension)?;
 
         let set = self.checkout()?;
-        let lines = recognize_lines(&set, &bitmap);
+        let lines = recognize_lines(&set, &loaded.bitmap);
         // 인식이 실패해도 엔진 자체는 멀쩡하므로 돌려놓습니다.
         self.pool().push(set);
         let text = merge_lines(lines?);
@@ -122,6 +128,24 @@ impl OcrEngine for WinOcr {
             "OCR 완료"
         );
         Ok(text)
+    }
+
+    fn recognize_layout(&self, path: &Path) -> Result<Vec<OcrLine>> {
+        ensure_mta()?;
+        let started = Instant::now();
+        let loaded = load_bitmap(path, self.max_dimension)?;
+
+        let set = self.checkout()?;
+        let lines = recognize_word_lines(&set, &loaded.bitmap, loaded.scale_x, loaded.scale_y);
+        self.pool().push(set);
+        let lines = dedup_layout_lines(lines?);
+        tracing::debug!(
+            path = %path.display(),
+            lines = lines.len(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "OCR 레이아웃 완료"
+        );
+        Ok(lines)
     }
 
     fn languages(&self) -> Vec<String> {
@@ -141,6 +165,49 @@ fn recognize_lines(set: &EngineSet, bitmap: &SoftwareBitmap) -> Result<Vec<Strin
         for line in found {
             let text = line.Text().map_err(|e| os("OcrLine.Text", &e))?;
             lines.push(text.to_string_lossy());
+        }
+    }
+    Ok(lines)
+}
+
+/// 묶음의 엔진을 차례로 돌려 단어 좌표(`BoundingRect`)를 포함한 줄 목록을 모읍니다.
+fn recognize_word_lines(
+    set: &EngineSet,
+    bitmap: &SoftwareBitmap,
+    scale_x: f32,
+    scale_y: f32,
+) -> Result<Vec<OcrLine>> {
+    let mut lines = Vec::new();
+    for engine in set {
+        let result = engine
+            .RecognizeAsync(bitmap)
+            .and_then(|op| op.join())
+            .map_err(|e| os("OcrEngine.RecognizeAsync", &e))?;
+        let found = result.Lines().map_err(|e| os("OcrResult.Lines", &e))?;
+        for line in found {
+            let text = line
+                .Text()
+                .map_err(|e| os("OcrLine.Text", &e))?
+                .to_string_lossy();
+            let raw_words = line.Words().map_err(|e| os("OcrLine.Words", &e))?;
+            let mut words = Vec::new();
+            for word in raw_words {
+                let word_text = word
+                    .Text()
+                    .map_err(|e| os("OcrWord.Text", &e))?
+                    .to_string_lossy();
+                let rect = word
+                    .BoundingRect()
+                    .map_err(|e| os("OcrWord.BoundingRect", &e))?;
+                words.push(OcrWord {
+                    text: word_text,
+                    x: rect.X * scale_x,
+                    y: rect.Y * scale_y,
+                    width: rect.Width * scale_x,
+                    height: rect.Height * scale_y,
+                });
+            }
+            lines.push(OcrLine { text, words });
         }
     }
     Ok(lines)
@@ -170,7 +237,7 @@ fn available_languages() -> Result<Vec<(String, Language)>> {
 }
 
 /// 파일을 열어 BGRA8 `SoftwareBitmap`으로 디코딩합니다. 긴 변이 `max_dimension`을 넘으면 줄입니다.
-fn load_bitmap(path: &Path, max_dimension: u32) -> Result<SoftwareBitmap> {
+fn load_bitmap(path: &Path, max_dimension: u32) -> Result<LoadedBitmap> {
     let absolute = std::path::absolute(path)
         .map_err(|e| Error::Image(format!("경로를 해석할 수 없습니다: {e}")))?;
     let wide = HSTRING::from(absolute.as_path());
@@ -194,15 +261,18 @@ fn load_bitmap(path: &Path, max_dimension: u32) -> Result<SoftwareBitmap> {
     }
 
     let transform = BitmapTransform::new().map_err(|e| os("BitmapTransform", &e))?;
-    if let Some((w, h)) = fit_within(width, height, max_dimension) {
+    let (scale_x, scale_y) = if let Some((w, h)) = fit_within(width, height, max_dimension) {
         transform
             .SetScaledWidth(w)
             .and_then(|()| transform.SetScaledHeight(h))
             .and_then(|()| transform.SetInterpolationMode(BitmapInterpolationMode::Fant))
             .map_err(|e| os("BitmapTransform", &e))?;
-    }
+        (width as f32 / w as f32, height as f32 / h as f32)
+    } else {
+        (1.0, 1.0)
+    };
 
-    decoder
+    let bitmap = decoder
         .GetSoftwareBitmapTransformedAsync(
             BitmapPixelFormat::Bgra8,
             BitmapAlphaMode::Premultiplied,
@@ -211,7 +281,13 @@ fn load_bitmap(path: &Path, max_dimension: u32) -> Result<SoftwareBitmap> {
             ColorManagementMode::DoNotColorManage,
         )
         .and_then(|op| op.join())
-        .map_err(|e| image("이미지를 디코딩할 수 없습니다", &e))
+        .map_err(|e| image("이미지를 디코딩할 수 없습니다", &e))?;
+
+    Ok(LoadedBitmap {
+        bitmap,
+        scale_x,
+        scale_y,
+    })
 }
 
 /// 긴 변이 `max`를 넘으면 비율을 지킨 새 크기를, 아니면 `None`을 돌려줍니다.
