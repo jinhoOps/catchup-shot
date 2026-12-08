@@ -56,9 +56,9 @@ pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Setting
 
     let old_hotkey = guard.gallery_hotkey.clone();
     let hotkey = app.try_state::<HotkeyManager>();
-    let hotkey_changed = hotkey.as_ref().is_some_and(|hk| {
-        guard.gallery_hotkey != settings.gallery_hotkey || hk.is_suspended()
-    });
+    let hotkey_changed = hotkey
+        .as_ref()
+        .is_some_and(|hk| guard.gallery_hotkey != settings.gallery_hotkey || hk.is_suspended());
     if let (Some(hk), true) = (&hotkey, hotkey_changed) {
         settings.gallery_hotkey = hk
             .apply(&settings.gallery_hotkey)
@@ -86,9 +86,6 @@ pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Setting
     }
     drop(guard);
 
-    if clipboard_changed && let Some(clip) = app.try_state::<ClipboardCapture>() {
-        clip.set_enabled(settings.clipboard_capture);
-    }
     if folders_changed || clipboard_changed {
         let folders = storage::watch_folders(app, &settings)?;
         let implicit = settings
@@ -96,6 +93,9 @@ pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Setting
             .then(|| storage::clipboard_folder(app))
             .transpose()?;
         app.state::<PipelineHandle>().reconfigure(folders, implicit);
+    }
+    if clipboard_changed && let Some(clip) = app.try_state::<ClipboardCapture>() {
+        clip.set_enabled(settings.clipboard_capture);
     }
     Ok(settings)
 }

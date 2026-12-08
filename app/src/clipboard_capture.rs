@@ -122,7 +122,11 @@ pub fn save_png_no_overwrite(
 ) -> anyhow::Result<PathBuf> {
     let expected = usize::try_from(img.width)
         .ok()
-        .and_then(|w| usize::try_from(img.height).ok().and_then(|h| w.checked_mul(h)))
+        .and_then(|w| {
+            usize::try_from(img.height)
+                .ok()
+                .and_then(|h| w.checked_mul(h))
+        })
         .and_then(|px| px.checked_mul(4))
         .context("클립보드 이미지 크기가 너무 큽니다")?;
     anyhow::ensure!(
@@ -446,12 +450,22 @@ mod tests {
         let t = Instant::now();
         let fp = ImageFingerprint::of_rgba(2, 2, &[1; 16]);
         assert_eq!(
-            decide_save(fp, t, Some(fp), &[], RECENT_WINDOW, HOLD_DURATION, |_| false),
+            decide_save(fp, t, Some(fp), &[], RECENT_WINDOW, HOLD_DURATION, |_| {
+                false
+            }),
             DedupeDecision::DuplicateOfLastClipboard
         );
         let other = ImageFingerprint::of_rgba(2, 2, &[2; 16]);
         assert_eq!(
-            decide_save(other, t, Some(fp), &[], RECENT_WINDOW, HOLD_DURATION, |_| false),
+            decide_save(
+                other,
+                t,
+                Some(fp),
+                &[],
+                RECENT_WINDOW,
+                HOLD_DURATION,
+                |_| false
+            ),
             DedupeDecision::Save
         );
     }
@@ -473,7 +487,7 @@ mod tests {
                 fp,
                 base + Duration::from_secs(3),
                 None,
-                &[before.clone()],
+                std::slice::from_ref(&before),
                 Duration::from_secs(5),
                 Duration::from_secs(2),
                 |p| p == Path::new("match.png"),
@@ -487,7 +501,7 @@ mod tests {
                 fp,
                 base + Duration::from_secs(6),
                 None,
-                &[before.clone()],
+                std::slice::from_ref(&before),
                 Duration::from_secs(5),
                 Duration::from_secs(2),
                 |_| panic!("창 밖의 파일은 디코딩하지 않아야 합니다"),

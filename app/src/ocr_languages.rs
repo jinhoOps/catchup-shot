@@ -16,7 +16,8 @@ pub const SUPPORTED_TAGS: [&str; 5] = ["ko", "en", "ja", "zh-Hans", "zh-Hant"];
 
 /// 지금 PC에 설치된 OCR 언어 상태를 돌려줍니다.
 pub fn list() -> anyhow::Result<Vec<OcrLanguageDto>> {
-    let installed = catchup_ocr::installed_languages().context("설치된 OCR 언어를 확인하지 못했어요")?;
+    let installed =
+        catchup_ocr::installed_languages().context("설치된 OCR 언어를 확인하지 못했어요")?;
     Ok(SUPPORTED_TAGS
         .iter()
         .map(|&tag| OcrLanguageDto {

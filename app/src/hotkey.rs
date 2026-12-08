@@ -345,11 +345,7 @@ mod tests {
         // 새 등록이 먼저 성공한 뒤 기존 등록을 해제합니다.
         assert_eq!(
             reg.history(),
-            vec![
-                "reg:Ctrl+Alt+S",
-                "reg:Shift+Win+F12",
-                "drop:Ctrl+Alt+S"
-            ]
+            vec!["reg:Ctrl+Alt+S", "reg:Shift+Win+F12", "drop:Ctrl+Alt+S"]
         );
     }
 

@@ -16,15 +16,16 @@ pub fn open(app: &AppHandle) {
         let _ = win.set_focus();
         return;
     }
-    let built = WebviewWindowBuilder::new(app, ONBOARDING, WebviewUrl::App("onboarding.html".into()))
-        .title("Catchup")
-        .inner_size(WIDTH, HEIGHT)
-        .decorations(false)
-        .resizable(false)
-        .skip_taskbar(true)
-        .shadow(true)
-        .center()
-        .build();
+    let built =
+        WebviewWindowBuilder::new(app, ONBOARDING, WebviewUrl::App("onboarding.html".into()))
+            .title("Catchup")
+            .inner_size(WIDTH, HEIGHT)
+            .decorations(false)
+            .resizable(false)
+            .skip_taskbar(true)
+            .shadow(true)
+            .center()
+            .build();
     match built {
         Ok(win) => {
             let handle = app.clone();

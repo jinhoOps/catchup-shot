@@ -328,12 +328,9 @@ impl Pipeline {
     /// - 사용자가 직접 뺀 폴더(`user`에 있다가 빠진 폴더)는 색인 행과 썸네일 캐시를 지웁니다(원본 아님).
     /// - 암시 폴더가 빠질 때(클립보드 캡처 끔)는 감시만 멈추고 기존 갤러리 항목은 그대로 둡니다.
     /// - 새로 추가된 폴더 목록을 돌려줍니다. 백필은 호출자가 감시를 켠 뒤에 합니다.
-    pub fn set_folders_split(
-        &mut self,
-        user: &[PathBuf],
-        implicit: Option<&Path>,
-    ) -> Vec<PathBuf> {
-        let mut combined: Vec<PathBuf> = Vec::with_capacity(user.len() + usize::from(implicit.is_some()));
+    pub fn set_folders_split(&mut self, user: &[PathBuf], implicit: Option<&Path>) -> Vec<PathBuf> {
+        let mut combined: Vec<PathBuf> =
+            Vec::with_capacity(user.len() + usize::from(implicit.is_some()));
         let mut wanted_keys: Vec<String> = Vec::new();
         for folder in user.iter().map(PathBuf::as_path).chain(implicit) {
             let key = path_key(folder);
@@ -533,9 +530,10 @@ impl Pipeline {
 
         let shot = self.index.insert_shot(&new)?;
         // Snipping Tool 자동 저장과 클립보드 캡처가 겹치지 않도록 실시간 감시로 들어온 파일을 기록합니다.
-        let is_implicit = self.implicit_folder.as_deref().is_some_and(|implicit| {
-            path.parent().is_some_and(|p| same_path(p, implicit))
-        });
+        let is_implicit = self
+            .implicit_folder
+            .as_deref()
+            .is_some_and(|implicit| path.parent().is_some_and(|p| same_path(p, implicit)));
         if origin == Origin::Live && !is_implicit {
             self.recent.record(path.clone(), info.width, info.height);
         }

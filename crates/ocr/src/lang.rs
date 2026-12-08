@@ -54,9 +54,7 @@ pub fn pick_language_indices<S: AsRef<str>>(available: &[S]) -> Vec<usize> {
         if let Some(idx) = available
             .iter()
             .enumerate()
-            .find(|(idx, tag)| {
-                !picked.contains(idx) && language_matches(tag.as_ref(), want)
-            })
+            .find(|(idx, tag)| !picked.contains(idx) && language_matches(tag.as_ref(), want))
             .map(|(idx, _)| idx)
         {
             picked.push(idx);
@@ -98,7 +96,14 @@ mod tests {
 
     #[test]
     fn chinese_variants_do_not_cross_match() {
-        for tag in ["zh-CN", "zh-SG", "zh-Hans", "zh-Hans-CN", "zh-Hans-SG", "zh_hans_cn"] {
+        for tag in [
+            "zh-CN",
+            "zh-SG",
+            "zh-Hans",
+            "zh-Hans-CN",
+            "zh-Hans-SG",
+            "zh_hans_cn",
+        ] {
             assert!(language_matches(tag, "zh-Hans"), "{tag} -> zh-Hans");
             assert!(!language_matches(tag, "zh-Hant"), "{tag} !-> zh-Hant");
         }
