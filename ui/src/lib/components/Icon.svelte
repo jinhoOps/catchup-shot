@@ -1,6 +1,6 @@
 <script lang="ts" module>
   /** 쓰는 lucide 아이콘만 옮겨 둡니다(의존성 없이 인라인 SVG). */
-  export type IconName = "settings" | "x" | "plus";
+  export type IconName = "settings" | "x" | "plus" | "chevron-down";
 </script>
 
 <script lang="ts">
@@ -31,5 +31,7 @@
   {:else if name === "plus"}
     <path d="M5 12h14" />
     <path d="M12 5v14" />
+  {:else if name === "chevron-down"}
+    <path d="m6 9 6 6 6-6" />
   {/if}
 </svg>

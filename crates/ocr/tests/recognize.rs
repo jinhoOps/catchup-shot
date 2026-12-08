@@ -77,14 +77,14 @@ fn engine_reports_target_languages_only() {
     for tag in &langs {
         let primary = tag.split('-').next().unwrap_or_default();
         assert!(
-            ["ko", "ja", "en"].contains(&primary),
+            ["ko", "ja", "zh", "en"].contains(&primary),
             "대상이 아닌 언어: {tag}"
         );
     }
-    // 영어는 한국어·일본어가 모두 없을 때만 씁니다.
+    // 영어는 한국어·일본어·중국어가 모두 없을 때만 씁니다.
     let has_cjk = langs
         .iter()
-        .any(|t| t.starts_with("ko") || t.starts_with("ja"));
+        .any(|t| t.starts_with("ko") || t.starts_with("ja") || t.starts_with("zh"));
     let has_en = langs.iter().any(|t| t.starts_with("en"));
     assert!(!(has_cjk && has_en), "{langs:?}");
 }

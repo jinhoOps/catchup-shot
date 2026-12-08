@@ -13,6 +13,8 @@ use anyhow::Context;
 use catchup_core::{Settings, normalize_path, path_key};
 use tauri::{AppHandle, Manager};
 
+use crate::clipboard_capture::ClipboardCapture;
+use crate::hotkey::HotkeyManager;
 use crate::pipeline::PipelineHandle;
 use crate::scheduler::Scheduler;
 use crate::storage::{self, Storage};
@@ -40,16 +42,40 @@ pub fn current(app: &AppHandle) -> Settings {
 /// 설정을 검증·정규화해 저장하고, 상태를 바꾸고, 감시 폴더 변경을 파이프라인에 반영합니다.
 /// 저장한 값을 돌려줍니다. 에러 메시지는 그대로 사용자에게 보여 줄 수 있는 한국어입니다.
 pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Settings> {
-    settings.watch_folders = normalize_folders(&settings.watch_folders)?;
-
     let state = app.state::<SettingsState>();
     let storage = app.state::<Storage>();
     // 동시에 두 번 저장해도 파일과 상태가 어긋나지 않도록 쓰기 잠금을 쥔 채 저장합니다.
     let mut guard = state.0.write().unwrap_or_else(PoisonError::into_inner);
-    save(&storage.settings_path, &settings).context("설정을 저장하지 못했어요")?;
+    // 기본 폴더만 쓰던 상태에서 다른 설정을 바꿀 때는 빈 목록(기본 폴더 사용)을 그대로 둡니다.
+    settings.watch_folders = if settings.watch_folders.is_empty() && guard.watch_folders.is_empty()
+    {
+        Vec::new()
+    } else {
+        normalize_folders(&settings.watch_folders)?
+    };
+
+    let old_hotkey = guard.gallery_hotkey.clone();
+    let hotkey = app.try_state::<HotkeyManager>();
+    let hotkey_changed = hotkey
+        .as_ref()
+        .is_some_and(|hk| guard.gallery_hotkey != settings.gallery_hotkey || hk.is_suspended());
+    if let (Some(hk), true) = (&hotkey, hotkey_changed) {
+        settings.gallery_hotkey = hk
+            .apply(&settings.gallery_hotkey)
+            .map_err(anyhow::Error::msg)?;
+    }
+
+    if let Err(err) = save(&storage.settings_path, &settings) {
+        if let (Some(hk), true) = (&hotkey, hotkey_changed) {
+            hk.rollback(&old_hotkey);
+        }
+        return Err(err).context("설정을 저장하지 못했어요");
+    }
+
     let folders_changed = guard.watch_folders != settings.watch_folders;
     let saver_changed = guard.battery_saver != settings.battery_saver;
     let webp_changed = guard.webp_opt_in != settings.webp_opt_in;
+    let clipboard_changed = guard.clipboard_capture != settings.clipboard_capture;
     *guard = settings.clone();
     // 잠금 안에서 알려야 동시에 저장해도 Scheduler가 마지막 값을 갖습니다.
     if saver_changed && let Some(scheduler) = app.try_state::<Scheduler>() {
@@ -60,11 +86,32 @@ pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Setting
     }
     drop(guard);
 
-    if folders_changed {
+    if folders_changed || clipboard_changed {
         let folders = storage::watch_folders(app, &settings)?;
-        app.state::<PipelineHandle>().reconfigure(folders);
+        let implicit = settings
+            .clipboard_capture
+            .then(|| storage::clipboard_folder(app))
+            .transpose()?;
+        app.state::<PipelineHandle>().reconfigure(folders, implicit);
+    }
+    if clipboard_changed && let Some(clip) = app.try_state::<ClipboardCapture>() {
+        clip.set_enabled(settings.clipboard_capture);
     }
     Ok(settings)
+}
+
+/// 첫 실행 온보딩을 닫았거나 마쳤을 때 `onboarding_done = true`를 저장합니다.
+pub fn mark_onboarding_done(app: &AppHandle) {
+    let state = app.state::<SettingsState>();
+    let storage = app.state::<Storage>();
+    let mut guard = state.0.write().unwrap_or_else(PoisonError::into_inner);
+    if guard.onboarding_done {
+        return;
+    }
+    guard.onboarding_done = true;
+    if let Err(err) = save(&storage.settings_path, &guard) {
+        tracing::warn!("cannot persist onboarding_done: {err:#}");
+    }
 }
 
 /// `settings.json`을 읽습니다.

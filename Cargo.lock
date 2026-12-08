@@ -465,12 +465,14 @@ name = "catchup"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "catchup-core",
  "catchup-imaging",
  "catchup-index",
  "catchup-ocr",
  "catchup-platform-win",
  "catchup-watcher",
+ "chrono",
  "image",
  "serde",
  "serde_json",

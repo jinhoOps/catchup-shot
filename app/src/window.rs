@@ -47,6 +47,18 @@ pub fn toggle(app: &AppHandle) {
     }
 }
 
+/// 전역 단축키로 갤러리를 열거나 닫습니다. 보이고 포커스가 있으면 숨기고, 아니면 열어 포커스합니다.
+pub fn toggle_from_hotkey(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(GALLERY)
+        && win.is_visible().unwrap_or(false)
+        && win.is_focused().unwrap_or(false)
+    {
+        hide(app);
+    } else {
+        open(app);
+    }
+}
+
 pub fn open(app: &AppHandle) {
     let win = match app.get_webview_window(GALLERY) {
         Some(win) => win,

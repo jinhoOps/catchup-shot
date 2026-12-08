@@ -18,13 +18,14 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
-use catchup_core::{ShotDto, ShotRemoved, ShotSource, events, normalize_path, path_key};
+use catchup_core::{ShotDto, ShotRemoved, ShotSource, events, normalize_path, path_key, same_path};
 use catchup_imaging::{self as imaging, THUMB_MAX_EDGE};
 use catchup_index::{Cursor, Index, NewShot, Shot};
 use catchup_watcher::{ShotWatcher, WatchEvent, is_watched_image};
@@ -36,11 +37,83 @@ use crate::webp_gate::ConversionGate;
 /// 뺀 폴더의 행을 찾을 때 한 번에 읽는 개수.
 const SCAN_PAGE: u32 = 500;
 
+/// 최근 실시간으로 색인된 스크린샷의 요약 정보. 클립보드 캡처가 Win+Shift+S와 중복 저장하지 않으려고 씁니다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentShot {
+    pub ingested_at: Instant,
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// 최근 몇 초 안에 감시 폴더에서 들어온 스크린샷 기록.
+#[derive(Default)]
+pub struct RecentIngests {
+    inner: Mutex<RecentState>,
+    cv: Condvar,
+}
+
+#[derive(Default)]
+struct RecentState {
+    seq: u64,
+    shots: Vec<RecentShot>,
+}
+
+/// [`RecentIngests`]에 보관하는 최대 시간.
+const RECENT_KEEP: Duration = Duration::from_secs(15);
+
+impl RecentIngests {
+    /// 새 실시간 스크린샷을 기록하고 기다리는 클립보드 워커를 깨웁니다.
+    pub fn record(&self, path: PathBuf, width: u32, height: u32) {
+        let now = Instant::now();
+        let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        st.shots
+            .retain(|s| now.saturating_duration_since(s.ingested_at) <= RECENT_KEEP);
+        st.shots.push(RecentShot {
+            ingested_at: now,
+            path,
+            width,
+            height,
+        });
+        st.seq = st.seq.wrapping_add(1);
+        self.cv.notify_all();
+    }
+
+    /// 지금 기록과 순서 번호를 함께 가져옵니다.
+    pub fn snapshot_with_seq(&self) -> (u64, Vec<RecentShot>) {
+        let st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        (st.seq, st.shots.clone())
+    }
+
+    /// 새 스크린샷이 들어오거나 `stop`이 켜지거나 `timeout`이 지날 때까지 기다립니다.
+    /// 멈춤 신호가 없었으면 `true`를 돌려줍니다.
+    pub fn wait_for_change(&self, seen_seq: u64, timeout: Duration, stop: &AtomicBool) -> bool {
+        let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let (_guard, _) = self
+            .cv
+            .wait_timeout_while(guard, timeout, |st| {
+                st.seq == seen_seq && !stop.load(Ordering::Acquire)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        !stop.load(Ordering::Acquire)
+    }
+
+    /// 기다리는 워커를 즉시 깨웁니다(중지 시 사용).
+    pub fn notify_all(&self) {
+        let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        st.seq = st.seq.wrapping_add(1);
+        self.cv.notify_all();
+    }
+}
+
 /// 파이프라인 스레드가 받는 메시지. 감시 이벤트와 제어 명령이 한 채널로 들어와 순서대로 처리됩니다.
 enum Msg {
     Watch(WatchEvent),
-    /// 감시 폴더 목록을 바꿉니다(정규화된 절대 경로).
-    Reconfigure(Vec<PathBuf>),
+    /// 감시 폴더 목록을 바꿉니다(사용자 폴더 + 선택적 암시 폴더, 정규화된 절대 경로).
+    Reconfigure {
+        user: Vec<PathBuf>,
+        implicit: Option<PathBuf>,
+    },
     /// WebP 변환이 끝나 [`ConversionGate`]가 보관했던 이벤트를 풀었습니다.
     Flush,
 }
@@ -52,9 +125,9 @@ pub struct PipelineHandle {
 }
 
 impl PipelineHandle {
-    /// 감시 폴더를 `folders`로 바꿉니다. 같은 목록이면 아무것도 하지 않습니다.
-    pub fn reconfigure(&self, folders: Vec<PathBuf>) {
-        if self.tx.send(Msg::Reconfigure(folders)).is_err() {
+    /// 감시 폴더를 `user`(사용자 설정)와 `implicit`(클립보드 저장 폴더 등)으로 바꿉니다.
+    pub fn reconfigure(&self, user: Vec<PathBuf>, implicit: Option<PathBuf>) {
+        if self.tx.send(Msg::Reconfigure { user, implicit }).is_err() {
             tracing::error!("pipeline thread is gone; folder change ignored");
         }
     }
@@ -66,13 +139,16 @@ impl PipelineHandle {
 }
 
 /// 파이프라인 스레드를 띄웁니다. 스레드는 앱이 끝날 때까지 돕니다.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn(
     app: AppHandle,
     ocr: OcrHandle,
     index: Arc<Index>,
     gate: Arc<ConversionGate>,
     thumbs_dir: PathBuf,
-    folders: Vec<PathBuf>,
+    recent: Arc<RecentIngests>,
+    user_folders: Vec<PathBuf>,
+    implicit_folder: Option<PathBuf>,
 ) -> anyhow::Result<PipelineHandle> {
     let (tx, rx) = mpsc::channel();
     let handle = PipelineHandle { tx: tx.clone() };
@@ -84,9 +160,12 @@ pub fn spawn(
                 index,
                 gate,
                 thumbs_dir,
+                recent,
                 folder_ids: HashMap::new(),
+                user_folders: Vec::new(),
+                implicit_folder: None,
             };
-            pipeline.run(folders, tx, rx);
+            pipeline.run(user_folders, implicit_folder, tx, rx);
         })
         .context("파이프라인 스레드를 시작할 수 없습니다")?;
     Ok(handle)
@@ -147,15 +226,25 @@ pub struct Pipeline {
     /// WebP 변환 중인 경로의 이벤트를 보관합니다.
     pub gate: Arc<ConversionGate>,
     pub thumbs_dir: PathBuf,
+    pub recent: Arc<RecentIngests>,
     pub folder_ids: HashMap<PathBuf, i64>,
+    pub user_folders: Vec<PathBuf>,
+    pub implicit_folder: Option<PathBuf>,
 }
 
 impl Pipeline {
-    fn run(mut self, folders: Vec<PathBuf>, tx: Sender<Msg>, rx: mpsc::Receiver<Msg>) {
-        let added = self.set_folders(&folders);
+    fn run(
+        mut self,
+        user_folders: Vec<PathBuf>,
+        implicit_folder: Option<PathBuf>,
+        tx: Sender<Msg>,
+        rx: mpsc::Receiver<Msg>,
+    ) {
+        let added = self.set_folders_split(&user_folders, implicit_folder.as_deref());
+        let effective = self.effective_folders();
         // 감시를 먼저 켜야 백필 중에 들어온 파일도 큐에 쌓입니다.
-        let mut watcher = start_watcher(&folders, &tx);
-        tracing::info!(folders = folders.len(), "pipeline started");
+        let mut watcher = start_watcher(&effective, &tx);
+        tracing::info!(folders = effective.len(), "pipeline started");
         for folder in &added {
             self.backfill(folder);
         }
@@ -168,23 +257,28 @@ impl Pipeline {
                     }
                 }
                 Msg::Flush => self.flush_parked(),
-                Msg::Reconfigure(folders) => {
-                    if self.same_folders(&folders) {
+                Msg::Reconfigure { user, implicit } => {
+                    if self.same_config(&user, implicit.as_deref()) {
                         continue;
                     }
-                    let added = self.set_folders(&folders);
-                    // 새 감시자를 먼저 켜고 옛 감시자를 끕니다. 그 사이 두 감시자가 같은 파일을 알려도
-                    // 색인은 경로로 중복을 거르므로 괜찮고, 옮겨 가는 동안 놓치는 파일이 없습니다.
-                    let next = start_watcher(&folders, &tx);
-                    drop(watcher);
-                    watcher = next;
-                    tracing::info!(
-                        folders = folders.len(),
-                        added = added.len(),
-                        "watch folders changed"
-                    );
-                    for folder in &added {
-                        self.backfill(folder);
+                    let prev_keys = self.effective_keys();
+                    let added = self.set_folders_split(&user, implicit.as_deref());
+                    let next_keys = self.effective_keys();
+                    if prev_keys != next_keys {
+                        let effective = self.effective_folders();
+                        // 새 감시자를 먼저 켜고 옛 감시자를 끕니다. 그 사이 두 감시자가 같은 파일을 알려도
+                        // 색인은 경로로 중복을 거르므로 괜찮고, 옮겨 가는 동안 놓치는 파일이 없습니다.
+                        let next = start_watcher(&effective, &tx);
+                        drop(watcher);
+                        watcher = next;
+                        tracing::info!(
+                            folders = effective.len(),
+                            added = added.len(),
+                            "watch folders changed"
+                        );
+                        for folder in &added {
+                            self.backfill(folder);
+                        }
                     }
                 }
             }
@@ -193,40 +287,83 @@ impl Pipeline {
         tracing::info!("pipeline stopped");
     }
 
-    /// 지금 감시 중인 폴더 목록이 `folders`와 같은지(순서·대소문자 무시).
-    fn same_folders(&self, folders: &[PathBuf]) -> bool {
-        let mut now: Vec<String> = self.folder_ids.keys().map(|f| path_key(f)).collect();
-        let mut next: Vec<String> = folders.iter().map(|f| path_key(f)).collect();
-        now.sort_unstable();
-        now.dedup();
-        next.sort_unstable();
-        next.dedup();
-        now == next
+    fn effective_folders(&self) -> Vec<PathBuf> {
+        self.folder_ids.keys().cloned().collect()
     }
 
-    /// 감시 폴더 목록을 `folders`로 바꿉니다. 새 폴더는 만들고(없으면) DB에 등록하며, 빠진 폴더의
-    /// 색인 행과 썸네일 캐시를 지우고 `shot:removed`를 보냅니다. 원본 파일은 건드리지 않습니다.
-    /// 새로 추가된 폴더 목록을 돌려줍니다. 백필은 호출자가 감시를 켠 뒤에 합니다.
+    fn effective_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.folder_ids.keys().map(|f| path_key(f)).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        keys
+    }
+
+    fn same_config(&self, user: &[PathBuf], implicit: Option<&Path>) -> bool {
+        same_folder_set(&self.user_folders, user)
+            && match (self.implicit_folder.as_deref(), implicit) {
+                (None, None) => true,
+                (Some(a), Some(b)) => same_path(a, b),
+                _ => false,
+            }
+    }
+
+    /// 지금 감시 중인 폴더 목록이 `folders`와 같은지(순서·대소문자 무시).
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn same_folders(&self, folders: &[PathBuf]) -> bool {
+        let mut next: Vec<String> = folders.iter().map(|f| path_key(f)).collect();
+        next.sort_unstable();
+        next.dedup();
+        self.effective_keys() == next
+    }
+
+    /// 감시 폴더 목록을 `folders`로 바꿉니다. 암시 폴더 없이 사용자 폴더만 둘 때 씁니다.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_folders(&mut self, folders: &[PathBuf]) -> Vec<PathBuf> {
-        let wanted: Vec<String> = folders.iter().map(|f| path_key(f)).collect();
-        let removed: Vec<PathBuf> = self
+        self.set_folders_split(folders, None)
+    }
+
+    /// 감시 폴더 목록을 `user`(사용자 설정)와 `implicit`(클립보드 캡처 폴더 등)으로 바꿉니다.
+    ///
+    /// - 새 폴더는 만들고(없으면) DB에 등록합니다.
+    /// - 사용자가 직접 뺀 폴더(`user`에 있다가 빠진 폴더)는 색인 행과 썸네일 캐시를 지웁니다(원본 아님).
+    /// - 암시 폴더가 빠질 때(클립보드 캡처 끔)는 감시만 멈추고 기존 갤러리 항목은 그대로 둡니다.
+    /// - 새로 추가된 폴더 목록을 돌려줍니다. 백필은 호출자가 감시를 켠 뒤에 합니다.
+    pub fn set_folders_split(&mut self, user: &[PathBuf], implicit: Option<&Path>) -> Vec<PathBuf> {
+        let mut combined: Vec<PathBuf> =
+            Vec::with_capacity(user.len() + usize::from(implicit.is_some()));
+        let mut wanted_keys: Vec<String> = Vec::new();
+        for folder in user.iter().map(PathBuf::as_path).chain(implicit) {
+            let key = path_key(folder);
+            if !wanted_keys.contains(&key) {
+                wanted_keys.push(key);
+                combined.push(folder.to_path_buf());
+            }
+        }
+
+        let prev_user_keys: Vec<String> = self.user_folders.iter().map(|f| path_key(f)).collect();
+        let removed_effective: Vec<PathBuf> = self
             .folder_ids
             .keys()
-            .filter(|f| !wanted.contains(&path_key(f)))
+            .filter(|f| !wanted_keys.contains(&path_key(f)))
             .cloned()
             .collect();
-        for folder in &removed {
+        let removed_user: Vec<PathBuf> = removed_effective
+            .iter()
+            .filter(|f| prev_user_keys.contains(&path_key(f)))
+            .cloned()
+            .collect();
+        for folder in &removed_effective {
             self.folder_ids.remove(folder);
         }
-        if !removed.is_empty()
-            && let Err(err) = self.forget_folders(&removed)
+        if !removed_user.is_empty()
+            && let Err(err) = self.forget_folders(&removed_user)
         {
             tracing::warn!("cannot clean up removed folders: {err:#}");
         }
 
         let known: Vec<String> = self.folder_ids.keys().map(|f| path_key(f)).collect();
         let mut added = Vec::new();
-        for folder in folders {
+        for folder in &combined {
             let key = path_key(folder);
             if known.contains(&key) || added.iter().any(|a: &PathBuf| path_key(a) == key) {
                 continue;
@@ -242,6 +379,9 @@ impl Pipeline {
             }
             added.push(folder.clone());
         }
+
+        self.user_folders = user.to_vec();
+        self.implicit_folder = implicit.map(Path::to_path_buf);
         self.gate
             .set_watched_folders(self.folder_ids.values().copied().collect());
         self.sink.folders_changed();
@@ -276,7 +416,8 @@ impl Pipeline {
 
     /// 감시 폴더 밖의 이벤트를 거릅니다. 감시자를 바꾸는 동안 옛 감시자가 보낸 이벤트가 뺀 폴더의 파일을
     /// 다시 색인하지 않도록 합니다. 폴더 밖으로 이름이 바뀐 파일은 지워진 것으로 봅니다.
-    fn screen(&self, event: WatchEvent) -> Option<WatchEvent> {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn screen(&self, event: WatchEvent) -> Option<WatchEvent> {
         let watched = |path: &Path| {
             path.parent().is_some_and(|parent| {
                 let key = path_key(parent);
@@ -388,6 +529,14 @@ impl Pipeline {
         new.format = Some(info.kind.as_str().to_owned());
 
         let shot = self.index.insert_shot(&new)?;
+        // Snipping Tool 자동 저장과 클립보드 캡처가 겹치지 않도록 실시간 감시로 들어온 파일을 기록합니다.
+        let is_implicit = self
+            .implicit_folder
+            .as_deref()
+            .is_some_and(|implicit| path.parent().is_some_and(|p| same_path(p, implicit)));
+        if origin == Origin::Live && !is_implicit {
+            self.recent.record(path.clone(), info.width, info.height);
+        }
         // 1초 목표(M1)를 위해 썸네일을 기다리지 않고 먼저 알립니다. 갤러리는 스켈레톤을 보여 주다가
         // `shot:updated`로 썸네일을 채웁니다. 썸네일이 실패해도 목록에는 남습니다.
         let dto = to_dto(&shot);
@@ -449,6 +598,16 @@ impl Pipeline {
         }
         Ok(())
     }
+}
+
+fn same_folder_set(a: &[PathBuf], b: &[PathBuf]) -> bool {
+    let normalize_keys = |list: &[PathBuf]| {
+        let mut keys: Vec<String> = list.iter().map(|f| path_key(f)).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        keys
+    };
+    normalize_keys(a) == normalize_keys(b)
 }
 
 /// `folders`를 감시하는 감시자를 켭니다. 감시자 이벤트는 전용 스레드가 파이프라인 채널로 옮기고,
@@ -571,7 +730,10 @@ mod tests {
             index: Arc::new(Index::open_in_memory().unwrap()),
             gate: Arc::new(ConversionGate::default()),
             thumbs_dir: thumbs,
+            recent: Arc::new(RecentIngests::default()),
             folder_ids: HashMap::new(),
+            user_folders: Vec::new(),
+            implicit_folder: None,
         };
         (p, rec)
     }

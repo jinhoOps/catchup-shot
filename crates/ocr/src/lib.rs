@@ -7,10 +7,12 @@
 
 use std::path::Path;
 
+mod lang;
 mod normalize;
 #[cfg(windows)]
 mod win;
 
+pub use lang::{is_language_installed, language_matches, pick_language_indices};
 pub use normalize::{merge_lines, normalize_line};
 
 /// OCR 에러.
@@ -19,7 +21,7 @@ pub enum Error {
     /// 이 OS에서는 OCR을 쓸 수 없습니다.
     #[error("이 OS에서는 OCR을 지원하지 않습니다")]
     Unsupported,
-    /// 한국어, 영어, 일본어 중 설치된 OCR 언어가 하나도 없습니다.
+    /// 한국어, 일본어, 중국어, 영어 중 설치된 OCR 언어가 하나도 없습니다.
     #[error("설치된 OCR 언어가 없습니다")]
     NoLanguage,
     /// 이미지를 열거나 디코딩할 수 없습니다.
@@ -46,9 +48,9 @@ pub trait OcrEngine: Send + Sync {
 
 /// 이 PC에서 쓸 수 있는 기본 엔진을 만듭니다.
 ///
-/// Windows에서는 `Windows.Media.Ocr`을 씁니다. 설치된 OCR 언어 중 한국어(`ko`)와 일본어(`ja`)마다
-/// 엔진을 하나씩 만들고, 둘 다 없을 때만 영어(`en`) 엔진을 씁니다. 셋 다 없으면 [`Error::NoLanguage`],
-/// 다른 OS에서는 [`Error::Unsupported`]입니다.
+/// Windows에서는 `Windows.Media.Ocr`을 씁니다. 설치된 OCR 언어 중 한국어(`ko`), 일본어(`ja`),
+/// 중국어 간체(`zh-Hans`), 중국어 번체(`zh-Hant`)마다 엔진을 하나씩 만들고, 모두 없을 때만 영어(`en`) 엔진을
+/// 씁니다. 모두 없으면 [`Error::NoLanguage`], 다른 OS에서는 [`Error::Unsupported`]입니다.
 ///
 /// # 스레드
 /// 돌려준 엔진은 어느 스레드에서 불러도 되지만, [`OcrEngine::recognize`]는 WinRT 비동기 작업을

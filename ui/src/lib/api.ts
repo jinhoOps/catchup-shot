@@ -21,10 +21,20 @@ export const reveal = (id: number) => invoke<void>("reveal", { id });
 /** 설정 창을 엽니다(트레이 메뉴 "설정…"과 같음). */
 export const openSettings = () => invoke<void>("open_settings");
 
+/** 허용된 프로젝트 저장소 링크만 기본 브라우저로 엽니다. */
+export const openUrl = (url: string) => invoke<void>("open_url", { url });
+
 export const getSettings = () => invoke<Settings>("get_settings");
 
-/** 저장하고 바로 적용합니다(감시 폴더 변경 포함). 저장된 설정을 돌려줍니다. */
+/** 저장하고 바로 적용합니다(감시 폴더·단축키·클립보드 캡처 변경 포함). 저장된 설정을 돌려줍니다. */
 export const setSettings = (settings: Settings) => invoke<Settings>("set_settings", { settings });
+
+/** 시작 시(또는 재등록 시) 남은 전역 단축키 오류. 정상이면 null. */
+export const getHotkeyError = () => invoke<string | null>("get_hotkey_error");
+
+/** 새 단축키를 녹화하는 동안 기존 전역 단축키를 잠시 끕니다. */
+export const setHotkeySuspended = (suspended: boolean) =>
+  invoke<void>("set_hotkey_suspended", { suspended });
 
 /** 폴더 선택 대화 상자. 취소하면 null. */
 export const pickFolder = () => invoke<string | null>("pick_folder");
