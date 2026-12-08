@@ -37,11 +37,6 @@ use windows::core::HSTRING;
 
 use crate::{Error, OcrEngine, Result, merge_lines};
 
-/// 엔진을 만들 언어(BCP-47 기본 태그). 한국어, 일본어 순서입니다.
-const PRIMARY_LANGUAGES: [&str; 2] = ["ko", "ja"];
-/// 한국어와 일본어가 모두 없을 때만 쓰는 대체 언어.
-const FALLBACK_LANGUAGE: &str = "en";
-
 /// 언어마다 하나씩, [`WinOcr::languages`] 순서대로 만든 WinRT 엔진 묶음.
 type EngineSet = Vec<WinRtOcrEngine>;
 
@@ -59,13 +54,11 @@ impl WinOcr {
     /// 설치된 OCR 언어로 엔진을 만듭니다. 비동기 대기가 없어서 어느 스레드에서 불러도 됩니다.
     pub(crate) fn new() -> Result<Self> {
         let available = available_languages()?;
-        let mut languages = Vec::new();
-        for want in PRIMARY_LANGUAGES {
-            languages.extend(pick_language(&available, want));
-        }
-        if languages.is_empty() {
-            languages.extend(pick_language(&available, FALLBACK_LANGUAGE));
-        }
+        let tags: Vec<&str> = available.iter().map(|(tag, _)| tag.as_str()).collect();
+        let languages: Vec<_> = crate::pick_language_indices(&tags)
+            .into_iter()
+            .map(|idx| available[idx].clone())
+            .collect();
         if languages.is_empty() {
             return Err(Error::NoLanguage);
         }
@@ -174,18 +167,6 @@ fn available_languages() -> Result<Vec<(String, Language)>> {
         out.push((tag, lang));
     }
     Ok(out)
-}
-
-/// `available` 중 기본 태그가 `primary`인 첫 언어. 없으면 `None`.
-fn pick_language(available: &[(String, Language)], primary: &str) -> Option<(String, Language)> {
-    available
-        .iter()
-        .find(|(tag, _)| {
-            tag.split('-')
-                .next()
-                .is_some_and(|p| p.eq_ignore_ascii_case(primary))
-        })
-        .cloned()
 }
 
 /// 파일을 열어 BGRA8 `SoftwareBitmap`으로 디코딩합니다. 긴 변이 `max_dimension`을 넘으면 줄입니다.
