@@ -3,6 +3,7 @@
 
 mod commands;
 mod drag_cache;
+mod hotkey;
 mod ocr_queue;
 mod pipeline;
 mod popup;
@@ -44,6 +45,8 @@ fn main() {
             commands::open_settings,
             commands::get_settings,
             commands::set_settings,
+            commands::get_hotkey_error,
+            commands::set_hotkey_suspended,
             commands::get_watch_folders,
             commands::pick_folder,
             commands::get_launch_at_login,
@@ -66,10 +69,12 @@ fn main() {
             // 설정은 파이프라인보다 먼저 읽습니다(감시 폴더, 미니 팝업 여부).
             let settings = settings::load(&storage.settings_path);
             let folders = storage::watch_folders(handle, &settings)?;
+            let gallery_hotkey = settings.gallery_hotkey.clone();
             let battery_saver = settings.battery_saver;
             let webp_opt_in = settings.webp_opt_in;
             let auto_update_check = settings.auto_update_check;
             app.manage(settings::SettingsState::new(settings));
+            app.manage(hotkey::start(handle, &gallery_hotkey));
             // 전원 정책은 OCR 워커보다 먼저 정합니다(워커 수가 정책을 따름).
             let scheduler = scheduler::Scheduler::start(battery_saver);
             #[cfg(debug_assertions)]

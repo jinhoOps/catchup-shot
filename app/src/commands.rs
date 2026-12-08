@@ -13,6 +13,7 @@ use catchup_platform_win::drag::DragOutcome;
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
 use crate::drag_cache::DragCache;
+use crate::hotkey::HotkeyManager;
 use crate::pipeline::{now_ms, to_dto};
 use crate::storage::Storage;
 use crate::webp_gate::ConversionGate;
@@ -283,6 +284,22 @@ pub fn get_settings(app: AppHandle) -> Settings {
 #[tauri::command]
 pub async fn set_settings(app: AppHandle, settings: Settings) -> Result<Settings, String> {
     settings::update(&app, settings).map_err(readable)
+}
+
+/// 시작 시(또는 재등록 시) 전역 단축키 등록 오류. 정상이면 `None`.
+#[tauri::command]
+pub fn get_hotkey_error(hotkey: State<'_, HotkeyManager>) -> Option<String> {
+    hotkey.error()
+}
+
+/// 설정 창에서 새 단축키를 녹화하는 동안 기존 전역 단축키가 발동하지 않도록 잠시 끕니다.
+#[tauri::command]
+pub fn set_hotkey_suspended(hotkey: State<'_, HotkeyManager>, suspended: bool) {
+    if suspended {
+        hotkey.suspend();
+    } else {
+        hotkey.resume();
+    }
 }
 
 /// 실제로 감시하는 폴더 목록과 각 폴더의 상태.
