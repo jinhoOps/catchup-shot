@@ -29,6 +29,7 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
     webpOptIn: params.get("webp") === "1",
     miniPopup: true,
     batterySaver: true,
+    autoUpdateCheck: true,
   };
   let launchAtLogin = false;
   // ?webp=1  이미 몇 장 바꾼 상태로 시작

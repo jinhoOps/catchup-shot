@@ -26,6 +26,15 @@ export interface Settings {
   miniPopup: boolean;
   /** 배터리·절전 모드일 때 OCR을 줄이거나 멈춤 (기본 true) */
   batterySaver: boolean;
+  /** 시작할 때 새 버전 확인(24시간에 한 번까지, 기본 true) */
+  autoUpdateCheck: boolean;
+}
+
+/** Rust `catchup_core::UpdateInfoDto` (`check_update`, `update:available`). */
+export interface UpdateInfo {
+  /** "0.2.0" (앞의 v 없이) */
+  version: string;
+  notes: string | null;
 }
 
 /** Rust `catchup_core::WatchFolderDto`. */
@@ -66,4 +75,5 @@ export const EVENTS = {
   shotUpdated: "shot:updated",
   shotRemoved: "shot:removed",
   indexProgress: "index:progress",
+  updateAvailable: "update:available",
 } as const;
