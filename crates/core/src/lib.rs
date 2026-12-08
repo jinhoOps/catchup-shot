@@ -39,6 +39,10 @@ pub struct Settings {
     pub battery_saver: bool,
     /// 시작할 때 새 버전이 있는지 확인합니다(24시간에 한 번까지). 끄면 설정 창의 "업데이트 확인"으로만 확인합니다.
     pub auto_update_check: bool,
+    /// 클립보드에 복사한 이미지를 `사진\Screenshots\Catchup`에 PNG로 저장합니다.
+    pub clipboard_capture: bool,
+    /// 첫 실행 온보딩을 마쳤는지(또는 닫았는지).
+    pub onboarding_done: bool,
 }
 
 impl Default for Settings {
@@ -51,6 +55,8 @@ impl Default for Settings {
             mini_popup: true,
             battery_saver: true,
             auto_update_check: true,
+            clipboard_capture: false,
+            onboarding_done: false,
         }
     }
 }
@@ -178,6 +184,14 @@ pub struct UpdateInfoDto {
     pub version: String,
     /// 릴리스 노트. 없으면 `None`.
     pub notes: Option<String>,
+}
+
+/// 설정 창 고급 섹션의 OCR 언어 상태(`get_ocr_languages`). `ui/src/lib/types.ts`의 `OcrLanguage`와 같은 모양입니다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrLanguageDto {
+    pub tag: String,
+    pub installed: bool,
 }
 
 /// 커서 페이지네이션 결과. `next_cursor`는 다음 요청에 넘길 마지막 항목의 id입니다.
@@ -343,6 +357,37 @@ mod tests {
         assert!(!s.webp_opt_in);
         assert!(s.watch_folders.is_empty());
         assert!(s.auto_update_check);
+        assert!(!s.clipboard_capture);
+        assert!(!s.onboarding_done);
+    }
+
+    #[test]
+    fn clipboard_capture_and_onboarding_done_default_false_for_old_files() {
+        let empty: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!empty.clipboard_capture);
+        assert!(!empty.onboarding_done);
+
+        let old: Settings = serde_json::from_str(r#"{"webpOptIn": true}"#).unwrap();
+        assert!(!old.clipboard_capture);
+        assert!(!old.onboarding_done);
+
+        let set: Settings =
+            serde_json::from_str(r#"{"clipboardCapture": true, "onboardingDone": true}"#).unwrap();
+        assert!(set.clipboard_capture);
+        assert!(set.onboarding_done);
+    }
+
+    #[test]
+    fn ocr_language_dto_uses_camel_case() {
+        let json = serde_json::to_value(OcrLanguageDto {
+            tag: "zh-Hans".into(),
+            installed: true,
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "tag": "zh-Hans", "installed": true })
+        );
     }
 
     #[test]
