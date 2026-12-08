@@ -835,7 +835,8 @@ fn worker_backs_off_after_a_trash_failure() {
     let shot = fx.shot(&p, "t.png", 60);
     fx.bin.fail.store(true, Ordering::SeqCst);
     let h = spawn_worker(&fx, true, PowerPolicy::Normal, Duration::ZERO);
-    eventually(|| fx.journal().len() == 1);
+    // 저널 행은 인코딩 전에 생기므로, 부하가 있을 때도 휴지통 호출 자체를 기다립니다.
+    eventually(|| fx.bin.calls.load(Ordering::SeqCst) == 1);
     thread::sleep(Duration::from_millis(150));
     h.wake();
     thread::sleep(Duration::from_millis(100));

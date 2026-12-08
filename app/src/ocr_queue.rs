@@ -1267,14 +1267,19 @@ mod tests {
         let fx = Fixture::new();
         let rec = Recorder::default();
         let made = Arc::new(AtomicUsize::new(0));
-        let m = made.clone();
+        let alive = Arc::new(AtomicUsize::new(0));
+        let (m, a) = (made.clone(), alive.clone());
         let h = spawn_with(
             fx.index.clone(),
             Box::new(rec.clone()),
             Box::new(move || {
                 // 처음에는 되고, 다시 만들 때는 언어 팩이 사라졌다고 합니다.
                 if m.fetch_add(1, Ordering::SeqCst) == 0 {
-                    Ok(Box::new(FakeEngine::default()) as Box<dyn OcrEngine>)
+                    a.fetch_add(1, Ordering::SeqCst);
+                    Ok(Box::new(Counted {
+                        inner: FakeEngine::default(),
+                        alive: a.clone(),
+                    }) as Box<dyn OcrEngine>)
                 } else {
                     Err(OcrError::NoLanguage)
                 }
@@ -1286,7 +1291,8 @@ mod tests {
             },
         )
         .unwrap();
-        thread::sleep(Duration::from_millis(50));
+        // 첫 엔진이 만들어졌다가 할 일이 없어 해제될 때까지 기다립니다(부하가 있어도 순서가 같도록).
+        eventually(|| made.load(Ordering::SeqCst) == 1 && alive.load(Ordering::SeqCst) == 0);
         let shot = fx.add("a.png", 1);
         h.wake();
         eventually(|| made.load(Ordering::SeqCst) == 2);
