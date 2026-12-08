@@ -16,7 +16,7 @@ pub const GALLERY: &str = "gallery";
 /// DESIGN.md §6-1 갤러리 크기.
 const WIDTH: f64 = 720.0;
 const HEIGHT: f64 = 520.0;
-const MARGIN: i32 = 12;
+const CENTER_OFFSET_RATIO: f64 = 0.04;
 
 /// 트레이를 클릭하면 먼저 창이 포커스를 잃어 숨겨지고, 그다음 클릭 이벤트가 옵니다.
 /// 이 시간 안에 blur로 숨겨졌다면 그 클릭은 "닫기"로 봅니다.
@@ -108,7 +108,7 @@ fn show_and_focus(app: &AppHandle, win: &WebviewWindow) {
         .generation
         .fetch_add(1, Ordering::SeqCst);
 
-    if let Err(err) = place_bottom_right(win) {
+    if let Err(err) = place_centered_below(win) {
         tracing::warn!(%err, "failed to position gallery window");
     }
     let _ = win.show();
@@ -181,14 +181,24 @@ fn schedule_destroy(app: &AppHandle) {
     });
 }
 
-/// 작업 표시줄 위, 화면 오른쪽 아래에 붙입니다.
-fn place_bottom_right(win: &WebviewWindow) -> tauri::Result<()> {
+/// 작업 표시줄을 제외한 화면 작업 영역의 중앙보다 약간 아래에 둡니다.
+fn place_centered_below(win: &WebviewWindow) -> tauri::Result<()> {
     let Some(monitor) = win.primary_monitor()? else {
         return Ok(());
     };
     let area = monitor.work_area();
     let size = win.outer_size()?;
-    let x = area.position.x + area.size.width as i32 - size.width as i32 - MARGIN;
-    let y = area.position.y + area.size.height as i32 - size.height as i32 - MARGIN;
-    win.set_position(PhysicalPosition::new(x, y))
+    let area_width = i64::from(area.size.width);
+    let area_height = i64::from(area.size.height);
+    let window_width = i64::from(size.width);
+    let window_height = i64::from(size.height);
+    let max_x_offset = (area_width - window_width).max(0);
+    let max_y_offset = (area_height - window_height).max(0);
+    let x_offset = ((area_width - window_width) / 2).clamp(0, max_x_offset);
+    let y_offset = ((area_height - window_height) / 2
+        + (area_height as f64 * CENTER_OFFSET_RATIO).round() as i64)
+        .clamp(0, max_y_offset);
+    let x = i64::from(area.position.x) + x_offset;
+    let y = i64::from(area.position.y) + y_offset;
+    win.set_position(PhysicalPosition::new(x as i32, y as i32))
 }
