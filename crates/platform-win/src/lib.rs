@@ -1,5 +1,5 @@
-//! Windows 전용 연동: 파일 드래그 아웃, 클립보드 이미지, 탐색기에서 보기, 작업 표시줄 테마,
-//! 폴더 선택 대화 상자, 로그인 시 자동 실행, 전원 상태 알림, EcoQoS.
+//! Windows 전용 연동: 파일 드래그 아웃, 클립보드 이미지, 전역 단축키([`hotkey`]), 탐색기에서 보기,
+//! 작업 표시줄 테마, 폴더 선택 대화 상자, 로그인 시 자동 실행, 전원 상태 알림, EcoQoS.
 //!
 //! `windows` 크레이트는 이 크레이트(와 `ocr`)에서만, `#[cfg(windows)]` 뒤에서만 씁니다.
 //! 다른 OS에서는 모든 함수가 [`PlatformError::Unsupported`]를 돌려주거나 기본값을 냅니다.
@@ -11,6 +11,9 @@ mod com;
 pub mod dialog;
 pub mod drag;
 pub mod ecoqos;
+pub mod hotkey;
+#[cfg(windows)]
+mod msg_window;
 pub mod power;
 pub mod shell;
 pub mod theme;
@@ -24,6 +27,9 @@ pub enum PlatformError {
     /// 잘못된 입력(빈 이미지, 크기가 맞지 않는 버퍼 등).
     #[error("잘못된 입력: {0}")]
     InvalidInput(&'static str),
+    /// 다른 앱(또는 이 앱의 다른 등록)이 이미 쓰는 전역 단축키입니다. 메시지는 UI에 그대로 보여 줘도 됩니다.
+    #[error("다른 앱이 이미 쓰는 단축키입니다")]
+    HotkeyInUse,
     /// Win32/COM 호출 실패. 메시지에는 호출 이름과 HRESULT를 담습니다.
     #[error("{0}")]
     Os(String),

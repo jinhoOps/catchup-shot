@@ -1,6 +1,6 @@
 [package]
 name = "catchup-platform-win"
-description = "Windows integration for Catchup: drag out, clipboard, Explorer, taskbar theme, power"
+description = "Windows integration for Catchup: drag out, clipboard, hotkey, Explorer, taskbar theme, power"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -25,6 +25,7 @@ windows = { version = "0.62", features = [
   "Win32_System_Registry",
   "Win32_System_SystemServices",
   "Win32_System_Threading",
+  "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",
   "Win32_UI_Shell_Common",
   "Win32_UI_WindowsAndMessaging",
