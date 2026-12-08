@@ -511,7 +511,7 @@ pub fn hide_gallery(app: AppHandle) {
     window::hide(&app);
 }
 
-/// 지금 실행 중인 Catchup 버전(`0.1.0`).
+/// 지금 실행 중인 Catchup 버전.
 #[tauri::command]
 pub fn get_app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
