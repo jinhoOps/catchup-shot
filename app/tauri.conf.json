@@ -32,6 +32,7 @@
     "targets": [
       "nsis"
     ],
+    "createUpdaterArtifacts": true,
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -41,6 +42,17 @@
     "windows": {
       "nsis": {
         "installMode": "currentUser"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM5RDNBMEQxMzM2NzU4OTgKUldTWVdHY3owYURUT1NOVHhaeHViSFMveWdsaWZLSGt5dWErd29odmo3UFYxL3BKNm12d1pDYXEK",
+      "endpoints": [
+        "https://github.com/jinhoOps/catchup-shot/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }

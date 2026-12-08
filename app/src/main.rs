@@ -11,6 +11,7 @@ mod settings;
 mod settings_window;
 mod storage;
 mod tray;
+mod updater;
 mod webp_gate;
 mod webp_queue;
 mod window;
@@ -29,6 +30,8 @@ fn main() {
             tracing::info!("second instance launched; opening gallery");
             window::open(app);
         }))
+        // 업데이트 확인·설치는 Rust에서만 부릅니다. 프론트엔드에는 플러그인 권한을 주지 않습니다.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(window::GalleryState::default())
         .manage(tray::TrayState::default())
         .invoke_handler(tauri::generate_handler![
@@ -45,8 +48,11 @@ fn main() {
             commands::pick_folder,
             commands::get_launch_at_login,
             commands::set_launch_at_login,
-            commands::app_version,
-            commands::get_webp_stats
+            commands::get_app_version,
+            commands::get_webp_stats,
+            commands::check_update,
+            commands::get_pending_update,
+            commands::install_update
         ])
         .setup(|app| {
             let handle = app.handle();
@@ -62,6 +68,7 @@ fn main() {
             let folders = storage::watch_folders(handle, &settings)?;
             let battery_saver = settings.battery_saver;
             let webp_opt_in = settings.webp_opt_in;
+            let auto_update_check = settings.auto_update_check;
             app.manage(settings::SettingsState::new(settings));
             // 전원 정책은 OCR 워커보다 먼저 정합니다(워커 수가 정책을 따름).
             let scheduler = scheduler::Scheduler::start(battery_saver);
@@ -108,8 +115,10 @@ fn main() {
                 folders,
             )?;
             app.manage(pipeline);
+            app.manage(updater::UpdaterState::new(&storage.settings_path));
             app.manage(storage);
             tray::build(handle)?;
+            updater::check_on_startup(handle, auto_update_check);
             tracing::info!("{} started (tray only)", catchup_core::APP_NAME);
             Ok(())
         })

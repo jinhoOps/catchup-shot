@@ -103,7 +103,7 @@ export function installMock(params: URLSearchParams) {
         console.info("[mock] hide_gallery");
         return null;
       }
-      if (cmd === "app_version") return "0.0.0-dev";
+      if (cmd === "get_app_version") return "0.0.0-dev";
       return null;
     },
     { shouldMockEvents: true },

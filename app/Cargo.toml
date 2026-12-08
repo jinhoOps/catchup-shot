@@ -26,6 +26,9 @@ tauri = { version = "2", features = ["tray-icon", "protocol-asset", "image-png"]
 tauri-plugin-single-instance = "2"
 # 원본을 휴지통으로 보냅니다(CLAUDE.md §4-1). 지우지 않고 되돌릴 수 있게.
 trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded"] }
+# 업데이터(M6, CLAUDE.md §8의 유일한 네트워크 예외). Rust에서만 부르고 프론트엔드 권한은 주지 않습니다.
+# zip은 v1 업데이터 묶음용이라 끕니다(NSIS .exe를 그대로 받음).
+tauri-plugin-updater = { version = "2.14", default-features = false, features = ["rustls-tls", "system-proxy"] }
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }
