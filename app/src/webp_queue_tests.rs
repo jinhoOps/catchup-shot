@@ -156,7 +156,10 @@ impl Fx {
             index: self.index.clone(),
             gate: self.gate.clone(),
             thumbs_dir: thumbs,
+            recent: Default::default(),
             folder_ids: HashMap::new(),
+            user_folders: Vec::new(),
+            implicit_folder: None,
         };
         p.set_folders(std::slice::from_ref(&self.shots));
         p
@@ -860,7 +863,10 @@ fn worker_ignores_shots_of_folders_that_are_no_longer_watched() {
         index: fx.index.clone(),
         gate: fx.gate.clone(),
         thumbs_dir: fx.root.join("thumbs"),
+        recent: Default::default(),
         folder_ids: HashMap::new(),
+        user_folders: Vec::new(),
+        implicit_folder: None,
     };
     p.set_folders(std::slice::from_ref(&other));
     assert!(fx.index.get_shot(stale.id).unwrap().is_some());

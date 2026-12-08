@@ -13,6 +13,7 @@ use anyhow::Context;
 use catchup_core::{Settings, normalize_path, path_key};
 use tauri::{AppHandle, Manager};
 
+use crate::clipboard_capture::ClipboardCapture;
 use crate::hotkey::HotkeyManager;
 use crate::pipeline::PipelineHandle;
 use crate::scheduler::Scheduler;
@@ -74,6 +75,7 @@ pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Setting
     let folders_changed = guard.watch_folders != settings.watch_folders;
     let saver_changed = guard.battery_saver != settings.battery_saver;
     let webp_changed = guard.webp_opt_in != settings.webp_opt_in;
+    let clipboard_changed = guard.clipboard_capture != settings.clipboard_capture;
     *guard = settings.clone();
     // 잠금 안에서 알려야 동시에 저장해도 Scheduler가 마지막 값을 갖습니다.
     if saver_changed && let Some(scheduler) = app.try_state::<Scheduler>() {
@@ -84,9 +86,16 @@ pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Setting
     }
     drop(guard);
 
-    if folders_changed {
+    if clipboard_changed && let Some(clip) = app.try_state::<ClipboardCapture>() {
+        clip.set_enabled(settings.clipboard_capture);
+    }
+    if folders_changed || clipboard_changed {
         let folders = storage::watch_folders(app, &settings)?;
-        app.state::<PipelineHandle>().reconfigure(folders);
+        let implicit = settings
+            .clipboard_capture
+            .then(|| storage::clipboard_folder(app))
+            .transpose()?;
+        app.state::<PipelineHandle>().reconfigure(folders, implicit);
     }
     Ok(settings)
 }

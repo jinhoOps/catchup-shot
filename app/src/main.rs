@@ -1,6 +1,7 @@
 // 릴리스 빌드에서는 콘솔 창을 띄우지 않습니다.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clipboard_capture;
 mod commands;
 mod drag_cache;
 mod hotkey;
@@ -69,10 +70,12 @@ fn main() {
             // 설정은 파이프라인보다 먼저 읽습니다(감시 폴더, 미니 팝업 여부).
             let settings = settings::load(&storage.settings_path);
             let folders = storage::watch_folders(handle, &settings)?;
+            let clipboard_dir = storage::clipboard_folder(handle)?;
             let gallery_hotkey = settings.gallery_hotkey.clone();
             let battery_saver = settings.battery_saver;
             let webp_opt_in = settings.webp_opt_in;
             let auto_update_check = settings.auto_update_check;
+            let clipboard_capture = settings.clipboard_capture;
             app.manage(settings::SettingsState::new(settings));
             app.manage(hotkey::start(handle, &gallery_hotkey));
             // 전원 정책은 OCR 워커보다 먼저 정합니다(워커 수가 정책을 따름).
@@ -111,14 +114,23 @@ fn main() {
             drag_cache::DragCache::new(storage.drag_dir.clone()).clear();
             app.manage(scheduler);
             app.manage(ocr.clone());
+            let recent = std::sync::Arc::new(pipeline::RecentIngests::default());
+            let implicit_folder = clipboard_capture.then(|| clipboard_dir.clone());
             let pipeline = pipeline::spawn(
                 handle.clone(),
                 ocr,
                 storage.index.clone(),
                 gate,
                 storage.thumbs_dir.clone(),
+                recent.clone(),
                 folders,
+                implicit_folder,
             )?;
+            let clip = clipboard_capture::ClipboardCapture::new(clipboard_dir, recent);
+            if clipboard_capture {
+                clip.set_enabled(true);
+            }
+            app.manage(clip);
             app.manage(pipeline);
             app.manage(updater::UpdaterState::new(&storage.settings_path));
             app.manage(storage);
@@ -129,7 +141,7 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("failed to build Catchup")
-        .run(|_app, event| {
+        .run(|app, event| {
             // 갤러리 창을 파괴해도 트레이 앱은 계속 살아 있어야 합니다.
             // 트레이의 "종료"는 app.exit(0)으로 code가 Some이라 그대로 종료됩니다.
             if let tauri::RunEvent::ExitRequested {
@@ -137,6 +149,10 @@ fn main() {
             } = event
             {
                 api.prevent_exit();
+            } else if let tauri::RunEvent::Exit = event
+                && let Some(clip) = app.try_state::<clipboard_capture::ClipboardCapture>()
+            {
+                clip.set_enabled(false);
             }
         });
 }

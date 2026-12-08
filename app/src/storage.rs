@@ -67,6 +67,11 @@ pub fn default_watch_folder(app: &AppHandle) -> anyhow::Result<PathBuf> {
     Ok(normalize_path(&dir))
 }
 
+/// 클립보드 이미지를 PNG로 저장할 폴더(`사진\Screenshots\Catchup`).
+pub fn clipboard_folder(app: &AppHandle) -> anyhow::Result<PathBuf> {
+    Ok(normalize_path(&default_watch_folder(app)?.join("Catchup")))
+}
+
 /// 실제로 감시할 폴더 목록. 설정이 비어 있으면(또는 쓸 수 있는 경로가 없으면) 기본 폴더를 씁니다.
 pub fn watch_folders(app: &AppHandle, settings: &Settings) -> anyhow::Result<Vec<PathBuf>> {
     let folders = crate::settings::clean_folders(&settings.watch_folders);
