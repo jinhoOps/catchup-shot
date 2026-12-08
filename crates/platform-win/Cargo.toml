@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 catchup-core.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 
 # Tauri가 이미 windows 0.62를 쓰므로 같은 버전을 맞춰 중복 빌드를 피합니다.
 [target.'cfg(windows)'.dependencies]

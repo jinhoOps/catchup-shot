@@ -1,4 +1,7 @@
 //! 클립보드에 이미지 넣기. 앱마다 읽는 형식이 달라서 PNG와 DIB를 함께 올립니다.
+//!
+//! 이 모듈이 올린 내용에는 빈 표식 형식 [`OWNED_FORMAT_NAME`]이 함께 붙습니다.
+//! [`crate::clipboard_watch`]는 이 표식을 보고 앱이 직접 복사한 이미지를 다시 캡처하지 않습니다.
 
 use crate::{PlatformError, Result};
 
@@ -13,11 +16,16 @@ const LCS_GM_IMAGES: u32 = 4;
 /// 96 DPI를 미터당 픽셀로 바꾼 값.
 const PELS_PER_METER_96DPI: i32 = 3780;
 
+/// Catchup이 직접 클립보드에 올린 내용임을 표시하는 등록 클립보드 형식의 이름.
+/// [`set_image`]가 1바이트짜리 빈 표식으로 올리고, [`crate::clipboard_watch`]는 이 형식이 있으면 건너뜁니다.
+pub const OWNED_FORMAT_NAME: &str = "Catchup.Owned";
+
 /// 이미지를 클립보드에 넣습니다. 기존 클립보드 내용은 지워집니다.
 ///
 /// - `png`: 등록 형식 `"PNG"`로 그대로 올립니다(알파 보존). 오피스, 브라우저, 슬랙 등이 이 형식을 읽습니다.
 /// - `rgba`: `width * height * 4` 바이트. `CF_DIBV5`(32bpp, `BI_BITFIELDS`, 알파 포함)로 변환해 올립니다.
 ///   `CF_DIB`/`CF_BITMAP`만 읽는 옛 앱에는 Windows가 `CF_DIBV5`에서 자동으로 변환해 줍니다.
+/// - 표식 [`OWNED_FORMAT_NAME`]도 함께 올려 [`crate::clipboard_watch`]가 이 내용을 건너뛰게 합니다.
 ///
 /// 다른 앱이 클립보드를 잡고 있으면 짧게 몇 번 다시 시도합니다. 아무 스레드에서나 불러도 됩니다.
 /// Windows가 아니면 [`PlatformError::Unsupported`]를 돌려줍니다.
@@ -94,7 +102,7 @@ pub fn dibv5_bytes(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>> {
 }
 
 #[cfg(windows)]
-mod imp {
+pub(crate) mod imp {
     use std::time::Duration;
 
     use windows::Win32::Foundation::{GlobalFree, HANDLE};
@@ -103,7 +111,7 @@ mod imp {
     };
     use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
     use windows::Win32::System::Ole::CF_DIBV5;
-    use windows::core::w;
+    use windows::core::{HSTRING, PCWSTR, w};
 
     use crate::{PlatformError, Result, os_err};
 
@@ -116,7 +124,8 @@ mod imp {
             return Err(PlatformError::InvalidInput("PNG 데이터가 비어 있습니다"));
         }
         let dib = super::dibv5_bytes(width, height, rgba)?;
-        let png_format = png_format()?;
+        let png_format = registered_format(w!("PNG"))?;
+        let owned_format = owned_format()?;
 
         let _clipboard = Clipboard::open()?;
         // SAFETY: 이 스레드가 바로 위에서 클립보드를 열었습니다.
@@ -124,13 +133,16 @@ mod imp {
         // PNG를 먼저 올립니다. 형식 목록 순서대로 고르는 앱이 알파가 보존된 PNG를 먼저 보게 됩니다.
         put(png_format, png)?;
         put(u32::from(CF_DIBV5.0), &dib)?;
+        // 내용은 의미가 없는 표식입니다. 0바이트 할당은 "버려진 블록"이 되므로 1바이트를 씁니다.
+        put(owned_format, &[0])?;
         Ok(())
     }
 
-    /// 등록 클립보드 형식 `"PNG"`의 번호.
-    pub(super) fn png_format() -> Result<u32> {
-        // SAFETY: 정적 NUL 종료 문자열을 넘깁니다.
-        let id = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+    /// 이름(`"PNG"` 등)으로 등록 클립보드 형식 번호를 얻습니다. 같은 이름이면
+    /// 시스템 전체에서 같은 번호입니다.
+    pub(crate) fn registered_format(name: PCWSTR) -> Result<u32> {
+        // SAFETY: 호출자가 이 호출 동안 살아 있는 NUL 종료 문자열을 넘깁니다.
+        let id = unsafe { RegisterClipboardFormatW(name) };
         if id == 0 {
             return Err(os_err(
                 "RegisterClipboardFormatW",
@@ -140,11 +152,19 @@ mod imp {
         Ok(id)
     }
 
+    /// 표식 형식 [`super::OWNED_FORMAT_NAME`]의 번호.
+    pub(crate) fn owned_format() -> Result<u32> {
+        let name = HSTRING::from(super::OWNED_FORMAT_NAME);
+        // `name`은 이 호출 동안 살아 있는 NUL 종료 문자열입니다.
+        registered_format(PCWSTR(name.as_ptr()))
+    }
+
     /// 열린 클립보드. Drop에서 닫습니다.
-    pub(super) struct Clipboard;
+    pub(crate) struct Clipboard;
 
     impl Clipboard {
-        pub(super) fn open() -> Result<Self> {
+        /// 클립보드를 엽니다. 다른 앱이 잡고 있으면 20ms 간격으로 10번까지 다시 시도합니다.
+        pub(crate) fn open() -> Result<Self> {
             let mut last = None;
             for attempt in 0..OPEN_ATTEMPTS {
                 if attempt > 0 {
@@ -172,7 +192,7 @@ mod imp {
 
     /// `bytes`를 GMEM_MOVEABLE 메모리에 복사해 `format`으로 올립니다.
     /// 성공하면 메모리 소유권은 시스템으로 넘어가고, 실패하면 여기서 해제합니다.
-    fn put(format: u32, bytes: &[u8]) -> Result<()> {
+    pub(crate) fn put(format: u32, bytes: &[u8]) -> Result<()> {
         // SAFETY: 크기만 넘기는 할당이며 결과 핸들은 아래에서 소유권을 넘기거나 해제합니다.
         let mem = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) }
             .map_err(|e| os_err("GlobalAlloc", &e))?;
@@ -364,7 +384,7 @@ mod tests {
             }
         };
 
-        let got_png = read(imp::png_format().unwrap());
+        let got_png = read(imp::registered_format(windows::core::w!("PNG")).unwrap());
         // GlobalSize는 할당 단위로 올림될 수 있으므로 앞부분을 비교합니다.
         assert!(got_png.len() >= png.len());
         assert_eq!(&got_png[..png.len()], &png[..]);

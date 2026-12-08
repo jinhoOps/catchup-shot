@@ -1,4 +1,5 @@
-//! Windows 전용 연동: 파일 드래그 아웃, 클립보드 이미지, 전역 단축키([`hotkey`]), 탐색기에서 보기,
+//! Windows 전용 연동: 파일 드래그 아웃, 클립보드 이미지 넣기([`clipboard`])와 새 이미지 감시
+//! ([`clipboard_watch`]), 전역 단축키([`hotkey`]), 탐색기에서 보기,
 //! 작업 표시줄 테마, 폴더 선택 대화 상자, 로그인 시 자동 실행, 전원 상태 알림, EcoQoS.
 //!
 //! `windows` 크레이트는 이 크레이트(와 `ocr`)에서만, `#[cfg(windows)]` 뒤에서만 씁니다.
@@ -6,6 +7,7 @@
 
 pub mod autostart;
 pub mod clipboard;
+pub mod clipboard_watch;
 #[cfg(windows)]
 mod com;
 pub mod dialog;
