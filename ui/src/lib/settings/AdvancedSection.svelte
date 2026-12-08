@@ -90,7 +90,7 @@
             class="text-[12px] font-medium text-tomato-text hover:underline"
             onclick={() => void refresh()}
           >
-            {t.ocrAdd}
+            {t.ocrRetry}
           </button>
         </div>
       {:else if languages}

@@ -103,6 +103,7 @@ export const ko = {
     ocrInstalled: "설치됨",
     ocrNotInstalled: "설치 안 됨",
     ocrAdd: "추가",
+    ocrRetry: "다시 시도",
     ocrInstalling: "설치 중…",
     ocrInstallFailed: (reason?: string) => (reason ? `실패(${reason})` : "실패"),
     ocrLangNames: {

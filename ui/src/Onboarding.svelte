@@ -3,7 +3,6 @@
   import { onMount } from "svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { getSettings, getWatchFolders, openUrl, pickFolder, setSettings } from "./lib/api";
-  import Icon from "./lib/components/Icon.svelte";
   import IconButton from "./lib/components/IconButton.svelte";
   import Mark from "./lib/components/Mark.svelte";
   import { ko } from "./lib/i18n/ko";
@@ -241,10 +240,9 @@
           </button>
           <button
             type="button"
-            class="inline-flex h-[36px] items-center justify-center gap-[6px] rounded-lg border border-border bg-surface px-[14px] text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
+            class="inline-flex h-[36px] items-center justify-center rounded-lg border border-border bg-surface px-[14px] text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
             onclick={starRepo}
           >
-            <Icon name="star" size={15} />
             {t.githubStar}
           </button>
         </div>
