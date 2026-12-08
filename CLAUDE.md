@@ -70,6 +70,12 @@ cd ui; npm run check; npm run lint; cd ..
 cargo tauri build
 ```
 
+릴리스: `[workspace.package] version`을 올리고 `v{version}` 태그를 푸시하면 `.github/workflows/release.yml`이
+서명된 NSIS 설치 프로그램, `.sig`, `latest.json`을 **초안** 릴리스에 올립니다. 초안을 Publish해야 업데이터가
+`releases/latest/download/latest.json`에서 새 버전을 봅니다. 서명 키는 GitHub Secrets
+`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`에만 있고, 레포에는 공개 키만 둡니다.
+업데이트 확인은 시작할 때 하루 한 번(`autoUpdateCheck`, 기록은 앱 데이터의 `update-check.json`)입니다.
+
 작업을 끝냈다고 보고하기 전에 위 테스트·린트 명령을 직접 실행하고 결과를 확인합니다. 실행하지 못했다면 못 했다고 말합니다.
 
 ## 4. 핵심 동작 규칙
@@ -135,12 +141,17 @@ cargo tauri build
 | `get_watch_folders()` | `Vec<WatchFolderDto>` |
 | `get_launch_at_login()` / `set_launch_at_login(on: bool)` | `bool` / `()` |
 | `get_webp_stats()` | `WebpStatsDto { converted, savedBytes, pending }` |
+| `get_app_version()` | `String` |
+| `check_update()` | `Option<UpdateInfoDto { version, notes }>` (네트워크 확인) |
+| `get_pending_update()` | `Option<UpdateInfoDto>` (네트워크 없이, 이미 찾은 업데이트) |
+| `install_update()` | `()` (내려받기·서명 확인 후 NSIS를 passive로 실행, 앱 종료) |
 
 | Event | Payload |
 |---|---|
 | `shot:new` | `ShotDto` |
 | `shot:updated` | `ShotDto` |
 | `shot:removed` | `{ id: i64 }` |
+| `update:available` | `UpdateInfoDto` |
 | `index:progress` | `{ done: u32, total: u32 }` (OCR 진행률, 트레이·검색 결과 줄의 "글자 읽는 중") |
 
 - DTO는 `core`에 정의하고 `serde(rename_all = "camelCase")`를 붙입니다. TS 타입은 `ui/src/lib/types.ts`에 같은 모양으로 유지합니다.
