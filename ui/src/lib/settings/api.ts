@@ -1,6 +1,6 @@
 // 설정 창에서만 쓰는 IPC. 공용 커맨드는 ../api.ts에 있습니다.
 import { invoke } from "@tauri-apps/api/core";
-import type { UpdateInfo } from "../types";
+import type { OcrLanguage, UpdateInfo } from "../types";
 
 /** 앱 버전(Cargo 패키지 버전). 설정 창 맨 아래와 업데이트 줄에 표시합니다. */
 export const appVersion = () => invoke<string>("get_app_version");
@@ -13,3 +13,9 @@ export const getPendingUpdate = () => invoke<UpdateInfo | null>("get_pending_upd
 
 /** 새 버전을 내려받아 설치합니다. 성공하면 설치 프로그램이 뜨고 앱이 끝나 돌아오지 않습니다. */
 export const installUpdate = () => invoke<null>("install_update");
+
+/** 고급 섹션에 표시할 OCR 언어 팩 설치 여부. */
+export const getOcrLanguages = () => invoke<OcrLanguage[]>("get_ocr_languages");
+
+/** 부족한 OCR 언어 팩을 설치합니다(UAC 취소 시 오류 없이 돌아옵니다). */
+export const installOcrLanguage = (tag: string) => invoke<void>("install_ocr_language", { tag });

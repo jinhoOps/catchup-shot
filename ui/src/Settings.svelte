@@ -4,12 +4,14 @@
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import {
+    getHotkeyError,
     getLaunchAtLogin,
     getSettings,
     getWatchFolders,
     getWebpStats,
     pickFolder,
     setLaunchAtLogin,
+    setHotkeySuspended,
     setSettings,
   } from "./lib/api";
   import { bytesLabel } from "./lib/format";
@@ -17,8 +19,10 @@
   import Mark from "./lib/components/Mark.svelte";
   import { ko } from "./lib/i18n/ko";
   import { appVersion } from "./lib/settings/api";
+  import AdvancedSection from "./lib/settings/AdvancedSection.svelte";
   import FolderList from "./lib/settings/FolderList.svelte";
   import { errorText, withFolder, withoutFolder } from "./lib/settings/folders";
+  import HotkeyRow from "./lib/settings/HotkeyRow.svelte";
   import Section, { type SectionMessage } from "./lib/settings/Section.svelte";
   import ToggleRow from "./lib/settings/ToggleRow.svelte";
   import UpdateSection from "./lib/settings/UpdateSection.svelte";
@@ -34,9 +38,12 @@
 
   let foldersMessage = $state<SectionMessage | null>(null);
   let behaviorMessage = $state<SectionMessage | null>(null);
+  let hotkeyError = $state<string | null>(null);
+  let hotkeyRecording = $state(false);
   let powerMessage = $state<SectionMessage | null>(null);
   let foldersBusy = $state(false);
   let miniPopupBusy = false;
+  let clipboardBusy = false;
   let batterySaverBusy = false;
   let launchBusy = false;
   let webpBusy = false;
@@ -122,6 +129,18 @@
   }
 
   // 스위치는 바로 바뀌어 보이고, 저장이 실패하면 되돌린 뒤 이유를 아래에 적습니다.
+  async function setHotkey(next: string) {
+    if (!settings) return;
+    hotkeyError = null;
+    behaviorMessage = null;
+    try {
+      await save({ galleryHotkey: next });
+    } catch (err) {
+      hotkeyError = errorText(err, t.saveFailed);
+      void setHotkeySuspended(false).catch(() => undefined);
+    }
+  }
+
   async function setMiniPopup(on: boolean) {
     if (!settings || miniPopupBusy) return;
     miniPopupBusy = true;
@@ -134,6 +153,21 @@
       behaviorMessage = error(err, t.saveFailed);
     } finally {
       miniPopupBusy = false;
+    }
+  }
+
+  async function setClipboardCapture(on: boolean) {
+    if (!settings || clipboardBusy) return;
+    clipboardBusy = true;
+    behaviorMessage = null;
+    settings.clipboardCapture = on;
+    try {
+      await save({ clipboardCapture: on });
+    } catch (err) {
+      if (settings) settings.clipboardCapture = !on;
+      behaviorMessage = error(err, t.saveFailed);
+    } finally {
+      clipboardBusy = false;
     }
   }
 
@@ -234,6 +268,7 @@
   }
 
   function onKeydown(e: KeyboardEvent) {
+    if (hotkeyRecording) return;
     if (e.key === "Escape" && !e.isComposing) {
       e.preventDefault();
       // 확인 중이면 확인만 닫습니다.
@@ -257,15 +292,17 @@
   });
 
   async function load() {
-    const [s, f, l, v, w] = await Promise.allSettled([
+    const [s, f, l, v, w, h] = await Promise.allSettled([
       getSettings(),
       getWatchFolders(),
       getLaunchAtLogin(),
       appVersion(),
       getWebpStats(),
+      getHotkeyError(),
     ]);
     if (w.status === "fulfilled") webpStats = w.value;
     else console.error(w.reason);
+    if (h.status === "fulfilled") hotkeyError = h.value;
     if (s.status === "fulfilled") settings = s.value;
     if (f.status === "fulfilled") folders = f.value;
     if (l.status === "fulfilled") launchAtLogin = l.value;
@@ -318,7 +355,14 @@
       </Section>
 
       <Section id="behavior" title={t.behaviorTitle} message={behaviorMessage}>
-        <!-- TODO(M6): 갤러리 단축키(kbd), 클립보드 캡처. -->
+        <HotkeyRow
+          value={settings?.galleryHotkey ?? ""}
+          disabled={settings === null}
+          error={hotkeyError}
+          bind:recording={hotkeyRecording}
+          onchange={setHotkey}
+        />
+        <div class="mx-[16px] border-t border-divider"></div>
         <ToggleRow
           id="mini-popup"
           label={t.miniPopup}
@@ -326,6 +370,15 @@
           checked={settings?.miniPopup ?? false}
           disabled={settings === null}
           onchange={setMiniPopup}
+        />
+        <div class="mx-[16px] border-t border-divider"></div>
+        <ToggleRow
+          id="clipboard-capture"
+          label={t.clipboardCapture}
+          caption={t.clipboardCaptureCaption}
+          checked={settings?.clipboardCapture ?? false}
+          disabled={settings === null}
+          onchange={setClipboardCapture}
         />
         <div class="mx-[16px] border-t border-divider"></div>
         <ToggleRow
@@ -392,6 +445,8 @@
         disabled={settings === null}
         onautocheck={setAutoUpdateCheck}
       />
+
+      <AdvancedSection />
     </div>
   </main>
 
