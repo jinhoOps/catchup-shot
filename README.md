@@ -1,6 +1,6 @@
 # Catchup 🍅
 
-새 스크린샷을 바로 끌어다 쓰고, 글자로 찾는 Windows 트레이 앱.
+새 스크린샷을 바로 붙여 넣고, 글자로 찾아 쓰는 Windows 트레이 앱.
 
 ![Catchup 갤러리와 미니 팝업](docs/images/hero.png)
 
@@ -8,52 +8,62 @@
 
 Windows 10 (22H2+) · Windows 11 (x64)
 
-1. [Releases](https://github.com/jinhoOps/catchup-shot/releases)에서 `*-setup.exe` 내려받아 실행 (관리자 권한 불필요)
-2. 트레이 아이콘이 뜨면 끝 — 평소처럼 `Win + Shift + S`로 찍어 보세요
+1. [Releases](https://github.com/jinhoOps/catchup-shot/releases)에서 `*-setup.exe`를 내려받아 실행합니다. 관리자 권한은 필요하지 않습니다.
+2. 첫 실행 안내에서 감시 폴더와 WebP 옵션을 고릅니다. 앱은 트레이에 상주하며 기본 `사진\Screenshots` 폴더를 감시합니다.
 
-> SmartScreen 경고가 뜨면 **추가 정보 → 실행**. WebView2가 없으면 설치 중 자동 설치됩니다.
+> SmartScreen 경고가 뜨면 **추가 정보 → 실행**을 선택하세요. WebView2가 없으면 설치 중 자동으로 설치합니다.
 
 ## 사용법
 
-- **바로 쓰기** — 새 스크린샷이 저장되면 미니 팝업이 뜹니다. 썸네일을 카톡 · 슬랙으로 **드래그**하거나 클릭해 PNG 복사.
-- **찾아 쓰기** — 트레이 아이콘 **좌클릭**으로 갤러리를 열고, 글자를 바로 입력해 OCR 검색(한·영·일, 오프라인). 카드를 더블 클릭하면 편집 창에서 자르기·표시·모자이크와 OCR 글자 선택을 할 수 있습니다.
-- **카드 메뉴** — 우클릭으로 PNG 또는 원본 복사, 탐색기에서 보기, 갤러리에서 숨기기를 실행합니다. 숨겨도 파일은 삭제되지 않습니다.
+- **찍고 바로 쓰기** — 감시 폴더에 새 스크린샷이 저장되면 미니 팝업을 띄웁니다. 기본은 작은 알림이며, 설정에서 미리보기 썸네일로 바꿀 수 있습니다. 카톡·슬랙 같은 앱으로 끌어 놓거나 PNG를 복사하고, 편집기를 열어 표시를 추가하세요.
+- **클립보드 이미지 모으기** — 설정에서 켜면 복사한 이미지를 `사진\Screenshots\Catchup`에 PNG로 저장합니다. 기본값은 꺼짐이며, 캡처 도구가 이미 저장한 이미지와 중복되는 경우는 건너뜁니다.
+- **갤러리와 OCR 검색** — 트레이 아이콘을 좌클릭하거나 `Alt + Shift + A`를 눌러 갤러리를 엽니다. 글자를 입력해 한국어·영어·일본어·중국어(간체·번체)로 찾을 수 있고, 빠진 Windows OCR 언어 팩은 설정에서 추가합니다.
+- **날짜별 정리** — 감시 폴더마다 새 스크린샷을 날짜 폴더에 정리하고, 이미 있는 파일도 한 번에 옮길 수 있습니다. 기본 폴더 형식은 `yyyy-MM-dd`입니다.
 
-![OCR 검색 (다크 모드)](docs/images/search.png)
+![OCR 검색](docs/images/search.png)
+
+카드를 우클릭하면 PNG·원본 복사, 폴더에서 보기, 갤러리에서 숨기기를 할 수 있습니다. 숨겨도 디스크의 파일은 그대로 둡니다.
 
 | 키 | 동작 |
 |---|---|
-| 글자 입력 | 바로 검색 |
-| `↑` `↓` `←` `→` | 카드 이동 (`↓`로 목록 진입, 맨 윗줄 `↑`로 검색창 복귀) |
-| `Enter` | PNG 복사 후 닫기 |
-| `Ctrl + Enter` | 탐색기에서 열기 |
-| `Space` / 더블 클릭 | 편집 창 열기 |
-| `Esc` | 검색어 지우기 → 닫기 |
+| `Alt + Shift + A` | 갤러리 열기/닫기 (전역 단축키, 변경 가능) |
+| 글자 입력 | OCR 검색 |
+| `↑` `↓` `←` `→` | 카드 이동 |
+| `Enter` / `Ctrl + Enter` | PNG 복사 후 닫기 / 탐색기에서 보기 |
+| `Ctrl + C` | 원본 이미지 복사 |
+| `Space` / 더블 클릭 | 보기·편집 창 열기 |
+| `Esc` | 검색어 지우기, 다시 누르면 닫기 |
 
-편집 창에서는 OCR 글자를 드래그해 선택하고 복사할 수 있습니다. 우측 하단의 해상도·배율을 누르면 100% 원본 크기와 창 맞춤을 전환합니다.
+편집기에서 펜·형광펜·지우개·화살표·사각형·모자이크·자르기를 사용할 수 있습니다. OCR 글자를 드래그해 복사할 수도 있습니다. **저장**은 원본을 덮어쓰지 않고 `사진\Screenshots\Catchup`에 새 PNG를 만듭니다.
 
-- **설정** — 트레이 **우클릭 → `설정…`** 에서 감시 폴더, 로그인 시 실행, 선택적 무손실 WebP 절약(원본은 휴지통으로 이동), 배터리 절약, 업데이트를 바꿉니다.
+![화살표 표시를 추가한 간단 편집기](docs/images/editor.png)
 
-<img src="docs/images/settings.png" alt="Catchup 설정" width="460" />
+- **설정** — 트레이 아이콘 우클릭 → `설정…`에서 네 탭을 엽니다.
+  - **일반**: 로그인 시 실행, 갤러리·최근 스크린샷 붙여넣기 전역 단축키, 미니 팝업 모양, 업데이트 확인
+  - **폴더**: 감시 폴더, 날짜 폴더 정리 형식과 기존 파일 정리
+  - **이미지**: 클립보드 저장(기본 꺼짐), 선택형 무손실 WebP 변환(기본 꺼짐)과 기존 PNG 일괄 변환
+  - **검색**: OCR 색인 현황, 배터리 절약, 다섯 언어 팩 설치
 
-> 모든 처리(OCR · WebP)는 내 PC 안에서만 동작하며, 원본 파일을 영구 삭제하지 않습니다.
+![이미지 설정: WebP 변환과 클립보드 저장](docs/images/settings.png)
+
+> OCR과 이미지 편집은 PC 안에서 처리합니다. WebP는 전원 연결 시 픽셀 검증을 거쳐 변환하며, 원본 PNG는 기본적으로 휴지통으로 보냅니다. 설정에서 바로 삭제를 선택할 수도 있습니다.
 
 ---
 
 ## 개발
 
-- 설계 규칙 · IPC 계약: [`CLAUDE.md`](CLAUDE.md) · UI/디자인 규칙: [`DESIGN.md`](DESIGN.md)
+- 설계·IPC 계약: [`CLAUDE.md`](CLAUDE.md) · UI 규칙: [`DESIGN.md`](DESIGN.md)
 - 요구 환경: Rust 1.90+ (MSVC), Node.js 22+, WebView2 (Windows 11 기본 포함)
 
 ```text
-crates/core          도메인 모델, IPC DTO, 설정, 전원 정책 (OS 의존 없음)
-crates/watcher       폴더 감시, 디바운스, 쓰기 완료 판정
-crates/index         SQLite, 마이그레이션, FTS5 검색
-crates/imaging       이미지 정보, blake3 해시, WebP 썸네일·무손실 변환·픽셀 검증
-crates/ocr           OcrEngine 트레이트, Windows.Media.Ocr 구현
-crates/platform-win  전원, EcoQoS, 드래그, 클립보드, 자동 실행, 다이얼로그, 전역 단축키
-app/                 Tauri v2 앱 (트레이, 창 수명주기, 파이프라인, 스케줄러, 업데이터, IPC)
-ui/                  Svelte 5 + TypeScript + Tailwind CSS v4 (갤러리, 미니 팝업, 설정)
+crates/core          도메인 모델, IPC DTO, 설정, 전원 정책
+crates/watcher       폴더 감시와 파일 쓰기 완료 판정
+crates/index         SQLite 색인, FTS5 검색
+crates/imaging       썸네일과 무손실 WebP 변환·검증
+crates/ocr           OCR 인터페이스와 Windows 구현
+crates/platform-win  Windows 전원, 단축키, 클립보드, 파일 작업
+app/                 Tauri 앱, 트레이, 창, 스케줄러, 업데이터
+ui/                  Svelte 5 + TypeScript + Tailwind CSS v4
 ```
 
 ```powershell
@@ -61,19 +71,20 @@ ui/                  Svelte 5 + TypeScript + Tailwind CSS v4 (갤러리, 미니 
 cd ui; npm install; cd ..
 cargo install tauri-cli --version "~2.12" --locked
 
-# 실행 / 빌드
-cargo tauri dev          # Vite dev 서버 + 앱
-cargo tauri build        # NSIS 인스톨러
+# 개발 / 빌드
+cargo tauri dev
+cargo tauri build
 
-# 검사 / 테스트
+# 검사
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cd ui; npm run check; npm run lint; cd ..
 ```
 
-- **UI 단독 미리보기**: `cd ui; npm run dev` 후 `http://localhost:1420/?n=1000` (`?n=0` 빈 갤러리), `/popup.html`, `/settings.html` (Tauri 밖에서는 목 데이터가 IPC를 대신합니다).
-- **MSRV 참고**: `rust-version`이 `1.90`이라 Tauri `2.12.x`에 머뭅니다. `2.13+`는 Rust `1.92+`와 `Cargo.toml`의 `rust-version` 상향이 필요합니다.
+UI 미리보기는 `cd ui; npm run dev` 후 `http://localhost:1420/?n=1000`에서 확인합니다. `/popup.html?mode=compact`, `/popup.html?mode=thumbnail`, `/editor.html?id=1`, `/settings.html?tab=general|folders|image|search`, `/onboarding.html`도 열 수 있습니다. Tauri 밖에서는 목 데이터가 IPC를 대신합니다 (`?n=0`은 빈 갤러리).
+
+`rust-version`이 `1.90`이라 Tauri `2.12.x`를 사용합니다. Tauri `2.13+`로 올리려면 Rust와 `Cargo.toml`의 `rust-version`도 함께 올려야 합니다.
 
 ## License
 
