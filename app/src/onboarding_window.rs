@@ -25,6 +25,7 @@ pub fn open(app: &AppHandle) {
             .skip_taskbar(true)
             .shadow(true)
             .center()
+            .visible(false)
             .build();
     match built {
         Ok(win) => {
@@ -38,6 +39,7 @@ pub fn open(app: &AppHandle) {
                     crate::settings::mark_onboarding_done(&handle);
                 }
             });
+            let _ = win.show();
             let _ = win.set_focus();
         }
         Err(err) => tracing::error!(%err, "failed to create onboarding window"),

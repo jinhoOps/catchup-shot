@@ -24,6 +24,7 @@ pub fn open(app: &AppHandle) {
         .resizable(false)
         .shadow(true)
         .center()
+        .visible(false)
         .build();
     match built {
         Ok(win) => {
@@ -36,6 +37,7 @@ pub fn open(app: &AppHandle) {
                     hotkey.resume();
                 }
             });
+            let _ = win.show();
             let _ = win.set_focus();
         }
         Err(err) => tracing::error!(%err, "failed to create settings window"),
