@@ -1,0 +1,75 @@
+name: Release
+
+# v* 태그를 푸시하면 NSIS 설치 프로그램과 업데이터 파일(.sig, latest.json)을 만들어 초안(draft) 릴리스에 올립니다.
+# 초안을 확인하고 "Publish"해야 앱의 업데이터가 releases/latest/download/latest.json으로 새 버전을 봅니다.
+# 수동 실행(workflow_dispatch)은 앱 버전으로 태그 이름(v{version})을 정합니다.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check the tag matches the app version
+        id: version
+        shell: pwsh
+        run: |
+          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($meta.packages | Where-Object name -eq 'catchup').version
+          if (-not $version) { Write-Error 'Cannot read the catchup package version'; exit 1 }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            Write-Error "Tag $env:GITHUB_REF_NAME does not match the app version v$version (Cargo.toml [workspace.package] version)."
+            exit 1
+          }
+          Write-Host "Releasing v$version"
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
+
+      - name: Install UI dependencies
+        working-directory: ui
+        run: npm ci
+
+      # rust-version이 1.90이라 Tauri는 2.12.x에 머뭅니다(CLAUDE.md §3). CLI도 같은 줄로 맞춥니다.
+      # rust-cache가 ~/.cargo/bin을 캐시하므로 두 번째 실행부터는 다시 빌드하지 않습니다.
+      - name: Install tauri-cli
+        shell: pwsh
+        run: |
+          $installed = if (Get-Command cargo-tauri -ErrorAction SilentlyContinue) { cargo tauri --version } else { '' }
+          if ($installed -notmatch '^tauri-cli 2\.12\.') { cargo install tauri-cli --version '~2.12' --locked }
+          cargo tauri --version
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: app
+          tauriScript: cargo tauri
+          args: --bundles nsis
+          tagName: v${{ steps.version.outputs.version }}
+          releaseName: v${{ steps.version.outputs.version }}
+          releaseBody: "Catchup v${{ steps.version.outputs.version }}. Windows 10 22H2+ / 11 x64용 설치 프로그램은 아래 Assets의 `*-setup.exe`입니다."
+          releaseDraft: true
+          prerelease: false
+          includeUpdaterJson: true
+          updaterJsonPreferNsis: true

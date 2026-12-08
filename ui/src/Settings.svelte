@@ -21,6 +21,7 @@
   import { errorText, withFolder, withoutFolder } from "./lib/settings/folders";
   import Section, { type SectionMessage } from "./lib/settings/Section.svelte";
   import ToggleRow from "./lib/settings/ToggleRow.svelte";
+  import UpdateSection from "./lib/settings/UpdateSection.svelte";
   import { EVENTS, type Settings, type WatchFolder, type WebpStats } from "./lib/types";
 
   const t = ko.settings;
@@ -148,6 +149,18 @@
       powerMessage = error(err, t.saveFailed);
     } finally {
       batterySaverBusy = false;
+    }
+  }
+
+  /** 업데이트 섹션의 자동 확인 스위치. 실패하면 되돌리고 에러를 섹션에 넘깁니다. */
+  async function setAutoUpdateCheck(on: boolean) {
+    if (!settings) return;
+    settings.autoUpdateCheck = on;
+    try {
+      await save({ autoUpdateCheck: on });
+    } catch (err) {
+      if (settings) settings.autoUpdateCheck = !on;
+      throw err;
     }
   }
 
@@ -372,6 +385,13 @@
           onchange={setBatterySaver}
         />
       </Section>
+
+      <UpdateSection
+        {version}
+        autoCheck={settings?.autoUpdateCheck ?? false}
+        disabled={settings === null}
+        onautocheck={setAutoUpdateCheck}
+      />
     </div>
   </main>
 

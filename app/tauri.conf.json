@@ -32,6 +32,12 @@
     "targets": [
       "nsis"
     ],
+    "createUpdaterArtifacts": true,
+    "publisher": "Catchup contributors",
+    "copyright": "Copyright (c) 2026 Catchup contributors. MIT OR Apache-2.0",
+    "homepage": "https://github.com/jinhoOps/catchup-shot",
+    "shortDescription": "Catchup — 스크린샷 도우미",
+    "longDescription": "새 스크린샷을 알리고, 탐색기를 열지 않고 바로 끌어다 쓰고, 글자로 검색하는 Windows 트레이 앱",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -39,8 +45,29 @@
       "icons/icon.ico"
     ],
     "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "languages": [
+          "Korean",
+          "English"
+        ],
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "installer-hooks.nsh"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM5RDNBMEQxMzM2NzU4OTgKUldTWVdHY3owYURUT1NOVHhaeHViSFMveWdsaWZLSGt5dWErd29odmo3UFYxL3BKNm12d1pDYXEK",
+      "endpoints": [
+        "https://github.com/jinhoOps/catchup-shot/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }

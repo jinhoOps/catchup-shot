@@ -37,6 +37,8 @@ pub struct Settings {
     pub mini_popup: bool,
     /// 배터리 절약: 배터리·절전 모드일 때 OCR을 줄이거나 멈춥니다([`PowerPolicy`]). 끄면 항상 Normal.
     pub battery_saver: bool,
+    /// 시작할 때 새 버전이 있는지 확인합니다(24시간에 한 번까지). 끄면 설정 창의 "업데이트 확인"으로만 확인합니다.
+    pub auto_update_check: bool,
 }
 
 impl Default for Settings {
@@ -48,6 +50,7 @@ impl Default for Settings {
             webp_opt_in: false,
             mini_popup: true,
             battery_saver: true,
+            auto_update_check: true,
         }
     }
 }
@@ -167,6 +170,16 @@ pub struct WebpStatsDto {
     pub pending: u32,
 }
 
+/// 찾은 새 버전(`check_update`, `update:available`). `ui/src/lib/types.ts`의 `UpdateInfo`와 같은 모양입니다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInfoDto {
+    /// 새 버전(`"0.2.0"`, 앞의 `v` 없이).
+    pub version: String,
+    /// 릴리스 노트. 없으면 `None`.
+    pub notes: Option<String>,
+}
+
 /// 커서 페이지네이션 결과. `next_cursor`는 다음 요청에 넘길 마지막 항목의 id입니다.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -194,6 +207,8 @@ pub mod events {
     pub const SHOT_UPDATED: &str = "shot:updated";
     pub const SHOT_REMOVED: &str = "shot:removed";
     pub const INDEX_PROGRESS: &str = "index:progress";
+    /// 새 버전을 찾음. payload는 [`super::UpdateInfoDto`].
+    pub const UPDATE_AVAILABLE: &str = "update:available";
 }
 
 /// 경로를 DB 키로 쓸 수 있게 정규화합니다.
@@ -327,6 +342,29 @@ mod tests {
         assert_eq!(s.gallery_idle_destroy(), Duration::from_secs(300));
         assert!(!s.webp_opt_in);
         assert!(s.watch_folders.is_empty());
+        assert!(s.auto_update_check);
+    }
+
+    #[test]
+    fn auto_update_check_is_camel_case_and_defaults_on_for_old_files() {
+        // M6 이전 settings.json에는 이 필드가 없습니다.
+        let s: Settings = serde_json::from_str(r#"{"webpOptIn": false}"#).unwrap();
+        assert!(s.auto_update_check);
+        let s: Settings = serde_json::from_str(r#"{"autoUpdateCheck": false}"#).unwrap();
+        assert!(!s.auto_update_check);
+    }
+
+    #[test]
+    fn update_info_dto_uses_camel_case() {
+        let json = serde_json::to_value(UpdateInfoDto {
+            version: "0.2.0".into(),
+            notes: None,
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "version": "0.2.0", "notes": null })
+        );
     }
 
     #[test]

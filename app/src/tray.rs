@@ -22,7 +22,7 @@ use catchup_core::IndexProgress;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Wry};
 
 use crate::window;
 
@@ -31,6 +31,14 @@ const TOOLTIP_IDLE: &str = "Catchup";
 const MENU_OPEN: &str = "갤러리 열기";
 const MENU_SETTINGS: &str = "설정…";
 const MENU_QUIT: &str = "종료";
+
+/// 새 버전을 찾았을 때 메뉴에 넣는 항목.
+fn menu_update(version: &str) -> String {
+    format!("업데이트 설치 (v{version})")
+}
+/// "업데이트 설치" 항목을 넣는 자리(갤러리 열기, 설정… 다음).
+const UPDATE_POSITION: usize = 2;
+const UPDATE_ID: &str = "update";
 
 /// 새 스크린샷 상태의 툴팁. `count`는 마지막 [`acknowledge`] 뒤로 쌓인 수입니다.
 fn tooltip_new(count: u32) -> String {
@@ -436,6 +444,52 @@ fn paint(app: &AppHandle, generation: u64, look: Option<Look>, tooltip: Option<S
     }
 }
 
+/// 트레이 메뉴와, 새 버전을 찾았을 때만 들어가는 "업데이트 설치" 항목.
+struct TrayMenu {
+    menu: Menu<Wry>,
+    update: Mutex<Option<MenuItem<Wry>>>,
+}
+
+/// 메뉴에 "업데이트 설치 (v{version})"를 넣거나, 이미 있으면 글자만 바꿉니다.
+pub fn show_update(app: &AppHandle, version: &str) {
+    let Some(tray_menu) = app.try_state::<TrayMenu>() else {
+        return;
+    };
+    let text = menu_update(version);
+    let mut slot = tray_menu
+        .update
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let result = match slot.as_ref() {
+        Some(item) => item.set_text(&text),
+        None => MenuItem::with_id(app, UPDATE_ID, &text, true, None::<&str>).and_then(|item| {
+            tray_menu.menu.insert(&item, UPDATE_POSITION)?;
+            *slot = Some(item);
+            Ok(())
+        }),
+    };
+    if let Err(err) = result {
+        tracing::warn!(%err, "failed to add the update item to the tray menu");
+    }
+}
+
+/// 메뉴에서 "업데이트 설치"를 뺍니다(새 버전이 없을 때).
+pub fn hide_update(app: &AppHandle) {
+    let Some(tray_menu) = app.try_state::<TrayMenu>() else {
+        return;
+    };
+    let item = tray_menu
+        .update
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some(item) = item
+        && let Err(err) = tray_menu.menu.remove(&item)
+    {
+        tracing::warn!(%err, "failed to remove the update item from the tray menu");
+    }
+}
+
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", MENU_OPEN, true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", MENU_SETTINGS, true, None::<&str>)?;
@@ -458,6 +512,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => window::open(app),
             "settings" => crate::settings_window::open(app),
+            UPDATE_ID => crate::updater::install_from_tray(app),
             "quit" => {
                 tracing::info!("quit from tray menu");
                 app.exit(0);
@@ -475,6 +530,10 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             }
         })
         .build(app)?;
+    app.manage(TrayMenu {
+        menu,
+        update: Mutex::new(None),
+    });
 
     Ok(())
 }
@@ -508,6 +567,7 @@ mod tests {
         assert_eq!(tooltip_new(1), "Catchup — 새 스크린샷 1개");
         assert_eq!(tooltip_new(3), "Catchup — 새 스크린샷 3개");
         assert_eq!(tooltip_resting(), "Catchup — 쉬는 중");
+        assert_eq!(menu_update("0.2.0"), "업데이트 설치 (v0.2.0)");
     }
 
     #[test]

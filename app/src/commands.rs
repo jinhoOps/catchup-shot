@@ -5,7 +5,8 @@ use std::sync::{Arc, mpsc};
 
 use anyhow::Context;
 use catchup_core::{
-    Page, Settings, ShotDto, WatchFolderDto, WebpStatsDto, events, normalize_path, same_path,
+    Page, Settings, ShotDto, UpdateInfoDto, WatchFolderDto, WebpStatsDto, events, normalize_path,
+    same_path,
 };
 use catchup_index::{Cursor, Index, Shot};
 use catchup_platform_win::drag::DragOutcome;
@@ -15,7 +16,7 @@ use crate::drag_cache::DragCache;
 use crate::pipeline::{now_ms, to_dto};
 use crate::storage::Storage;
 use crate::webp_gate::ConversionGate;
-use crate::{settings, storage, tray, window};
+use crate::{settings, storage, tray, updater, window};
 
 /// 한 번에 돌려줄 수 있는 최대 개수.
 const MAX_LIMIT: u32 = 200;
@@ -248,9 +249,28 @@ pub fn hide_gallery(app: AppHandle) {
     window::hide(&app);
 }
 
+/// 지금 실행 중인 Catchup 버전(`0.1.0`).
 #[tauri::command]
-pub fn app_version(app: AppHandle) -> String {
+pub fn get_app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
+}
+
+/// 서버에 새 버전이 있는지 확인합니다(설정 창의 "업데이트 확인"). 없으면 `None`.
+#[tauri::command]
+pub async fn check_update(app: AppHandle) -> Result<Option<UpdateInfoDto>, String> {
+    updater::check(&app).await.map_err(readable)
+}
+
+/// 이미 찾아 둔 새 버전(시작할 때 자동 확인한 결과 등). 네트워크를 쓰지 않습니다.
+#[tauri::command]
+pub fn get_pending_update(app: AppHandle) -> Option<UpdateInfoDto> {
+    updater::pending(&app)
+}
+
+/// 새 버전을 내려받아 설치합니다. Windows에서는 설치 프로그램을 띄우고 앱이 끝나므로 성공하면 돌아오지 않습니다.
+#[tauri::command]
+pub async fn install_update(app: AppHandle) -> Result<(), String> {
+    updater::install(&app).await.map_err(readable)
 }
 
 /// 지금 설정.
