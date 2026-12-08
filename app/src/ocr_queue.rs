@@ -83,6 +83,8 @@ struct State {
     policy: PowerPolicy,
     stopped: bool,
     engine: Engine,
+    /// 새 OCR 언어 설치 등으로 엔진을 다시 만들어야 할 때마다 올립니다.
+    engine_gen: u64,
     /// 일하는 동안 들고 있는 엔진. 대기열이 쉬면 워커가 놓습니다([`State::idle`]).
     slot: Option<Arc<dyn OcrEngine>>,
     /// 아무도 집지 않은 대기 스크린샷이 있을 수 있음. 깨움마다 켜고, 집을 게 없으면 끕니다.
@@ -119,6 +121,7 @@ struct Shared {
     sink: Box<dyn OcrSink>,
     make_engine: MakeEngine,
     progress_every: Duration,
+    max_workers: usize,
     state: Mutex<State>,
     /// 깨움, 정책 변경, 멈춤, 엔진 사라짐을 알립니다. 모든 워커가 여기서 기다립니다.
     cv: Condvar,
@@ -180,9 +183,13 @@ impl Shared {
         Ok(Some(shot))
     }
 
-    /// 읽은 결과를 기록하고 진행률을 올립니다.
-    fn record(&self, st: &mut State, shot: &Shot, outcome: Outcome) {
+    /// 읽은 결과를 기록하고 진행률을 올립니다. 엔진 세대가 바뀌었으면(새 언어 설치 직후) 옛 결과를 버리고 다시 대기시킵니다.
+    fn record(&self, st: &mut State, shot: &Shot, outcome: Outcome, job_gen: u64) {
         st.in_flight.retain(|&id| id != shot.id);
+        if job_gen != st.engine_gen && matches!(outcome, Outcome::Read(_, _)) {
+            st.has_work = true;
+            return;
+        }
         let counted = match outcome {
             Outcome::Read(status, text) => {
                 match self.index.set_ocr(shot.id, status, text.as_deref()) {
@@ -289,6 +296,32 @@ impl OcrHandle {
         self.shared.settle(&mut st);
         self.shared.cv.notify_all();
     }
+
+    /// 새 OCR 언어 팩 설치 뒤 호출합니다. 기존 글자를 유지한 채 모든 스크린샷을 OCR 대기로 되돌리고
+    /// 엔진을 새로 만들어 다시 읽게 합니다.
+    pub fn reload_and_requeue(&self) -> anyhow::Result<u64> {
+        let count = requeue_keeping_text(&self.shared.index)?;
+        let (old_engine, respawn) = {
+            let mut st = self.shared.lock();
+            st.engine_gen = st.engine_gen.wrapping_add(1);
+            let old_engine = st.slot.take();
+            st.has_work = true;
+            let respawn = st.engine == Engine::Gone && !st.stopped;
+            if respawn {
+                st.engine = Engine::Starting;
+            } else {
+                self.shared.settle(&mut st);
+                self.shared.cv.notify_all();
+            }
+            (old_engine, respawn)
+        };
+        drop(old_engine);
+        if respawn {
+            spawn_workers(self.shared.clone())?;
+        }
+        tracing::info!(count, "OCR engine reloaded and shots requeued");
+        Ok(count)
+    }
 }
 
 /// 워커 스레드를 띄웁니다. 엔진은 첫 워커 스레드 안에서 만들고 다른 워커와 나눠 씁니다.
@@ -323,10 +356,12 @@ fn spawn_with(
         sink,
         make_engine,
         progress_every: options.progress_every,
+        max_workers: options.max_workers.max(1),
         state: Mutex::new(State {
             policy: options.policy,
             stopped: false,
             engine: Engine::Starting,
+            engine_gen: 0,
             slot: None,
             // 시작할 때 한 번 대기열을 확인합니다.
             has_work: true,
@@ -339,11 +374,17 @@ fn spawn_with(
     let handle = OcrHandle {
         shared: shared.clone(),
     };
-    let max_workers = options.max_workers.max(1);
+    spawn_workers(shared)?;
+    Ok(handle)
+}
+
+fn spawn_workers(shared: Arc<Shared>) -> anyhow::Result<()> {
+    let max_workers = shared.max_workers;
     thread::Builder::new()
         .name("catchup-ocr-0".into())
         .spawn(move || {
             init_thread();
+            let start_gen = shared.lock().engine_gen;
             // 쓸 수 있는지 알려고 처음 한 번 만듭니다. 일이 없으면 워커가 곧 놓습니다.
             let engine: Arc<dyn OcrEngine> = match (shared.make_engine)() {
                 Ok(engine) => Arc::from(engine),
@@ -359,7 +400,9 @@ fn spawn_with(
             {
                 let mut st = shared.lock();
                 st.engine = Engine::Ready;
-                st.slot = Some(engine);
+                if st.engine_gen == start_gen {
+                    st.slot = Some(engine);
+                }
                 // 멈춘 채로 시작했으면 여기서 처음 "쉬는 중"을 정합니다.
                 shared.settle(&mut st);
             }
@@ -381,7 +424,7 @@ fn spawn_with(
             Worker { k: 0, shared }.run();
         })
         .context("OCR 스레드를 시작할 수 없습니다")?;
-    Ok(handle)
+    Ok(())
 }
 
 /// 워커 스레드 초기화: 전력 효율 모드(EcoQoS)를 겁니다(CLAUDE.md §4-2).
@@ -454,17 +497,18 @@ impl Worker {
                     }
                     Err(err) => {
                         log_unavailable(&err);
-                        shared.record(&mut st, &shot, Outcome::EngineGone);
+                        shared.record(&mut st, &shot, Outcome::EngineGone, 0);
                         shared.settle(&mut st);
                         continue;
                     }
                 },
             };
+            let job_gen = st.engine_gen;
             drop(st);
             let outcome = read(&shared.index, &*engine, &shot);
             drop(engine);
             st = shared.lock();
-            shared.record(&mut st, &shot, outcome);
+            shared.record(&mut st, &shot, outcome, job_gen);
             shared.settle(&mut st);
 
             // Throttle: 한 장마다 쉽니다. 정책이 바뀌거나 멈추면 바로 깹니다.
@@ -505,10 +549,10 @@ fn read(index: &Index, engine: &dyn OcrEngine, shot: &Shot) -> Outcome {
         Ok(text) => Outcome::Read(OcrStatus::Done, Some(text)),
         Err(OcrError::Unsupported | OcrError::NoLanguage) => Outcome::EngineGone,
         Err(err) => {
-            // 에러 문구에는 읽은 텍스트가 들어가지 않습니다.
+            // 에러 문구에는 읽은 텍스트가 들어가지 않습니다. 새 읽기가 실패해도 기존 검색용 글자는 유지합니다.
             tracing::warn!(id = shot.id, %err, "OCR failed");
             tracing::debug!(id = shot.id, path = %path.display(), "OCR failed for this file");
-            Outcome::Read(OcrStatus::Failed, None)
+            Outcome::Read(OcrStatus::Failed, shot.ocr_text.clone())
         }
     }
 }
@@ -519,6 +563,28 @@ fn recognize(engine: &dyn OcrEngine, path: &Path) -> catchup_ocr::Result<String>
         return Err(OcrError::Image("파일이 없습니다".into()));
     }
     engine.recognize(path)
+}
+
+/// 모든 스크린샷의 기존 `ocr_text`를 유지한 채 OCR 대기 상태로 되돌립니다.
+/// 새 OCR 언어 팩을 설치한 뒤 다시 읽는 동안에도 기존 텍스트 검색이 계속 동작하게 합니다.
+pub fn requeue_keeping_text(index: &Index) -> anyhow::Result<u64> {
+    let mut cursor = None;
+    let mut count: u64 = 0;
+    loop {
+        let page = index.list_shots(cursor, 500)?;
+        for shot in &page.items {
+            if shot.ocr_status != OcrStatus::Pending
+                && index.set_ocr(shot.id, OcrStatus::Pending, shot.ocr_text.as_deref())?
+            {
+                count += 1;
+            }
+        }
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    Ok(count)
 }
 
 /// 디버그 빌드 전용: 환경 변수 `CATCHUP_REQUEUE_OCR`가 있으면 색인의 모든 스크린샷을 OCR 대기로 되돌립니다.
@@ -1316,5 +1382,120 @@ mod tests {
         eventually(|| rec.resting() == vec![true]);
         h.stop();
         eventually(|| rec.resting() == vec![true, false]);
+    }
+
+    #[test]
+    fn reload_and_requeue_keeps_old_text_until_new_read_succeeds_and_respects_power_policy() {
+        let fx = Fixture::new();
+        let shot = fx.add("a.png", 1);
+        fx.index
+            .set_ocr(shot.id, OcrStatus::Done, Some("기존 한국어 텍스트"))
+            .unwrap();
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        let rec = Recorder::default();
+        let h = spawn_with(
+            fx.index.clone(),
+            Box::new(rec.clone()),
+            Box::new(move || {
+                let n = calls_ref.fetch_add(1, Ordering::SeqCst);
+                let mut e = FakeEngine::with_delay(80);
+                if n >= 1 {
+                    // 두 번째(재생성) 엔진은 새 텍스트를 읽는 것처럼 동작합니다.
+                    e.delay = Duration::from_millis(20);
+                }
+                Ok(Box::new(e) as Box<dyn OcrEngine>)
+            }),
+            Options {
+                policy: PowerPolicy::Paused,
+                progress_every: Duration::ZERO,
+                max_workers: 1,
+            },
+        )
+        .unwrap();
+
+        // 처음에는 대기 중이라 아무것도 돌지 않고 기존 텍스트가 검색됩니다.
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(fx.index.search("기존 한국어", 10).unwrap().len(), 1);
+
+        // Paused 상태에서 reload_and_requeue -> 상태는 Pending이지만 기존 텍스트와 검색은 유지, 워커는 여전히 대기.
+        assert_eq!(h.reload_and_requeue().unwrap(), 1);
+        assert_eq!(
+            fx.status(&shot),
+            (OcrStatus::Pending, Some("기존 한국어 텍스트".into()))
+        );
+        assert_eq!(fx.index.search("기존 한국어", 10).unwrap().len(), 1);
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(fx.status(&shot).0, OcrStatus::Pending);
+
+        // AC(Normal)로 풀리면 새로 만든 엔진으로 다시 읽어 새 텍스트로 바뀝니다.
+        h.set_policy(PowerPolicy::Normal);
+        eventually(|| fx.status(&shot).0 == OcrStatus::Done);
+        eventually(|| rec.last() == Some((1, 1)));
+        assert_eq!(fx.status(&shot).1.as_deref(), Some("text of a.png"));
+        assert!(calls.load(Ordering::SeqCst) >= 2);
+        h.stop();
+    }
+
+    #[test]
+    fn requeued_failure_keeps_old_text_searchable() {
+        let fx = Fixture::new();
+        let shot = fx.add("broken.png", 1);
+        fx.index
+            .set_ocr(shot.id, OcrStatus::Done, Some("보존할 기존 글자"))
+            .unwrap();
+        assert_eq!(requeue_keeping_text(&fx.index).unwrap(), 1);
+        assert_eq!(
+            fx.status(&shot),
+            (OcrStatus::Pending, Some("보존할 기존 글자".into()))
+        );
+
+        let engine = FakeEngine::default();
+        engine.broken.lock().unwrap().insert("broken.png".into());
+        let rec = Recorder::default();
+        let h = fx.spawn_one(&engine, &rec);
+        eventually(|| rec.last() == Some((1, 1)));
+        h.stop();
+
+        assert_eq!(
+            fx.status(&shot),
+            (OcrStatus::Failed, Some("보존할 기존 글자".into()))
+        );
+        assert_eq!(fx.index.search("보존할 기존", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn reload_recovers_after_initial_no_language() {
+        let fx = Fixture::new();
+        let shot = fx.add("a.png", 1);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_ref = attempts.clone();
+        let rec = Recorder::default();
+        let h = spawn_with(
+            fx.index.clone(),
+            Box::new(rec.clone()),
+            Box::new(move || {
+                if attempts_ref.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Err(OcrError::NoLanguage)
+                } else {
+                    Ok(Box::new(FakeEngine::default()) as Box<dyn OcrEngine>)
+                }
+            }),
+            Options {
+                policy: PowerPolicy::Normal,
+                progress_every: Duration::ZERO,
+                max_workers: 1,
+            },
+        )
+        .unwrap();
+        eventually(|| attempts.load(Ordering::SeqCst) == 1);
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(fx.status(&shot).0, OcrStatus::Pending);
+
+        // 언어 팩 설치 뒤 재시도하면 워커를 다시 띄워 읽습니다.
+        h.reload_and_requeue().unwrap();
+        eventually(|| fx.status(&shot).0 == OcrStatus::Done);
+        h.stop();
     }
 }

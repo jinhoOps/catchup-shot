@@ -5,8 +5,8 @@ use std::sync::{Arc, mpsc};
 
 use anyhow::Context;
 use catchup_core::{
-    Page, Settings, ShotDto, UpdateInfoDto, WatchFolderDto, WebpStatsDto, events, normalize_path,
-    same_path,
+    OcrLanguageDto, Page, Settings, ShotDto, UpdateInfoDto, WatchFolderDto, WebpStatsDto, events,
+    normalize_path, same_path,
 };
 use catchup_index::{Cursor, Index, Shot};
 use catchup_platform_win::drag::DragOutcome;
@@ -14,6 +14,8 @@ use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
 use crate::drag_cache::DragCache;
 use crate::hotkey::HotkeyManager;
+use crate::ocr_languages::{self, InstallOutcome, OcrInstallLock};
+use crate::ocr_queue::OcrHandle;
 use crate::pipeline::{now_ms, to_dto};
 use crate::storage::Storage;
 use crate::webp_gate::ConversionGate;
@@ -286,6 +288,61 @@ pub async fn set_settings(app: AppHandle, settings: Settings) -> Result<Settings
     settings::update(&app, settings).map_err(readable)
 }
 
+/// 온보딩에서 허용하는 유일한 외부 링크.
+pub const ALLOWED_REPO_URL: &str = "https://github.com/jinhoOps/catchup-shot";
+
+fn validate_open_url(url: &str) -> anyhow::Result<&'static str> {
+    anyhow::ensure!(url == ALLOWED_REPO_URL, "허용되지 않은 주소예요");
+    Ok(ALLOWED_REPO_URL)
+}
+
+/// 허용된 프로젝트 저장소 링크만 기본 브라우저로 엽니다.
+#[tauri::command]
+pub async fn open_url(url: String) -> Result<(), String> {
+    let allowed = validate_open_url(&url).map_err(readable)?;
+    tauri::async_runtime::spawn_blocking(move || catchup_platform_win::shell::open_url(allowed))
+        .await
+        .map_err(|e| readable(e.into()))?
+        .map_err(|e| readable(anyhow::Error::new(e).context("링크를 열지 못했어요")))
+}
+
+/// 설정 창 고급 섹션에 보여 줄 OCR 언어 설치 여부.
+#[tauri::command]
+pub async fn get_ocr_languages() -> Result<Vec<OcrLanguageDto>, String> {
+    tauri::async_runtime::spawn_blocking(ocr_languages::list)
+        .await
+        .map_err(|e| readable(e.into()))?
+        .map_err(readable)
+}
+
+/// 부족한 OCR 언어 팩을 관리자 권한으로 설치하고, 성공하면 기존 스크린샷을 다시 읽게 합니다.
+/// 사용자가 UAC 창에서 취소하면 오류 없이 돌아옵니다.
+#[tauri::command]
+pub async fn install_ocr_language(
+    ocr: State<'_, OcrHandle>,
+    lock: State<'_, OcrInstallLock>,
+    tag: String,
+) -> Result<(), String> {
+    let guard = lock.try_acquire().map_err(readable)?;
+    let tag_for_install = tag.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        ocr_languages::install_with(&tag_for_install, catchup_platform_win::shell::run_elevated)
+    })
+    .await
+    .map_err(|e| readable(e.into()))?
+    .map_err(readable)?;
+
+    if outcome == InstallOutcome::Installed {
+        let ocr = ocr.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || ocr.reload_and_requeue())
+            .await
+            .map_err(|e| readable(e.into()))?
+            .map_err(readable)?;
+    }
+    Ok(())
+}
+
 /// 시작 시(또는 재등록 시) 전역 단축키 등록 오류. 정상이면 `None`.
 #[tauri::command]
 pub fn get_hotkey_error(hotkey: State<'_, HotkeyManager>) -> Option<String> {
@@ -495,5 +552,24 @@ Thank you",
         let index = Index::open_in_memory().unwrap();
         let err = list_shots_inner(&index, Some(42), 10).unwrap_err();
         assert!(err.to_string().contains("처음부터"));
+    }
+
+    #[test]
+    fn open_url_allows_only_the_project_repo() {
+        assert_eq!(
+            validate_open_url("https://github.com/jinhoOps/catchup-shot").unwrap(),
+            ALLOWED_REPO_URL
+        );
+        for bad in [
+            "",
+            "http://github.com/jinhoOps/catchup-shot",
+            "https://github.com/jinhoOps/catchup-shot/",
+            "https://github.com/jinhoOps/catchup-shot?x=1",
+            "https://github.com/other/repo",
+            "https://example.com",
+            "file:///C:/Windows/System32/calc.exe",
+        ] {
+            assert!(validate_open_url(bad).is_err(), "{bad:?}");
+        }
     }
 }

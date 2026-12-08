@@ -5,7 +5,9 @@ mod clipboard_capture;
 mod commands;
 mod drag_cache;
 mod hotkey;
+mod ocr_languages;
 mod ocr_queue;
+mod onboarding_window;
 mod pipeline;
 mod popup;
 mod scheduler;
@@ -36,6 +38,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(window::GalleryState::default())
         .manage(tray::TrayState::default())
+        .manage(ocr_languages::OcrInstallLock::default())
         .invoke_handler(tauri::generate_handler![
             commands::list_shots,
             commands::search,
@@ -44,10 +47,13 @@ fn main() {
             commands::reveal,
             commands::hide_gallery,
             commands::open_settings,
+            commands::open_url,
             commands::get_settings,
             commands::set_settings,
             commands::get_hotkey_error,
             commands::set_hotkey_suspended,
+            commands::get_ocr_languages,
+            commands::install_ocr_language,
             commands::get_watch_folders,
             commands::pick_folder,
             commands::get_launch_at_login,
@@ -76,6 +82,7 @@ fn main() {
             let webp_opt_in = settings.webp_opt_in;
             let auto_update_check = settings.auto_update_check;
             let clipboard_capture = settings.clipboard_capture;
+            let onboarding_done = settings.onboarding_done;
             app.manage(settings::SettingsState::new(settings));
             app.manage(hotkey::start(handle, &gallery_hotkey));
             // 전원 정책은 OCR 워커보다 먼저 정합니다(워커 수가 정책을 따름).
@@ -135,6 +142,9 @@ fn main() {
             app.manage(updater::UpdaterState::new(&storage.settings_path));
             app.manage(storage);
             tray::build(handle)?;
+            if !onboarding_done {
+                onboarding_window::open(handle);
+            }
             updater::check_on_startup(handle, auto_update_check);
             tracing::info!("{} started (tray only)", catchup_core::APP_NAME);
             Ok(())

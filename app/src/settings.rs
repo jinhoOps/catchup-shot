@@ -100,6 +100,20 @@ pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Setting
     Ok(settings)
 }
 
+/// 첫 실행 온보딩을 닫았거나 마쳤을 때 `onboarding_done = true`를 저장합니다.
+pub fn mark_onboarding_done(app: &AppHandle) {
+    let state = app.state::<SettingsState>();
+    let storage = app.state::<Storage>();
+    let mut guard = state.0.write().unwrap_or_else(PoisonError::into_inner);
+    if guard.onboarding_done {
+        return;
+    }
+    guard.onboarding_done = true;
+    if let Err(err) = save(&storage.settings_path, &guard) {
+        tracing::warn!("cannot persist onboarding_done: {err:#}");
+    }
+}
+
 /// `settings.json`을 읽습니다.
 ///
 /// 파일이 없으면 기본값을 씁니다. 읽을 수 없거나 내용이 깨졌으면 경고를 남기고 파일을
