@@ -76,7 +76,7 @@ cargo tauri build
 main에서 컴파일만 해서 데워 두고(의존성 변경 시·주 2회), 태그 실행은 그 캐시를 복원만 합니다. 초안을 Publish해야 업데이터가
 `releases/latest/download/latest.json`에서 새 버전을 봅니다. 서명 키는 GitHub Secrets
 `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`에만 있고, 레포에는 공개 키만 둡니다.
-업데이트 확인은 시작할 때 하루 한 번(`autoUpdateCheck`, 기록은 앱 데이터의 `update-check.json`)입니다.
+업데이트 확인은 앱을 실행할 때마다 한 번(`autoUpdateCheck`)이고, 새 버전이 있으면 릴리스 빌드는 바로 내려받아 설치합니다(디버그 빌드는 알리기만 함).
 
 작업을 끝냈다고 보고하기 전에 위 테스트·린트 명령을 직접 실행하고 결과를 확인합니다. 실행하지 못했다면 못 했다고 말합니다.
 

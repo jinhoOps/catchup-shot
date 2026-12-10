@@ -168,7 +168,7 @@ fn main() {
             }
             app.manage(clip);
             app.manage(pipeline);
-            app.manage(updater::UpdaterState::new(&storage.settings_path));
+            app.manage(updater::UpdaterState::default());
             app.manage(storage);
             tray::build(handle)?;
             if !onboarding_done {
