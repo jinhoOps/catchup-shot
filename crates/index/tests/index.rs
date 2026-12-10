@@ -172,6 +172,32 @@ fn korean_search_fts_and_like() {
 }
 
 #[test]
+fn fuzzy_search_finds_ocr_misreads_after_exact_results() {
+    let index = Index::open_in_memory().unwrap();
+    // 만화 컷 OCR 결과: "무량공처"를 "무랑공서"로 읽음
+    let misread = add_with_text(&index, "C:/s/manga.png", 300, "'무랑공서");
+    let exact = add_with_text(&index, "C:/s/exact.png", 100, "무량공처 설명");
+    let spaced = add_with_text(&index, "C:/s/spaced.png", 200, "무량 공처");
+    add_with_text(&index, "C:/s/other.png", 400, "무료 배송 처리");
+
+    // 정확한 결과가 먼저, 근사 결과는 가까운 순(띄어쓰기만 다름 → 비슷한 자모 둘)
+    assert_eq!(
+        ids(&index.search("무량공처", 10).unwrap()),
+        vec![exact.id, spaced.id, misread.id]
+    );
+    // 정확한 결과로 다 찼으면 근사 검색을 하지 않습니다.
+    assert_eq!(ids(&index.search("무량공처", 1).unwrap()), vec![exact.id]);
+    // 2음절 이하는 근사 검색 없음
+    assert!(
+        index
+            .search("무랑", 10)
+            .unwrap()
+            .iter()
+            .all(|s| s.id != exact.id)
+    );
+}
+
+#[test]
 fn fts_results_are_ranked_by_relevance_then_newest() {
     let index = Index::open_in_memory().unwrap();
     // 한 번만 나오고 긴 글 < 여러 번 나오는 짧은 글. 시간 순서와 반대로 둡니다.

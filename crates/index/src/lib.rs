@@ -6,10 +6,12 @@
 mod model;
 mod webp;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use catchup_core::fuzzy::FuzzyQuery;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use rusqlite_migration::{M, Migrations};
@@ -322,11 +324,26 @@ impl Index {
     ///
     /// 앞뒤 공백을 뺀 질의가 3글자 이상이면 FTS5 구문(phrase) 검색으로 관련도(`bm25`)순, 같은 점수끼리는
     /// 최신순입니다(DESIGN.md §6-2). 1–2글자면 `LIKE` 부분 일치로 최신순, 비어 있으면 빈 결과입니다. 질의의 특수문자는 모두 이스케이프하므로 문법 오류가 나지 않습니다.
+    ///
+    /// 정확한 결과가 `limit`보다 적고 질의에 한글이 3음절 이상이면, OCR이 비슷한 자모를 잘못 읽은 스크린샷을
+    /// 근사 검색([`catchup_core::fuzzy`])으로 찾아 뒤에 붙입니다(가까운 순, 같으면 최신순).
     pub fn search(&self, query: &str, limit: u32) -> Result<Vec<Shot>> {
         let q = query.trim();
         if q.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
+        let mut shots = self.search_exact(q, limit)?;
+        let room = (limit as usize).saturating_sub(shots.len());
+        if room > 0
+            && let Some(fuzzy) = FuzzyQuery::new(q)
+        {
+            let found = self.search_fuzzy(&fuzzy, &shots, room)?;
+            shots.extend(found);
+        }
+        Ok(shots)
+    }
+
+    fn search_exact(&self, q: &str, limit: u32) -> Result<Vec<Shot>> {
         let conn = self.conn();
         let shots = if q.chars().count() >= FTS_MIN_CHARS {
             // bm25()는 작을수록 관련도가 높습니다. 같은 점수면 최신순.
@@ -351,6 +368,41 @@ impl Index {
                 .collect::<rusqlite::Result<_>>()?
         };
         Ok(shots)
+    }
+
+    /// 숨기지 않은 모든 OCR 텍스트를 훑어 근사 일치를 찾습니다. `exclude`에 있는 행(정확한 결과)은 뺍니다.
+    fn search_fuzzy(&self, fuzzy: &FuzzyQuery, exclude: &[Shot], room: usize) -> Result<Vec<Shot>> {
+        let exclude: HashSet<i64> = exclude.iter().map(|s| s.id).collect();
+        let conn = self.conn();
+        let mut hits: Vec<(u32, i64)> = Vec::new();
+        {
+            // 최신순으로 읽으므로 같은 비용끼리는 안정 정렬로 최신순이 유지됩니다.
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, ocr_text FROM shots
+                 WHERE hidden = 0 AND ocr_text IS NOT NULL AND ocr_text <> ''
+                 ORDER BY created_at DESC, id DESC",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let id: i64 = row.get(0)?;
+                if exclude.contains(&id) {
+                    continue;
+                }
+                let Ok(text) = row.get_ref(1)?.as_str() else {
+                    continue;
+                };
+                if let Some(cost) = fuzzy.best_cost(text) {
+                    hits.push((cost, id));
+                }
+            }
+        }
+        hits.sort_by_key(|&(cost, _)| cost);
+        let mut stmt =
+            conn.prepare_cached(&format!("SELECT {SHOT_COLUMNS} FROM shots WHERE id = ?1"))?;
+        hits.into_iter()
+            .take(room)
+            .map(|(_, id)| Ok(stmt.query_row([id], shot_from_row)?))
+            .collect()
     }
 }
 

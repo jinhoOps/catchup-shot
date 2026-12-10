@@ -85,10 +85,12 @@ fn search_inner(index: &Index, query: &str, limit: u32) -> anyhow::Result<Vec<Sh
     Ok(shots
         .iter()
         .map(|shot| ShotDto {
-            snippet: shot
-                .ocr_text
-                .as_deref()
-                .and_then(|text| catchup_core::snippet(text, query, SNIPPET_CHARS)),
+            snippet: shot.ocr_text.as_deref().and_then(|text| {
+                catchup_core::snippet(text, query, SNIPPET_CHARS).or_else(|| {
+                    // 근사 검색으로 찾은 결과는 OCR이 읽은 그대로(예: "무랑공서")를 보여 줍니다.
+                    catchup_core::fuzzy::fuzzy_snippet(text, query, SNIPPET_CHARS)
+                })
+            }),
             ..to_dto(shot)
         })
         .collect())

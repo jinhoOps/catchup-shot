@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 mod date_folder;
+pub mod fuzzy;
 mod power;
 pub use date_folder::{
     DEFAULT_DATE_FOLDER_FORMAT, format_date_subpath, validate_date_folder_format,
@@ -177,21 +178,27 @@ pub fn snippet(text: &str, query: &str, max_chars: usize) -> Option<String> {
     text.split(['\n', '\r']).find_map(|line| {
         let chars: Vec<char> = line.trim().chars().collect();
         let (start, len) = find_folded(&chars, &needle)?;
-        let room = max_chars.saturating_sub(len);
-        let mut from = start.saturating_sub(room / 3);
-        let to = (from + max_chars.max(len)).min(chars.len());
-        // 줄 끝에 닿았으면 남는 칸만큼 앞 문맥을 더 보여 줍니다.
-        from = from.min(to.saturating_sub(max_chars.max(len)));
-        let mut out = String::new();
-        if from > 0 {
-            out.push('…');
-        }
-        out.extend(&chars[from..to]);
-        if to < chars.len() {
-            out.push('…');
-        }
-        Some(out)
+        Some(cut_around(&chars, start, len, max_chars))
     })
+}
+
+/// 줄 `chars`에서 `start`부터 `len`글자인 일치 부분을 둘러싼 약 `max_chars`글자를 잘라 냅니다.
+/// 잘린 쪽에는 `…`를 붙이고, 남는 글자의 1/3 정도만 앞 문맥으로 씁니다([`snippet`]).
+pub(crate) fn cut_around(chars: &[char], start: usize, len: usize, max_chars: usize) -> String {
+    let room = max_chars.saturating_sub(len);
+    let mut from = start.saturating_sub(room / 3);
+    let to = (from + max_chars.max(len)).min(chars.len());
+    // 줄 끝에 닿았으면 남는 칸만큼 앞 문맥을 더 보여 줍니다.
+    from = from.min(to.saturating_sub(max_chars.max(len)));
+    let mut out = String::new();
+    if from > 0 {
+        out.push('…');
+    }
+    out.extend(&chars[from..to]);
+    if to < chars.len() {
+        out.push('…');
+    }
+    out
 }
 
 /// `hay`에서 소문자로 바꾼 `needle`과 같은 첫 구간의 (시작, 길이)를 원래 글자 단위로 찾습니다.
