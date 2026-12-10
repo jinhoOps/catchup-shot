@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "shots": "node ../tools/readme-shots.mjs"
   },
   "dependencies": {
     "@fontsource/fredoka": "^5.3.1",

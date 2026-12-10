@@ -46,8 +46,10 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export function searchMock(
   shots: ShotDto[],
   params: URLSearchParams,
+  /** k번째 항목의 OCR 줄을 바꿉니다(?demo=1). */
+  lines: (k: number) => string[] = linesFor,
 ): Record<string, (args: unknown) => unknown> {
-  const text = new Map<number, string[]>(shots.map((s, k) => [s.id, linesFor(k)]));
+  const text = new Map<number, string[]>(shots.map((s, k) => [s.id, lines(k)]));
   /** OCR을 마친 항목 */
   const read = new Set<number>(shots.map((s) => s.id));
   const fail = params.get("searchfail") === "1";

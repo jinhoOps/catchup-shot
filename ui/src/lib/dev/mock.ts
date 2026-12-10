@@ -5,6 +5,7 @@
 //            ?update=1  새 버전(v0.2.0)을 찾은 상태로 시작    ?update=fail  업데이트 확인이 에러를 냄
 //            ?hotkey=conflict  단축키 충돌    ?clipboard=1  클립보드 캡처 켜짐
 //            ?ocrfail=1  OCR 언어 설치 실패    ?ocrcancel=1  OCR 언어 설치 UAC 취소
+//   ?demo=1  README 이미지용: 실제 화면 같은 썸네일·OCR 글자(dev/showcase.ts), 스켈레톤 없음
 // 미니 팝업(popup.html) 전용:
 // 검색: ?ocr=1  가짜 OCR 진행(index:progress) 약 20초    ?searchfail=1  search가 에러를 냄 (search/mock.ts)
 //   ?thumb=late  최신 항목의 썸네일이 1.2초 뒤에 shot:updated로 옴    ?live=5  5초마다 새 스크린샷(shot:new)
@@ -12,6 +13,8 @@ import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { searchMock } from "../search/mock";
 import { settingsMock } from "../settings/mock";
+import { sceneAt, scenePng, sceneThumb } from "./showcase";
+import { version as APP_VERSION } from "../../../package.json";
 import { EVENTS, type OcrLine, type Page, type ShotDto } from "../types";
 
 const HOUR = 3_600_000;
@@ -79,6 +82,7 @@ async function samplePngBuffer(id: number): Promise<ArrayBuffer> {
 export function installMock(params: URLSearchParams) {
   const n = Number(params.get("n") ?? 40);
   const fail = params.get("fail") === "1";
+  const demo = params.get("demo") === "1";
   const now = Date.now();
   const shots: ShotDto[] = Array.from({ length: n }, (_, k) => {
     const id = n - k;
@@ -88,10 +92,10 @@ export function installMock(params: URLSearchParams) {
       path: `C:/Users/me/Pictures/Screenshots/스크린샷 ${id}.png`,
       fileName: `스크린샷 ${id}.png`,
       createdAt,
-      width: k % 4 === 0 ? 2560 : 1920,
-      height: k % 4 === 0 ? 1440 : 1080,
+      width: demo ? sceneAt(k).width : k % 4 === 0 ? 2560 : 1920,
+      height: demo ? sceneAt(k).height : k % 4 === 0 ? 1440 : 1080,
       format: "png",
-      thumbPath: k === 1 ? null : thumb(id), // 하나는 스켈레톤 상태
+      thumbPath: demo ? sceneThumb(sceneAt(k)) : k === 1 ? null : thumb(id), // 하나는 스켈레톤 상태
       usedAt: null,
       isNew: k < 3,
       snippet: null,
@@ -109,7 +113,7 @@ export function installMock(params: URLSearchParams) {
 
   // 설정 창 커맨드(get/set_settings, 폴더, 자동 실행)는 settings/mock.ts에 있습니다.
   const settingsCmds = settingsMock(params);
-  const searchCmds = searchMock(shots, params);
+  const searchCmds = searchMock(shots, params, demo ? (k) => sceneAt(k).lines : undefined);
 
   mockIPC(
     async (cmd, args) => {
@@ -146,6 +150,7 @@ export function installMock(params: URLSearchParams) {
       }
       if (cmd === "get_shot_image") {
         const { id } = args as { id: number };
+        if (demo) return scenePng(sceneAt(Math.max(0, shots.findIndex((s) => s.id === id))));
         return samplePngBuffer(id);
       }
       if (cmd === "save_edited_image") {
@@ -197,7 +202,7 @@ export function installMock(params: URLSearchParams) {
         console.info("[mock] hide_gallery");
         return null;
       }
-      if (cmd === "get_app_version") return "0.0.0-dev";
+      if (cmd === "get_app_version") return demo ? APP_VERSION : "0.0.0-dev";
       return null;
     },
     { shouldMockEvents: true },
