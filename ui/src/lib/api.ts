@@ -39,8 +39,22 @@ export const openEditor = (id: number) => invoke<void>("open_editor", { id });
 /** 편집 창에서 스크린샷 한 건의 메타데이터를 가져옵니다. */
 export const getShot = (id: number) => invoke<ShotDto>("get_shot", { id });
 
+/**
+ * raw IPC 응답을 바이트로 맞춥니다. 보통은 `ArrayBuffer`지만, WebView에서 IPC `fetch`가 한 번이라도
+ * 실패하면 Tauri가 그 창을 `postMessage`로 전환하고 이후 raw 응답을 숫자 배열로 돌려줍니다.
+ */
+export function ipcBytes(value: unknown): Uint8Array<ArrayBuffer> {
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) {
+    return Uint8Array.from(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+  }
+  if (Array.isArray(value)) return Uint8Array.from(value as number[]);
+  throw new Error("unexpected binary IPC payload");
+}
+
 /** 편집 창에서 원본 이미지 바이트를 가져옵니다. */
-export const getShotImage = (id: number) => invoke<ArrayBuffer>("get_shot_image", { id });
+export const getShotImage = (id: number) =>
+  invoke<unknown>("get_shot_image", { id }).then(ipcBytes);
 
 /** 편집한 PNG를 Catchup 폴더에 새 파일로 저장하고 파일 이름을 돌려줍니다. */
 export const saveEditedImage = (pngBytes: ArrayBuffer | Uint8Array) =>

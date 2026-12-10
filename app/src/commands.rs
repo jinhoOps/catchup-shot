@@ -473,18 +473,32 @@ pub async fn recognize_shot_text(
         .collect())
 }
 
+/// 편집 창이 보낸 PNG 바이트를 꺼냅니다.
+///
+/// 보통은 raw 본문으로 오지만, WebView에서 IPC 사용자 프로토콜(`fetch`)이 한 번이라도 실패하면
+/// Tauri가 그 창을 `postMessage`로 전환하고 바이트를 JSON 숫자 배열로 보냅니다. 두 형태 모두 받습니다.
 fn extract_raw_png_body(body: &tauri::ipc::InvokeBody) -> anyhow::Result<Vec<u8>> {
-    match body {
-        tauri::ipc::InvokeBody::Raw(bytes) => {
-            anyhow::ensure!(!bytes.is_empty(), "이미지 데이터가 비어 있어요");
+    let bytes = match body {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
+        tauri::ipc::InvokeBody::Json(serde_json::Value::Array(items)) => {
             anyhow::ensure!(
-                bytes.len() <= MAX_EDITED_PNG_BYTES,
+                items.len() <= MAX_EDITED_PNG_BYTES,
                 "이미지 파일이 너무 큽니다"
             );
-            Ok(bytes.clone())
+            items
+                .iter()
+                .map(|v| v.as_u64().and_then(|n| u8::try_from(n).ok()))
+                .collect::<Option<Vec<u8>>>()
+                .ok_or_else(|| anyhow::anyhow!("이미지 데이터 형식이 올바르지 않아요"))?
         }
         tauri::ipc::InvokeBody::Json(_) => anyhow::bail!("이미지 데이터 형식이 올바르지 않아요"),
-    }
+    };
+    anyhow::ensure!(!bytes.is_empty(), "이미지 데이터가 비어 있어요");
+    anyhow::ensure!(
+        bytes.len() <= MAX_EDITED_PNG_BYTES,
+        "이미지 파일이 너무 큽니다"
+    );
+    Ok(bytes)
 }
 
 fn extract_raw_png(request: &tauri::ipc::Request<'_>) -> anyhow::Result<Vec<u8>> {
@@ -984,5 +998,20 @@ Thank you",
             extract_raw_png_body(&InvokeBody::Raw(vec![1, 2, 3])).unwrap(),
             vec![1, 2, 3]
         );
+    }
+
+    /// IPC가 `postMessage`로 내려가면 바이트가 JSON 숫자 배열로 옵니다.
+    #[test]
+    fn extract_raw_png_accepts_postmessage_number_array() {
+        use tauri::ipc::InvokeBody;
+
+        assert_eq!(
+            extract_raw_png_body(&InvokeBody::Json(serde_json::json!([137, 80, 78, 71]))).unwrap(),
+            vec![137, 80, 78, 71]
+        );
+        assert!(extract_raw_png_body(&InvokeBody::Json(serde_json::json!([]))).is_err());
+        assert!(extract_raw_png_body(&InvokeBody::Json(serde_json::json!([1, 256]))).is_err());
+        assert!(extract_raw_png_body(&InvokeBody::Json(serde_json::json!([1, -1]))).is_err());
+        assert!(extract_raw_png_body(&InvokeBody::Json(serde_json::json!(["1"]))).is_err());
     }
 }

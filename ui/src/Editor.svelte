@@ -157,6 +157,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   function pushSnapshot() {
     const next: EditorSnapshot = {
       crop: { ...crop },
+      console.error("editor image load failed", err);
       ops: cloneOps(ops),
     };
     history = [...history.slice(0, historyIndex + 1), next];
