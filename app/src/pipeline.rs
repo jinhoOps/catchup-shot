@@ -242,7 +242,7 @@ impl EventSink for TauriSink {
     }
     fn notify_new(&self, shot: &ShotDto) {
         crate::tray::notify_new(&self.app, 1);
-        crate::popup::show(&self.app, shot);
+        crate::popup::show_delayed(&self.app, shot);
     }
     fn folders_changed(&self) {
         if let Some(webp) = self.app.try_state::<crate::webp_queue::WebpHandle>() {

@@ -7,6 +7,9 @@
 //! - 닫기(5초, 드래그 끝, 복사 후, Esc, 포커스를 얻었다가 잃음)는 UI가 판단해서 창을 닫습니다.
 //!   닫으면 창이 파괴되어 WebView2가 해제됩니다(숨기지 않음, 메모리 예산).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
 use catchup_core::ShotDto;
 use tauri::{
     AppHandle, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
@@ -14,6 +17,37 @@ use tauri::{
 
 /// 팝업 창 라벨. `ui/popup.html`을 엽니다.
 pub const POPUP: &str = "popup";
+
+/// 새 스크린샷 알림을 띄우기 전 기다리는 시간.
+///
+/// 임시방편: Windows 캡처 도구 알림(토스트)과 같은 순간에 뜨면 토스트가 팝업을 덮습니다.
+/// 조금 늦게 만들어 팝업이 토스트 위에 오게 합니다.
+const SHOW_DELAY: Duration = Duration::from_millis(300);
+
+/// 지연된 팝업 표시가 이미 예약돼 있는지. 짧은 사이에 여러 장이 들어와도 한 번만 띄웁니다
+/// (팝업 UI가 뜰 때 최신 한 장을 직접 불러옵니다).
+static SHOW_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// [`SHOW_DELAY`]만큼 기다렸다가 [`show`]를 부릅니다. 이미 예약돼 있으면 아무것도 하지 않습니다.
+pub fn show_delayed(app: &AppHandle, shot: &ShotDto) {
+    if SHOW_PENDING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let handle = app.clone();
+    let delayed_shot = shot.clone();
+    let spawned = std::thread::Builder::new()
+        .name("catchup-popup-delay".into())
+        .spawn(move || {
+            std::thread::sleep(SHOW_DELAY);
+            SHOW_PENDING.store(false, Ordering::Release);
+            show(&handle, &delayed_shot);
+        });
+    if let Err(err) = spawned {
+        SHOW_PENDING.store(false, Ordering::Release);
+        tracing::warn!(%err, "failed to delay popup; showing now");
+        show(app, shot);
+    }
+}
 
 /// 작은 토마토 접시 팝업 크기(DESIGN.md §6-3).
 const COMPACT_WIDTH: f64 = 232.0;
