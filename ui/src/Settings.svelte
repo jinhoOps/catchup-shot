@@ -68,6 +68,7 @@
   /** 실제로 감시 중인 폴더. 저장된 목록이 비어 있으면 기본 폴더 하나가 옵니다. */
   let folders = $state<WatchFolder[]>([]);
   let launchAtLogin = $state<boolean | null>(null);
+  let trayIconBusy = $state(false);
   let version = $state<string | null>(null);
 
   let startupMessage = $state<SectionMessage | null>(null);
@@ -599,6 +600,22 @@
     }
   }
 
+  async function setTrayIconVisible(on: boolean) {
+    if (!settings || trayIconBusy) return;
+    trayIconBusy = true;
+    startupMessage = null;
+    const previous = settings.showTrayIcon;
+    settings.showTrayIcon = on;
+    try {
+      await save({ showTrayIcon: on });
+    } catch (err) {
+      if (settings) settings.showTrayIcon = previous;
+      startupMessage = error(err, t.saveFailed);
+    } finally {
+      trayIconBusy = false;
+    }
+  }
+
   function close() {
     getCurrentWindow()
       .close()
@@ -758,7 +775,7 @@
       hidden={activeTab !== "general"}
       class={activeTab === "general" ? "flex flex-col gap-[20px]" : "hidden"}
     >
-      <Section id="startup" title={t.startupTitle} message={startupMessage}>
+      <Section id="windows-system" title={t.startupTitle} message={startupMessage}>
         <ToggleRow
           id="launch-at-login"
           label={t.launchAtLogin}
@@ -766,6 +783,15 @@
           checked={launchAtLogin ?? false}
           disabled={launchAtLogin === null}
           onchange={setLaunch}
+        />
+        <div class="mx-[16px] border-t border-divider"></div>
+        <ToggleRow
+          id="show-tray-icon"
+          label={t.showTrayIcon}
+          caption={t.showTrayIconCaption}
+          checked={settings?.showTrayIcon ?? false}
+          disabled={settings === null || trayIconBusy}
+          onchange={setTrayIconVisible}
         />
       </Section>
 

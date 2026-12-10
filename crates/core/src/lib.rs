@@ -87,6 +87,9 @@ pub struct Settings {
     pub ocr_pause_on_battery_saver: bool,
     /// 시작할 때 새 버전이 있는지 확인합니다(24시간에 한 번까지). 끄면 설정 창의 "업데이트 확인"으로만 확인합니다.
     pub auto_update_check: bool,
+    /// 앱 실행 중 시스템 트레이 아이콘을 표시합니다.
+    #[serde(default = "default_true")]
+    pub show_tray_icon: bool,
     /// 클립보드에 복사한 이미지를 `사진\Screenshots\Catchup`에 PNG로 저장합니다.
     pub clipboard_capture: bool,
     /// 첫 실행 온보딩을 마쳤는지(또는 닫았는지).
@@ -113,6 +116,7 @@ impl Default for Settings {
             ocr_throttle_on_battery: true,
             ocr_pause_on_battery_saver: true,
             auto_update_check: true,
+            show_tray_icon: true,
             clipboard_capture: false,
             onboarding_done: false,
         }

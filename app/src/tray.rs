@@ -504,7 +504,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         ],
     )?;
 
-    TrayIconBuilder::with_id(TRAY_ID)
+    let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon(app, Look::Idle)?)
         .tooltip(TOOLTIP_IDLE)
         .menu(&menu)
@@ -530,12 +530,28 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             }
         })
         .build(app)?;
+    if !crate::settings::current(app).show_tray_icon
+        && let Err(err) = tray.set_visible(false)
+    {
+        tracing::warn!(%err, "failed to hide tray icon on startup");
+    }
     app.manage(TrayMenu {
         menu,
         update: Mutex::new(None),
     });
 
     Ok(())
+}
+
+/// 실행 중 설정이 바뀌었을 때 시스템 트레이 아이콘을 표시하거나 숨깁니다.
+pub fn set_visible(app: &AppHandle, visible: bool) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        tracing::warn!("tray icon is unavailable while applying visibility setting");
+        return;
+    };
+    if let Err(err) = tray.set_visible(visible) {
+        tracing::warn!(%err, visible, "failed to apply tray icon visibility setting");
+    }
 }
 
 #[cfg(test)]

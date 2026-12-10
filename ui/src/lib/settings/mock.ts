@@ -59,6 +59,7 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
     ocrThrottleOnBattery: true,
     ocrPauseOnBatterySaver: true,
     autoUpdateCheck: true,
+    showTrayIcon: true,
     clipboardCapture: params.get("clipboard") === "1",
     onboardingDone: params.get("onboarding") === "1",
   };

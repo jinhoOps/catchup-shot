@@ -155,6 +155,7 @@ pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Setting
     let clipboard_changed = guard.clipboard_capture != settings.clipboard_capture;
     let popup_changed = guard.mini_popup != settings.mini_popup
         || guard.mini_popup_thumbnail != settings.mini_popup_thumbnail;
+    let tray_icon_changed = guard.show_tray_icon != settings.show_tray_icon;
     *guard = settings.clone();
 
     // 잠금 안에서 알려야 동시에 저장해도 워커들이 마지막 값을 갖습니다.
@@ -183,6 +184,9 @@ pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Setting
     }
     if popup_changed {
         crate::popup::close_if_open(app);
+    }
+    if tray_icon_changed {
+        crate::tray::set_visible(app, settings.show_tray_icon);
     }
     Ok(settings)
 }

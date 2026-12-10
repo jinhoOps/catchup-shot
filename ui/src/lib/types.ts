@@ -40,6 +40,8 @@ export interface Settings {
   ocrPauseOnBatterySaver: boolean;
   /** 시작할 때 새 버전 확인(24시간에 한 번까지, 기본 true) */
   autoUpdateCheck: boolean;
+  /** 앱 실행 중 시스템 트레이 아이콘 표시(기본 true) */
+  showTrayIcon: boolean;
   /** 클립보드 이미지 자동 저장(기본 false) */
   clipboardCapture: boolean;
   /** 첫 실행 온보딩 완료 여부(기본 false) */

@@ -19,6 +19,7 @@
   let settings = $state<Settings | null>(null);
   let folders = $state<WatchFolder[]>([]);
   let busy = $state(false);
+  let trayIconBusy = $state(false);
   let error = $state<string | null>(null);
 
   const hotkeyParts = $derived(splitHotkey(settings?.galleryHotkey ?? "Alt+Shift+A"));
@@ -60,6 +61,22 @@
     } catch (err) {
       if (settings) settings.webpOptIn = !on;
       error = errorText(err, ko.settings.saveFailed);
+    }
+  }
+
+  async function setTrayIconVisible(on: boolean) {
+    if (!settings || busy || trayIconBusy) return;
+    trayIconBusy = true;
+    error = null;
+    const previous = settings.showTrayIcon;
+    settings.showTrayIcon = on;
+    try {
+      await save({ showTrayIcon: on });
+    } catch (err) {
+      if (settings) settings.showTrayIcon = previous;
+      error = errorText(err, ko.settings.saveFailed);
+    } finally {
+      trayIconBusy = false;
     }
   }
 
@@ -165,6 +182,15 @@
         <p class="m-0 mt-[8px] text-[14px] leading-[1.55] text-text-muted">{t.featuresBody}</p>
 
         <div class="mt-[22px] rounded-[10px] border border-border bg-surface">
+          <ToggleRow
+            id="ob-show-tray-icon"
+            label={ko.settings.showTrayIcon}
+            caption={ko.settings.showTrayIconCaption}
+            checked={settings?.showTrayIcon ?? false}
+            disabled={settings === null || busy || trayIconBusy}
+            onchange={setTrayIconVisible}
+          />
+          <div class="mx-[16px] border-t border-divider"></div>
           <ToggleRow
             id="ob-webp"
             label={t.webpTitle}
