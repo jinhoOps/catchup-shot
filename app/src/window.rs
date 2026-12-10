@@ -13,9 +13,19 @@ use tauri::{
 
 pub const GALLERY: &str = "gallery";
 
-/// DESIGN.md §6-1 갤러리 크기.
-const WIDTH: f64 = 720.0;
-const HEIGHT: f64 = 520.0;
+/// DESIGN.md §6-1 갤러리 크기. 해상도·배율과 관계없이 같은 체감이 되도록 작업 영역 대비 비율로 정합니다.
+/// 갤러리가 차지하는 작업 영역 면적 비율.
+const AREA_RATIO: f64 = 0.36;
+/// 가로 ÷ 세로.
+const ASPECT: f64 = 960.0 / 700.0;
+/// 작업 영역 한 변 대비 최대 비율.
+const MAX_SIDE_RATIO: f64 = 0.9;
+/// 모니터를 못 찾았을 때 쓰는 크기(논리 px).
+const FALLBACK_WIDTH: f64 = 960.0;
+const FALLBACK_HEIGHT: f64 = 700.0;
+/// 화면이 작거나 배율이 커도 이보다는 줄이지 않습니다(논리 px).
+const MIN_WIDTH: f64 = 720.0;
+const MIN_HEIGHT: f64 = 520.0;
 const CENTER_OFFSET_RATIO: f64 = 0.04;
 
 /// 트레이를 클릭하면 먼저 창이 포커스를 잃어 숨겨지고, 그다음 클릭 이벤트가 옵니다.
@@ -129,10 +139,20 @@ pub fn hide(app: &AppHandle) {
 }
 
 fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
-    tracing::info!("creating gallery window");
+    let (width, height) = match app.primary_monitor()? {
+        Some(monitor) => {
+            let area = monitor
+                .work_area()
+                .size
+                .to_logical::<f64>(monitor.scale_factor());
+            fit_size(area.width, area.height)
+        }
+        None => (FALLBACK_WIDTH, FALLBACK_HEIGHT),
+    };
+    tracing::info!(width, height, "creating gallery window");
     let win = WebviewWindowBuilder::new(app, GALLERY, WebviewUrl::default())
         .title("Catchup")
-        .inner_size(WIDTH, HEIGHT)
+        .inner_size(width, height)
         .decorations(false)
         .resizable(false)
         .skip_taskbar(true)
@@ -201,4 +221,55 @@ fn place_centered_below(win: &WebviewWindow) -> tauri::Result<()> {
     let x = i64::from(area.position.x) + x_offset;
     let y = i64::from(area.position.y) + y_offset;
     win.set_position(PhysicalPosition::new(x as i32, y as i32))
+}
+
+/// 작업 영역(논리 px)에 맞춘 갤러리 크기(논리 px).
+///
+/// 면적이 작업 영역의 [`AREA_RATIO`]가 되도록 [`ASPECT`] 비율로 정하고, 한 변이 작업 영역의
+/// [`MAX_SIDE_RATIO`]를 넘지 않게 줄입니다. 면적 비율은 DPI 배율과 무관하므로 FHD·QHD 어디서나
+/// 화면에서 차지하는 몫이 같습니다.
+fn fit_size(area_width: f64, area_height: f64) -> (f64, f64) {
+    let mut height = (AREA_RATIO * area_width * area_height / ASPECT).sqrt();
+    height = height
+        .min(MAX_SIDE_RATIO * area_height)
+        .min(MAX_SIDE_RATIO * area_width / ASPECT);
+    let width = height * ASPECT;
+    (width.max(MIN_WIDTH).round(), height.max(MIN_HEIGHT).round())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area_share((w, h): (f64, f64), aw: f64, ah: f64) -> f64 {
+        w * h / (aw * ah)
+    }
+
+    #[test]
+    fn fhd_and_qhd_get_the_same_share_of_the_screen() {
+        // 작업 표시줄(100%에서 48px)을 뺀 작업 영역
+        let fhd = fit_size(1920.0, 1032.0);
+        let qhd = fit_size(2560.0, 1392.0);
+        assert_eq!(fhd, (989.0, 721.0));
+        assert_eq!(qhd, (1326.0, 967.0));
+        for (size, aw, ah) in [(fhd, 1920.0, 1032.0), (qhd, 2560.0, 1392.0)] {
+            assert!((area_share(size, aw, ah) - AREA_RATIO).abs() < 0.005);
+        }
+    }
+
+    #[test]
+    fn scaling_does_not_change_the_share() {
+        // FHD 125%(1536 × 826 논리 px), QHD 150%(1707 × 928 논리 px)
+        for (aw, ah) in [(1536.0, 826.0), (1707.0, 928.0)] {
+            let size = fit_size(aw, ah);
+            assert!((area_share(size, aw, ah) - AREA_RATIO).abs() < 0.005);
+            assert!(area_share(size, aw, ah) < 0.5);
+        }
+    }
+
+    #[test]
+    fn never_smaller_than_the_minimum() {
+        // FHD 150%(1280 × 688 논리 px)는 비율대로면 최소보다 작습니다.
+        assert_eq!(fit_size(1280.0, 688.0), (MIN_WIDTH, MIN_HEIGHT));
+    }
 }
