@@ -6,6 +6,7 @@ mod commands;
 mod drag_cache;
 mod editor_window;
 mod hotkey;
+mod logging;
 mod ocr_languages;
 mod ocr_queue;
 mod onboarding_window;
@@ -23,14 +24,12 @@ mod webp_queue;
 mod window;
 
 use tauri::Manager;
-use tracing_subscriber::EnvFilter;
 
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
-        .init();
+    logging::init();
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         // single-instance는 다른 플러그인보다 먼저 등록해야 합니다.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             tracing::info!("second instance launched; opening gallery");
@@ -179,20 +178,28 @@ fn main() {
             tracing::info!("{} started (tray only)", catchup_core::APP_NAME);
             Ok(())
         })
-        .build(tauri::generate_context!())
-        .expect("failed to build Catchup")
-        .run(|app, event| {
-            // 갤러리 창을 파괴해도 트레이 앱은 계속 살아 있어야 합니다.
-            // 트레이의 "종료"는 app.exit(0)으로 code가 Some이라 그대로 종료됩니다.
-            if let tauri::RunEvent::ExitRequested {
-                code: None, api, ..
-            } = event
-            {
-                api.prevent_exit();
-            } else if let tauri::RunEvent::Exit = event
-                && let Some(clip) = app.try_state::<clipboard_capture::ClipboardCapture>()
-            {
+        .build(tauri::generate_context!());
+    let app = match app {
+        Ok(app) => app,
+        Err(err) => {
+            // setup()이 실패해도 여기로 옵니다(DB를 못 여는 경우 등). 조용히 사라지지 않게 남깁니다.
+            tracing::error!("cannot start: {err:#}");
+            std::process::exit(1);
+        }
+    };
+    app.run(|app, event| {
+        // 갤러리 창을 파괴해도 트레이 앱은 계속 살아 있어야 합니다.
+        // 트레이의 "종료"는 app.exit(0)으로 code가 Some이라 그대로 종료됩니다.
+        if let tauri::RunEvent::ExitRequested {
+            code: None, api, ..
+        } = event
+        {
+            api.prevent_exit();
+        } else if let tauri::RunEvent::Exit = event {
+            tracing::info!("exiting");
+            if let Some(clip) = app.try_state::<clipboard_capture::ClipboardCapture>() {
                 clip.set_enabled(false);
             }
-        });
+        }
+    });
 }
