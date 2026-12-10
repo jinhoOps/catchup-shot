@@ -6,15 +6,20 @@
 //!
 //! 흐름:
 //!
-//! 1. `notify-debouncer-full`이 원시 이벤트를 약 200 ms 단위로 묶습니다.
+//! 1. `notify-debouncer-full`이 원시 이벤트를 약 100 ms 단위로 묶습니다.
 //! 2. 디바운서 콜백은 이벤트를 분류만 해서 내부 채널로 넘깁니다(콜백 스레드를 막지 않음).
-//! 3. 작업 스레드 하나가 새 파일들의 완료 여부를 주기적으로 확인하고, 완료되면 `Created`를 보냅니다.
+//! 3. 작업 스레드 하나가 새 파일들의 완료 여부를 짧은 간격으로 확인하고, 완료되면 `Created`를 보냅니다.
+//!
+//! 쓰기 완료 판정: 쓰는 쪽이 파일을 놓아 배타적으로 열 수 있어야 하고, 그 위에 둘 중 하나를 만족해야 합니다.
+//! - 형식상 끝까지 쓰였음: PNG는 마지막 청크가 `IEND`, WebP는 RIFF 헤더의 크기와 파일 크기가 같음.
+//!   이 경우 바로 완료로 봅니다(스크린샷 대부분).
+//! - 그 밖의 파일(JPEG 등)이나 끝이 맞지 않는 파일: 크기가 `stable_interval` 동안 바뀌지 않음.
 //!
 //! 감시·완료 확인 중 생긴 오류는 이벤트로 보내지 않고 `tracing`으로 로그만 남깁니다.
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
@@ -61,8 +66,10 @@ pub enum WatchError {
 pub struct WatchOptions {
     /// 원시 이벤트를 묶는 디바운스 시간.
     pub debounce: Duration,
-    /// 파일 크기를 비교하는 간격.
+    /// 형식으로 완결을 확인할 수 없는 파일이 완료로 인정받으려면 크기가 바뀌지 않아야 하는 시간.
     pub stable_interval: Duration,
+    /// 완료 확인 중인 파일을 다시 확인하는 간격. 확인할 파일이 있을 때만 돕니다.
+    pub poll_interval: Duration,
     /// 쓰기 완료를 기다리는 최대 시간. 넘으면 로그만 남기고 포기합니다.
     pub complete_timeout: Duration,
     /// 하위 폴더까지 재귀로 감시할지.
@@ -72,8 +79,11 @@ pub struct WatchOptions {
 impl Default for WatchOptions {
     fn default() -> Self {
         Self {
-            debounce: Duration::from_millis(200),
+            // 이벤트마다 따로 만료되므로(같은 경로의 뒤 이벤트가 앞 이벤트를 늦추지 않음) 길 필요가 없습니다.
+            // 이름 바꾸기 짝 맞추기도 시간과 무관합니다.
+            debounce: Duration::from_millis(100),
             stable_interval: Duration::from_millis(300),
+            poll_interval: Duration::from_millis(50),
             complete_timeout: Duration::from_secs(10),
             recursive: false,
         }
@@ -245,25 +255,75 @@ fn classify(event: &DebouncedEvent) -> Vec<Command> {
     }
 }
 
-/// 연속 두 번의 크기 비교로 쓰기 완료를 판정하는 상태.
+/// 쓰기 완료를 판정하는 상태: 마지막으로 본 크기와 그 크기를 처음 본 시각.
 #[derive(Debug, Default)]
 struct Stability {
-    last_len: Option<u64>,
+    last: Option<(u64, Instant)>,
 }
 
 impl Stability {
-    /// 한 번 확인합니다. 직전 확인과 크기가 같고(0보다 크고) 파일을 열 수 있으면 `Ok(true)`.
-    /// 파일이 없거나 일반 파일이 아니면 오류를 돌려줍니다.
-    fn check(&mut self, path: &Path) -> Result<bool, WatchError> {
+    /// 한 번 확인합니다. 0바이트가 아니고 파일을 배타적으로 열 수 있으며, 형식상 끝까지 쓰였거나
+    /// 크기가 `settle` 동안 그대로면 `Ok(true)`. 파일이 없거나 일반 파일이 아니면 오류를 돌려줍니다.
+    fn check(&mut self, path: &Path, settle: Duration) -> Result<bool, WatchError> {
         let meta = std::fs::metadata(path)?;
         if !meta.is_file() {
             return Err(WatchError::NotAFile(path.to_path_buf()));
         }
         let len = meta.len();
-        let stable = len > 0 && self.last_len == Some(len);
-        self.last_len = Some(len);
-        Ok(stable && open_exclusive(path).is_ok())
+        let now = Instant::now();
+        let since = match self.last {
+            Some((last_len, since)) if last_len == len => since,
+            _ => {
+                self.last = Some((len, now));
+                now
+            }
+        };
+        if len == 0 {
+            return Ok(false);
+        }
+        let settled = now.duration_since(since) >= settle;
+        // 끝 모양은 공유 모드로 열어 읽습니다(std 기본은 읽기·쓰기·삭제 공유). 배타 열기는 완료로 보일 때만
+        // 잠깐 해서, 확인하는 동안 쓰는 쪽이 파일을 다시 열지 못하는 일이 없게 합니다.
+        let looks_done = settled
+            || File::open(path)
+                .and_then(|mut file| ends_completely(&mut file, len))
+                .unwrap_or(false);
+        // 쓰는 쪽이 아직 핸들을 쥐고 있으면(Windows) 배타 열기가 실패합니다.
+        Ok(looks_done && open_exclusive(path).is_ok())
     }
+}
+
+/// PNG 파일의 마지막 12바이트: 길이 0인 `IEND` 청크와 그 CRC.
+const PNG_IEND: [u8; 12] = [0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82];
+const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n'];
+
+/// 파일 내용이 형식상 끝까지 쓰였는지 봅니다. 모르는 형식이면 `false`(크기 안정 판정에 맡김).
+///
+/// - PNG: 시그니처로 시작하고 `IEND` 청크로 끝남. `IEND`는 PNG의 마지막 청크라 중간에서 잘린 파일은
+///   이 모양으로 끝날 수 없습니다.
+/// - WebP: `RIFF....WEBP`로 시작하고 RIFF 크기 + 8이 파일 크기와 같음.
+/// - JPEG는 EXIF 안의 작은 썸네일도 `FFD9`로 끝나서 잘린 파일을 완결로 오판할 수 있으므로 보지 않습니다.
+fn ends_completely<R: Read + Seek>(file: &mut R, len: u64) -> io::Result<bool> {
+    let mut head = [0u8; 12];
+    if len < head.len() as u64 {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::Start(0))?;
+    file.read_exact(&mut head)?;
+    if head[..8] == PNG_SIGNATURE {
+        if len < (PNG_SIGNATURE.len() + PNG_IEND.len()) as u64 {
+            return Ok(false);
+        }
+        let mut tail = [0u8; 12];
+        file.seek(SeekFrom::End(-(tail.len() as i64)))?;
+        file.read_exact(&mut tail)?;
+        return Ok(tail == PNG_IEND);
+    }
+    if &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        let riff = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+        return Ok(u64::from(riff) + 8 == len);
+    }
+    Ok(false)
 }
 
 /// 다른 프로세스가 파일을 쥐고 있지 않은지 확인하려고 엽니다.
@@ -282,7 +342,8 @@ fn open_exclusive(path: &Path) -> io::Result<File> {
 
 /// `path`의 쓰기가 끝날 때까지 기다립니다.
 ///
-/// `interval`마다 크기를 확인해, 연속 두 번 같고(0바이트 제외) 파일을 열 수 있으면 `Ok(())`.
+/// `interval`마다 확인해, 파일을 배타적으로 열 수 있고 형식상 끝까지 쓰였거나(PNG `IEND`, WebP RIFF 크기)
+/// 크기가 `interval` 동안 그대로면(0바이트 제외) `Ok(())`.
 /// `timeout`이 지나면 [`WatchError::Timeout`], 파일이 사라지면 [`WatchError::Io`]를 돌려줍니다.
 /// 호출한 스레드를 막으므로 이벤트 콜백 안에서 부르지 마세요.
 pub fn wait_until_complete(
@@ -293,7 +354,7 @@ pub fn wait_until_complete(
     let started = Instant::now();
     let mut stability = Stability::default();
     loop {
-        if stability.check(path)? {
+        if stability.check(path, interval)? {
             return Ok(());
         }
         let waited = started.elapsed();
@@ -311,11 +372,13 @@ pub fn wait_until_complete(
 #[derive(Debug)]
 struct Pending {
     stability: Stability,
+    /// 대기열에 올라간 시각(완료 판정에 걸린 시간 로그용).
+    queued_at: Instant,
     next_check: Instant,
     deadline: Instant,
 }
 
-/// 작업 스레드 본체. 명령을 받으면서 대기 중인 파일들을 `stable_interval`마다 확인합니다.
+/// 작업 스레드 본체. 명령을 받으면서 대기 중인 파일들을 `poll_interval`마다 확인합니다.
 ///
 /// 같은 경로는 한 번에 하나만 대기열에 올라가므로, 한 번의 쓰기에 `Created`가 두 번 나가지 않습니다.
 fn run_worker(rx: Receiver<Command>, tx: Sender<WatchEvent>, options: WatchOptions) {
@@ -325,8 +388,14 @@ fn run_worker(rx: Receiver<Command>, tx: Sender<WatchEvent>, options: WatchOptio
         let now = Instant::now();
         let mut finished = Vec::new();
         for (path, p) in pending.iter_mut().filter(|(_, p)| p.next_check <= now) {
-            match p.stability.check(path) {
-                Ok(true) => finished.push((path.clone(), true)),
+            match p.stability.check(path, options.stable_interval) {
+                Ok(true) => {
+                    tracing::debug!(
+                        waited_ms = p.queued_at.elapsed().as_millis() as u64,
+                        "write complete"
+                    );
+                    finished.push((path.clone(), true));
+                }
                 Ok(false) if now >= p.deadline => {
                     tracing::warn!(
                         path = %path.display(),
@@ -335,7 +404,7 @@ fn run_worker(rx: Receiver<Command>, tx: Sender<WatchEvent>, options: WatchOptio
                     );
                     finished.push((path.clone(), false));
                 }
-                Ok(false) => p.next_check = now + options.stable_interval,
+                Ok(false) => p.next_check = now + options.poll_interval,
                 Err(error) => {
                     tracing::debug!(path = %path.display(), %error, "완료 확인 중 파일이 사라졌습니다");
                     finished.push((path.clone(), false));
@@ -366,8 +435,10 @@ fn run_worker(rx: Receiver<Command>, tx: Sender<WatchEvent>, options: WatchOptio
                 // 이미 확인 중인 경로면 그대로 둡니다(중복 `Created` 방지).
                 pending.entry(path).or_insert_with(|| {
                     let now = Instant::now();
+                    tracing::debug!("write candidate queued");
                     Pending {
                         stability: Stability::default(),
+                        queued_at: now,
                         next_check: now,
                         deadline: now + options.complete_timeout,
                     }
@@ -428,5 +499,58 @@ mod tests {
         ] {
             assert!(!is_watched_image(Path::new(no)), "{no}");
         }
+    }
+
+    /// 시그니처, 가짜 IHDR 청크, IEND로 된 작은 PNG 모양 바이트(CRC는 판정에 쓰지 않음).
+    fn png_bytes() -> Vec<u8> {
+        let mut bytes = PNG_SIGNATURE.to_vec();
+        bytes.extend_from_slice(&[0, 0, 0, 13]);
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]);
+        bytes.extend_from_slice(&[0x1F, 0x15, 0xC4, 0x89]);
+        bytes.extend_from_slice(&PNG_IEND);
+        bytes
+    }
+
+    fn webp_bytes() -> Vec<u8> {
+        let payload = b"WEBPVP8L\x05\x00\x00\x00\x2f\x00\x00\x00\x00\x00";
+        let mut bytes = b"RIFF".to_vec();
+        bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    fn complete(bytes: &[u8]) -> bool {
+        ends_completely(&mut io::Cursor::new(bytes), bytes.len() as u64).expect("in-memory read")
+    }
+
+    #[test]
+    fn whole_png_and_webp_are_complete() {
+        assert!(complete(&png_bytes()));
+        assert!(complete(&webp_bytes()));
+    }
+
+    #[test]
+    fn truncated_png_and_webp_are_never_complete() {
+        for bytes in [png_bytes(), webp_bytes()] {
+            for cut in 0..bytes.len() {
+                assert!(!complete(&bytes[..cut]), "prefix of {cut} bytes");
+            }
+        }
+    }
+
+    #[test]
+    fn other_formats_and_trailing_junk_are_left_to_size_settle() {
+        // JPEG는 EOI(FFD9)로 끝나도 형식 판정을 하지 않습니다.
+        assert!(!complete(&[
+            0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xD9
+        ]));
+        assert!(!complete(&[0xAB; 64]));
+        let mut png = png_bytes();
+        png.push(0);
+        assert!(!complete(&png), "bytes after IEND");
+        let mut webp = webp_bytes();
+        webp.push(0);
+        assert!(!complete(&webp), "RIFF size does not match the file");
     }
 }

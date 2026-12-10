@@ -8,7 +8,7 @@
 //!   닫으면 창이 파괴되어 WebView2가 해제됩니다(숨기지 않음, 메모리 예산).
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::Instant;
 
 use catchup_core::ShotDto;
 use tauri::{
@@ -18,33 +18,36 @@ use tauri::{
 /// 팝업 창 라벨. `ui/popup.html`을 엽니다.
 pub const POPUP: &str = "popup";
 
-/// 새 스크린샷 알림을 띄우기 전 기다리는 시간.
-///
-/// 임시방편: Windows 캡처 도구 알림(토스트)과 같은 순간에 뜨면 토스트가 팝업을 덮습니다.
-/// 조금 늦게 만들어 팝업이 토스트 위에 오게 합니다.
-const SHOW_DELAY: Duration = Duration::from_millis(300);
+/// 팝업 창을 만드는 스레드가 이미 돌고 있는지. 짧은 사이에 여러 장이 들어와도 창은 한 번만 만듭니다
+/// (팝업 UI가 뜰 때 최신 한 장을 직접 불러오고, 그 뒤로는 `shot:new`로 바꿉니다).
+static SHOW_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
-/// 지연된 팝업 표시가 이미 예약돼 있는지. 짧은 사이에 여러 장이 들어와도 한 번만 띄웁니다
-/// (팝업 UI가 뜰 때 최신 한 장을 직접 불러옵니다).
-static SHOW_PENDING: AtomicBool = AtomicBool::new(false);
-
-/// [`SHOW_DELAY`]만큼 기다렸다가 [`show`]를 부릅니다. 이미 예약돼 있으면 아무것도 하지 않습니다.
-pub fn show_delayed(app: &AppHandle, shot: &ShotDto) {
-    if SHOW_PENDING.swap(true, Ordering::AcqRel) {
+/// 별도 스레드에서 바로 [`show`]를 부릅니다. WebView2 창 생성은 수백 ms가 걸리므로 부른 쪽(파이프라인
+/// 스레드)은 기다리지 않고 다음 일(썸네일)로 넘어갑니다. 이미 만드는 중이면 아무것도 하지 않습니다.
+pub fn show_in_background(app: &AppHandle, shot: &ShotDto) {
+    if SHOW_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+        tracing::debug!(
+            id = shot.id,
+            "popup is being created; ui loads the latest shot"
+        );
         return;
     }
     let handle = app.clone();
-    let delayed_shot = shot.clone();
+    let queued_shot = shot.clone();
     let spawned = std::thread::Builder::new()
-        .name("catchup-popup-delay".into())
+        .name("catchup-popup".into())
         .spawn(move || {
-            std::thread::sleep(SHOW_DELAY);
-            SHOW_PENDING.store(false, Ordering::Release);
-            show(&handle, &delayed_shot);
+            let started = Instant::now();
+            show(&handle, &queued_shot);
+            SHOW_IN_FLIGHT.store(false, Ordering::Release);
+            tracing::debug!(
+                elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "popup show finished"
+            );
         });
     if let Err(err) = spawned {
-        SHOW_PENDING.store(false, Ordering::Release);
-        tracing::warn!(%err, "failed to delay popup; showing now");
+        SHOW_IN_FLIGHT.store(false, Ordering::Release);
+        tracing::warn!(%err, "failed to spawn popup thread; showing inline");
         show(app, shot);
     }
 }

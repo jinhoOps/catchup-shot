@@ -304,3 +304,82 @@ fn recursive_option_controls_subdirectory_events() {
     write_file(&sub.join("seen.png"), b"png-bytes");
     assert_eq!(next(&rx), Ev::Created("seen.png".into()));
 }
+
+/// 시그니처, 가짜 IHDR 청크, IEND로 끝나는 PNG 모양 바이트. 감시자는 디코딩하지 않고 끝 모양만 봅니다.
+fn png_bytes() -> Vec<u8> {
+    let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    bytes.extend_from_slice(&[0, 0, 0, 13]);
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]);
+    bytes.extend_from_slice(&[0x1F, 0x15, 0xC4, 0x89]);
+    bytes.extend_from_slice(&[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]);
+    bytes
+}
+
+/// 크기 안정 판정을 일부러 길게 잡은 감시자. 형식 판정이 먼저 끝나는지 가려내려고 씁니다.
+fn start_slow_settle(dir: &Path, settle: Duration) -> (ShotWatcher, Receiver<WatchEvent>) {
+    let (tx, rx) = mpsc::channel();
+    let watcher = ShotWatcher::start_with(
+        &[dir.to_path_buf()],
+        tx,
+        WatchOptions {
+            stable_interval: settle,
+            ..WatchOptions::default()
+        },
+    )
+    .expect("watcher start");
+    (watcher, rx)
+}
+
+#[test]
+fn complete_png_is_created_without_waiting_for_size_settle() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let settle = Duration::from_secs(3);
+    let (_watcher, rx) = start_slow_settle(dir.path(), settle);
+
+    write_file(&dir.path().join("fast.png"), &png_bytes());
+    let written = Instant::now();
+    assert_eq!(next(&rx), Ev::Created("fast.png".into()));
+    let after = written.elapsed();
+    assert!(
+        after < Duration::from_millis(1500),
+        "a PNG that ends with IEND must not wait {settle:?}, took {after:?}"
+    );
+    assert_quiet(&rx);
+}
+
+#[test]
+fn png_without_iend_waits_for_size_settle() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let settle = Duration::from_millis(800);
+    let (_watcher, rx) = start_slow_settle(dir.path(), settle);
+
+    let mut cut = png_bytes();
+    cut.truncate(cut.len() - 5);
+    write_file(&dir.path().join("cut.png"), &cut);
+    let written = Instant::now();
+    assert_eq!(next(&rx), Ev::Created("cut.png".into()));
+    let after = written.elapsed();
+    assert!(
+        after >= Duration::from_millis(700),
+        "a PNG without IEND must wait for the size to settle, took {after:?}"
+    );
+}
+
+/// 끝까지 쓴 PNG라도 쓰는 쪽이 핸들을 쥐고 있으면 완료로 보지 않습니다(배타 열기는 Windows 전용).
+#[cfg(windows)]
+#[test]
+fn complete_png_waits_while_writer_holds_the_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_watcher, rx) = start(dir.path());
+
+    let mut file = File::create(dir.path().join("held.png")).expect("create");
+    file.write_all(&png_bytes()).expect("write");
+    file.flush().expect("flush");
+    match rx.recv_timeout(Duration::from_millis(700)) {
+        Err(RecvTimeoutError::Timeout) => {}
+        other => panic!("no event while the writer holds the file, got {other:?}"),
+    }
+    drop(file);
+    assert_eq!(next(&rx), Ev::Created("held.png".into()));
+}

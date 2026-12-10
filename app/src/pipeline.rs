@@ -242,7 +242,7 @@ impl EventSink for TauriSink {
     }
     fn notify_new(&self, shot: &ShotDto) {
         crate::tray::notify_new(&self.app, 1);
-        crate::popup::show_delayed(&self.app, shot);
+        crate::popup::show_in_background(&self.app, shot);
     }
     fn folders_changed(&self) {
         if let Some(webp) = self.app.try_state::<crate::webp_queue::WebpHandle>() {
@@ -640,6 +640,7 @@ impl Pipeline {
 
     /// 새 파일을 색인하고 썸네일을 만듭니다. 이미 처리된 파일이면 아무것도 하지 않습니다.
     pub fn ingest(&self, path: &Path, origin: Origin) -> anyhow::Result<()> {
+        let started = Instant::now();
         let mut path = normalize_path(path);
         let is_implicit = self.implicit_folder.as_deref().is_some_and(|implicit| {
             organizer::is_direct_child_of(&path, implicit)
@@ -715,9 +716,17 @@ impl Pipeline {
         if origin == Origin::Live {
             self.sink.notify_new(&dto);
         }
-        tracing::debug!(id = shot.id, path = %path.display(), "indexed");
+        tracing::debug!(
+            id = shot.id,
+            path = %path.display(),
+            elapsed_ms = elapsed_ms(started),
+            "indexed"
+        );
         match self.make_thumb(shot) {
-            Ok(shot) => self.sink.emit_shot(events::SHOT_UPDATED, &to_dto(&shot)),
+            Ok(shot) => {
+                self.sink.emit_shot(events::SHOT_UPDATED, &to_dto(&shot));
+                tracing::debug!(elapsed_ms = elapsed_ms(started), "thumbnail ready");
+            }
             Err(err) => tracing::warn!("thumbnail failed: {err:#}"),
         }
         // OCR은 알림·썸네일 뒤에 돌아 1초 예산에 끼어들지 않습니다.
@@ -837,6 +846,11 @@ fn start_watcher(folders: &[PathBuf], tx: &Sender<Msg>, recursive: bool) -> Opti
         return None;
     }
     Some(watcher)
+}
+
+/// 단계별 시간 로그용: `since`부터 지난 밀리초.
+fn elapsed_ms(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// 색인 행을 UI DTO로 바꿉니다.
