@@ -34,6 +34,7 @@ catchup-shot/
 │  ├─ ocr/               # trait OcrEngine + Windows.Media.Ocr 구현 (cfg(windows))
 │  └─ platform-win/      # 전원, EcoQoS, 클립보드 리스너, Known Folder, 휴지통
 ├─ app/                  # src-tauri: 트레이, 창 수명주기, IPC, pipeline, scheduler
+├─ site/                 # GitHub Pages 제품 소개 페이지
 └─ ui/                   # Svelte 프론트엔드
 ```
 

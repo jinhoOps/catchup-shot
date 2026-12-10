@@ -1,5 +1,7 @@
 # Catchup 🍅
 
+소개 페이지: [jinhoops.github.io/catchup-shot](https://jinhoops.github.io/catchup-shot/)
+
 새 스크린샷을 바로 붙여 넣고, 글자로 찾아 쓰는 Windows 트레이 앱.
 
 ![Catchup 갤러리와 미니 팝업](docs/images/hero.png)
