@@ -1,6 +1,6 @@
 //! Windows 전용 연동: 파일 드래그 아웃, 클립보드 이미지 넣기([`clipboard`])와 새 이미지 감시
 //! ([`clipboard_watch`]), 전역 단축키([`hotkey`]), 탐색기에서 보기·웹 링크 열기·관리자 권한 실행([`shell`]),
-//! 작업 표시줄 테마, 폴더 선택 대화 상자, 로그인 시 자동 실행, 전원 상태 알림, EcoQoS.
+//! 작업 표시줄 테마, 알림 토스트 위치([`toast`]), 폴더 선택 대화 상자, 로그인 시 자동 실행, 전원 상태 알림, EcoQoS.
 //!
 //! `windows` 크레이트는 이 크레이트(와 `ocr`)에서만, `#[cfg(windows)]` 뒤에서만 씁니다.
 //! 다른 OS에서는 모든 함수가 [`PlatformError::Unsupported`]를 돌려주거나 기본값을 냅니다.
@@ -20,6 +20,7 @@ mod msg_window;
 pub mod power;
 pub mod shell;
 pub mod theme;
+pub mod toast;
 
 /// 이 크레이트의 에러.
 #[derive(Debug, thiserror::Error)]

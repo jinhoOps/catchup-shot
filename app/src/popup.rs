@@ -113,7 +113,12 @@ fn create(app: &AppHandle) -> tauri::Result<()> {
         "popup.html?mode=compact"
     };
     tracing::debug!(thumbnail, "creating popup window");
-    let anchor = bottom_right(app, size)?;
+    let area = primary_work_area(app)?;
+    let anchor = area.map(|area| {
+        let toast = catchup_platform_win::toast::visible_toast(&area.toast_probes());
+        let client = area.anchor(size, toast);
+        (client.to_logical::<f64>(area.scale), client)
+    });
     let mut builder = WebviewWindowBuilder::new(app, POPUP, WebviewUrl::App(url.into()))
         .title("Catchup")
         .inner_size(size.0, size.1)
@@ -138,7 +143,41 @@ fn create(app: &AppHandle) -> tauri::Result<()> {
     {
         tracing::warn!(%err, "failed to position popup window");
     }
+    if let Some(area) = area {
+        watch_toast(app, &win, area, size);
+    }
     Ok(())
+}
+
+/// 팝업이 떠 있는 동안 Windows 알림 토스트가 나타나거나 크기가 바뀌거나 사라지면 팝업 자리를 다시
+/// 맞춥니다. 토스트는 일반 TOPMOST보다 높은 z-band라 위로 올라갈 수 없으므로 비켜 섭니다.
+/// 이벤트 훅(폴링 없음)은 메시지 루프가 있는 메인 스레드에 걸고, 팝업이 파괴되면 풉니다.
+fn watch_toast(app: &AppHandle, win: &WebviewWindow, area: WorkArea, size: (f64, f64)) {
+    let handle = app.clone();
+    let queued = app.run_on_main_thread(move || {
+        let watching = catchup_platform_win::toast::watch(Box::new(move |toast| {
+            // 메인 스레드라 Tauri 창 조회·이동이 바로 처리됩니다.
+            let Some(win) = handle.get_webview_window(POPUP) else {
+                return;
+            };
+            if let Err(err) = place_client_at(&win, area.anchor(size, toast)) {
+                tracing::debug!(%err, "failed to move popup around toast");
+            }
+        }));
+        tracing::debug!(watching, "watching notification toasts for popup");
+    });
+    if let Err(err) = queued {
+        tracing::warn!(%err, "failed to watch notification toasts");
+        return;
+    }
+    let handle = app.clone();
+    win.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed)
+            && let Err(err) = handle.run_on_main_thread(catchup_platform_win::toast::unwatch)
+        {
+            tracing::warn!(%err, "failed to stop watching notification toasts");
+        }
+    });
 }
 
 /// 클라이언트 영역의 왼쪽 위가 `client`(물리 좌표)에 오도록 창을 옮깁니다.
@@ -151,56 +190,96 @@ fn place_client_at(win: &WebviewWindow, client: PhysicalPosition<i32>) -> tauri:
     ))
 }
 
-/// 주 모니터 작업 영역(작업 표시줄 제외)의 오른쪽 아래에 붙인, 클라이언트 영역 왼쪽 위 좌표.
-/// (논리 좌표, 물리 좌표)를 돌려줍니다. 모니터를 못 찾으면 `None`.
-fn bottom_right(
-    app: &AppHandle,
-    win_size: (f64, f64),
-) -> tauri::Result<Option<(tauri::LogicalPosition<f64>, PhysicalPosition<i32>)>> {
-    let Some(monitor) = app.primary_monitor()? else {
-        return Ok(None);
-    };
-    let scale = monitor.scale_factor();
-    let area = monitor.work_area();
-    let (x, y) = anchor_in(
-        (area.position.x, area.position.y),
-        (area.size.width, area.size.height),
-        win_size,
-        scale,
-    );
-    let physical = PhysicalPosition::new(x, y);
-    Ok(Some((physical.to_logical(scale), physical)))
+/// 주 모니터 작업 영역(작업 표시줄 제외, 물리 px)과 배율. 알림 토스트도 주 모니터에 뜹니다.
+#[derive(Debug, Clone, Copy)]
+struct WorkArea {
+    origin: (i32, i32),
+    size: (u32, u32),
+    scale: f64,
 }
 
-/// 작업 영역(물리 px) 안에서 팝업(논리 크기 × 배율)의 왼쪽 위 물리 좌표.
-fn anchor_in(
-    origin: (i32, i32),
-    area_size: (u32, u32),
-    win_size: (f64, f64),
-    scale: f64,
-) -> (i32, i32) {
-    let px = |logical: f64| (logical * scale).round() as i32;
-    let right = origin.0 + area_size.0 as i32;
-    let bottom = origin.1 + area_size.1 as i32;
-    (
-        right - px(win_size.0) - px(MARGIN),
-        bottom - px(win_size.1) - px(MARGIN),
-    )
+/// 주 모니터 작업 영역. 모니터를 못 찾으면 `None`.
+fn primary_work_area(app: &AppHandle) -> tauri::Result<Option<WorkArea>> {
+    Ok(app.primary_monitor()?.map(|monitor| {
+        let area = monitor.work_area();
+        WorkArea {
+            origin: (area.position.x, area.position.y),
+            size: (area.size.width, area.size.height),
+            scale: monitor.scale_factor(),
+        }
+    }))
+}
+
+impl WorkArea {
+    fn px(&self, logical: f64) -> i32 {
+        (logical * self.scale).round() as i32
+    }
+
+    fn right(&self) -> i32 {
+        self.origin.0 + self.size.0 as i32
+    }
+
+    fn bottom(&self) -> i32 {
+        self.origin.1 + self.size.1 as i32
+    }
+
+    /// 알림 토스트 카드가 있을 법한 화면 좌표. 토스트는 작업 영역 오른쪽 아래에 붙어
+    /// 뜨므로(약 364 × 115 이상) 오른쪽 아래 안쪽 몇 군데를 찍어 봅니다.
+    fn toast_probes(&self) -> [(i32, i32); 2] {
+        [
+            (self.right() - self.px(100.0), self.bottom() - self.px(40.0)),
+            (self.right() - self.px(250.0), self.bottom() - self.px(60.0)),
+        ]
+    }
+
+    /// 팝업(논리 크기 `win_size`) 클라이언트 영역의 왼쪽 위 물리 좌표.
+    ///
+    /// 기본은 작업 영역 오른쪽 아래에서 여백 [`MARGIN`]만큼 띄운 자리입니다. 그 자리가 보이는 알림
+    /// 토스트 창과 겹치면 오른쪽 여백은 그대로 두고 토스트 창 바로 위로 올립니다(Windows 11 토스트 창은
+    /// 카드 둘레에 투명한 여백이 있어 따로 간격을 두지 않습니다). 작업 영역 위로 넘치지는 않습니다.
+    fn anchor(
+        &self,
+        win_size: (f64, f64),
+        toast: Option<catchup_platform_win::toast::ScreenRect>,
+    ) -> PhysicalPosition<i32> {
+        let (w, h) = (self.px(win_size.0), self.px(win_size.1));
+        let x = self.right() - w - self.px(MARGIN);
+        let mut y = self.bottom() - h - self.px(MARGIN);
+        if let Some(t) = toast {
+            let overlaps = t.left < x + w && t.right > x && t.top < y + h && t.bottom > y;
+            if overlaps {
+                y = (t.top - h).max(self.origin.1 + self.px(MARGIN));
+            }
+        }
+        PhysicalPosition::new(x, y)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use catchup_platform_win::toast::ScreenRect;
+
+    fn area(origin: (i32, i32), size: (u32, u32), scale: f64) -> WorkArea {
+        WorkArea {
+            origin,
+            size,
+            scale,
+        }
+    }
+
+    fn at(a: &WorkArea, size: (f64, f64), toast: Option<ScreenRect>) -> (i32, i32) {
+        let p = a.anchor(size, toast);
+        (p.x, p.y)
+    }
 
     #[test]
     fn anchors_above_taskbar_at_100_percent() {
         // 1920×1080, 아래쪽 작업 표시줄 48px
+        let a = area((0, 0), (1920, 1032), 1.0);
+        assert_eq!(at(&a, (FULL_WIDTH, FULL_HEIGHT), None), (1608, 782));
         assert_eq!(
-            anchor_in((0, 0), (1920, 1032), (FULL_WIDTH, FULL_HEIGHT), 1.0),
-            (1608, 782)
-        );
-        assert_eq!(
-            anchor_in((0, 0), (1920, 1032), (COMPACT_WIDTH, COMPACT_HEIGHT), 1.0),
+            at(&a, (COMPACT_WIDTH, COMPACT_HEIGHT), None),
             (1920 - 232 - 12, 1032 - 66 - 12)
         );
     }
@@ -208,17 +287,73 @@ mod tests {
     #[test]
     fn scales_size_and_margin_at_150_percent() {
         // 2880×1620, 작업 표시줄 72px
-        let (x, y) = anchor_in((0, 0), (2880, 1548), (FULL_WIDTH, FULL_HEIGHT), 1.5);
-        assert_eq!(x, 2880 - 450 - 18);
-        assert_eq!(y, 1548 - 357 - 18);
+        let a = area((0, 0), (2880, 1548), 1.5);
+        assert_eq!(
+            at(&a, (FULL_WIDTH, FULL_HEIGHT), None),
+            (2880 - 450 - 18, 1548 - 357 - 18)
+        );
     }
 
     #[test]
     fn respects_work_area_offset() {
         // 작업 표시줄이 왼쪽/위에 있으면 작업 영역 원점이 0이 아닙니다.
+        let a = area((62, 0), (1858, 1080), 1.0);
+        assert_eq!(at(&a, (FULL_WIDTH, FULL_HEIGHT), None), (1608, 830));
+    }
+
+    /// 실제로 잰 Windows 11 토스트 창(2560×1440, 100%, 작업 표시줄 48px): 2164,1234 – 2560,1392.
+    const MEASURED_TOAST: ScreenRect = ScreenRect {
+        left: 2164,
+        top: 1234,
+        right: 2560,
+        bottom: 1392,
+    };
+
+    #[test]
+    fn moves_above_a_visible_toast_keeping_right_margin() {
+        let a = area((0, 0), (2560, 1392), 1.0);
+        let (x, y) = at(&a, (COMPACT_WIDTH, COMPACT_HEIGHT), Some(MEASURED_TOAST));
+        assert_eq!(x, 2560 - 232 - 12);
+        assert_eq!(y, 1234 - 66);
+        assert!(y + 66 <= MEASURED_TOAST.top, "popup must not overlap toast");
+        let (_, y) = at(&a, (FULL_WIDTH, FULL_HEIGHT), Some(MEASURED_TOAST));
+        assert_eq!(y, 1234 - 238);
+    }
+
+    #[test]
+    fn ignores_toast_that_does_not_overlap() {
+        let a = area((0, 0), (2560, 1392), 1.0);
+        // 다른 모니터나 화면 왼쪽에 있는 창은 무시합니다.
+        let away = ScreenRect {
+            left: 0,
+            top: 1234,
+            right: 396,
+            bottom: 1392,
+        };
         assert_eq!(
-            anchor_in((62, 0), (1858, 1080), (FULL_WIDTH, FULL_HEIGHT), 1.0),
-            (1608, 830)
+            at(&a, (COMPACT_WIDTH, COMPACT_HEIGHT), Some(away)),
+            at(&a, (COMPACT_WIDTH, COMPACT_HEIGHT), None)
         );
+    }
+
+    #[test]
+    fn never_leaves_the_work_area_for_a_tall_toast() {
+        let a = area((0, 0), (1920, 1032), 1.0);
+        let tall = ScreenRect {
+            left: 1500,
+            top: 50,
+            right: 1920,
+            bottom: 1032,
+        };
+        assert_eq!(at(&a, (FULL_WIDTH, FULL_HEIGHT), Some(tall)).1, 12);
+    }
+
+    #[test]
+    fn probes_land_inside_the_measured_toast() {
+        let a = area((0, 0), (2560, 1392), 1.0);
+        for (x, y) in a.toast_probes() {
+            assert!((MEASURED_TOAST.left..MEASURED_TOAST.right).contains(&x));
+            assert!((MEASURED_TOAST.top..MEASURED_TOAST.bottom).contains(&y));
+        }
     }
 }
