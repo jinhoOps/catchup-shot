@@ -462,7 +462,7 @@ dependencies = [
 
 [[package]]
 name = "catchup"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "blake3",
@@ -488,7 +488,7 @@ dependencies = [
 
 [[package]]
 name = "catchup-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -496,7 +496,7 @@ dependencies = [
 
 [[package]]
 name = "catchup-imaging"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blake3",
  "fast_image_resize",
@@ -509,7 +509,7 @@ dependencies = [
 
 [[package]]
 name = "catchup-index"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "catchup-core",
  "rusqlite",
@@ -522,7 +522,7 @@ dependencies = [
 
 [[package]]
 name = "catchup-ocr"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "thiserror 2.0.21",
  "tracing",
@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "catchup-platform-win"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "catchup-core",
  "thiserror 2.0.21",
@@ -541,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "catchup-watcher"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "notify",
  "notify-debouncer-full",
