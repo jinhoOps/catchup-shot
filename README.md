@@ -36,7 +36,7 @@ Windows 10 (22H2+) · Windows 11 (x64)
 
 편집기에서 펜·형광펜·지우개·화살표·사각형·모자이크·자르기를 사용할 수 있습니다. OCR 글자를 드래그해 복사할 수도 있습니다. **저장**은 원본을 덮어쓰지 않고 `사진\Screenshots\Catchup`에 새 PNG를 만듭니다.
 
-![화살표 표시를 추가한 간단 편집기](docs/images/editor.png)
+![영수증 번호에 사각형과 화살표를 그린 간단 편집기](docs/images/editor.png)
 
 - **설정** — 트레이 아이콘 우클릭 → `설정…`에서 네 탭을 엽니다.
   - **일반**: Windows 시스템(로그인 시 실행, 항상 시스템 트레이에 표시·기본 켜짐), 갤러리·최근 스크린샷 붙여넣기 전역 단축키, 미니 팝업 모양, 업데이트 확인
@@ -81,6 +81,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cd ui; npm run check; npm run lint; cd ..
 ```
+
+README 이미지(`docs/images/*.png`)는 목 데이터 UI에서 자동으로 찍습니다. UI를 바꾼 뒤 `cd ui; npm run shots`(일부만: `npm run shots -- editor`)를 실행하면 갤러리·검색·편집기·설정 이미지를 다시 만듭니다. 설치된 Edge를 headless로 쓰며, 장면은 `ui/src/lib/dev/showcase.ts`, 찍는 순서와 동작은 `tools/readme-shots.mjs`에 있습니다.
 
 UI 미리보기는 `cd ui; npm run dev` 후 `http://localhost:1420/?n=1000`에서 확인합니다. `/popup.html?mode=compact`, `/popup.html?mode=thumbnail`, `/editor.html?id=1`, `/settings.html?tab=general|folders|image|search`, `/onboarding.html`도 열 수 있습니다. Tauri 밖에서는 목 데이터가 IPC를 대신합니다 (`?n=0`은 빈 갤러리).
 
