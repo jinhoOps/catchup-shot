@@ -53,6 +53,15 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   let loadError = $state<string | null>(null);
   let saving = $state(false);
   let copying = $state(false);
+  /** 방금 끝난 복사·저장. 아이콘만 있는 버튼에서 잠깐 체크 표시로 알려 줍니다. */
+  let doneAction = $state<"copy" | "save" | null>(null);
+  let doneTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function flashDone(action: "copy" | "save") {
+    doneAction = action;
+    clearTimeout(doneTimer);
+    doneTimer = setTimeout(() => (doneAction = null), 1400);
+  }
   let ocrMode = $state(false);
   let ocrLoading = $state(false);
   let ocrLines = $state<OcrLine[]>([]);
@@ -148,6 +157,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       stageEl?.scrollTo({ left: 0, top: 0 });
     } catch (err) {
       if (seq !== loadSeq) return;
+      console.error("editor image load failed", err);
       loadError = typeof err === "string" ? err : t.loadFailed;
     } finally {
       if (seq === loadSeq) loading = false;
@@ -157,7 +167,6 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   function pushSnapshot() {
     const next: EditorSnapshot = {
       crop: { ...crop },
-      console.error("editor image load failed", err);
       ops: cloneOps(ops),
     };
     history = [...history.slice(0, historyIndex + 1), next];
@@ -668,6 +677,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     try {
       const bytes = await exportPngBytes();
       await saveEditedImage(bytes);
+      flashDone("save");
       showToast(t.saved);
     } catch (err) {
       showError(err);
@@ -683,6 +693,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     try {
       const bytes = await exportPngBytes();
       await copyEditedImage(bytes);
+      flashDone("copy");
       showToast(t.copied);
     } catch (err) {
       showError(err);
@@ -806,6 +817,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     return () => {
       ro.disconnect();
       void unlisten.then((off) => off()).catch(() => undefined);
+      clearTimeout(doneTimer);
       bitmap?.close();
     };
   });
@@ -822,7 +834,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     <div class="flex min-w-0 items-center gap-[8px]" data-tauri-drag-region>
       <span class="flex *:pointer-events-none" data-tauri-drag-region><Mark size={20} /></span>
       <span class="max-w-[160px] truncate text-[13px] font-medium" title={shot?.fileName} data-tauri-drag-region>
-        {shot?.fileName ?? t.title}
+        {shot?.fileName ?? ""}
       </span>
     </div>
 
@@ -898,22 +910,28 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       <button
         type="button"
         disabled={!bitmap || saving || copying}
-        title="Ctrl+C"
-        class="inline-flex h-[30px] items-center gap-[5px] rounded-[8px] border border-border/60 bg-surface/45 px-[10px] text-[12px] font-medium transition-colors duration-100 hover:bg-divider/70 active:bg-border/70 disabled:opacity-45 motion-reduce:transition-none"
+        title={`${t.copy} (Ctrl+C)`}
+        aria-label={doneAction === "copy" ? t.copied : t.copy}
+        class={[
+          "grid size-[30px] place-items-center rounded-[8px] border transition-colors duration-100 disabled:opacity-45 motion-reduce:transition-none",
+          doneAction === "copy"
+            ? "border-tomato bg-tomato-soft text-tomato-text"
+            : "border-border/60 bg-surface/45 hover:bg-divider/70 active:bg-border/70",
+        ]}
         onclick={() => void copyImage()}
       >
-        <Icon name="copy" size={14} />
-        {t.copy}
+        <Icon name={doneAction === "copy" ? "check" : "copy"} size={15} />
       </button>
       <button
         type="button"
         disabled={!bitmap || saving || copying}
-        title="Ctrl+S"
-        class="inline-flex h-[30px] items-center gap-[5px] rounded-[8px] bg-tomato px-[11px] text-[12px] font-bold text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80 disabled:opacity-45"
+        title={`${t.save} (Ctrl+S)`}
+        aria-label={saving ? t.saving : doneAction === "save" ? t.saved : t.save}
+        aria-busy={saving}
+        class="grid size-[30px] place-items-center rounded-[8px] bg-tomato text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80 disabled:opacity-45"
         onclick={() => void saveImage()}
       >
-        <Icon name="save" size={14} />
-        {saving ? t.saving : t.save}
+        <Icon name={doneAction === "save" ? "check" : "save"} size={15} />
       </button>
 
       <div class="ml-[2px] flex items-center gap-[2px]">
