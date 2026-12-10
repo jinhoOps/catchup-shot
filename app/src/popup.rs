@@ -155,16 +155,26 @@ fn create(app: &AppHandle) -> tauri::Result<()> {
 fn watch_toast(app: &AppHandle, win: &WebviewWindow, area: WorkArea, size: (f64, f64)) {
     let handle = app.clone();
     let queued = app.run_on_main_thread(move || {
-        let watching = catchup_platform_win::toast::watch(Box::new(move |toast| {
-            // 메인 스레드라 Tauri 창 조회·이동이 바로 처리됩니다.
+        // 메인 스레드라 Tauri 창 조회·이동이 바로 처리됩니다.
+        let place = std::rc::Rc::new(move |toast| {
             let Some(win) = handle.get_webview_window(POPUP) else {
                 return;
             };
             if let Err(err) = place_client_at(&win, area.anchor(size, toast)) {
                 tracing::debug!(%err, "failed to move popup around toast");
             }
-        }));
-        tracing::debug!(watching, "watching notification toasts for popup");
+        });
+        let on_change = std::rc::Rc::clone(&place);
+        let watching = catchup_platform_win::toast::watch(Box::new(move |toast| on_change(toast)));
+        // 창을 만드는 동안(수백 ms) 토스트가 떴으면 그 이벤트는 훅을 걸기 전에 지나갔습니다.
+        // 훅을 건 지금 한 번 더 보고 자리를 맞춥니다.
+        let toast = catchup_platform_win::toast::visible_toast(&area.toast_probes());
+        tracing::debug!(
+            watching,
+            toast = toast.is_some(),
+            "watching notification toasts for popup"
+        );
+        place(toast);
     });
     if let Err(err) = queued {
         tracing::warn!(%err, "failed to watch notification toasts");
