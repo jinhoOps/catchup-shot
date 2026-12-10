@@ -70,8 +70,9 @@ cd ui; npm run check; npm run lint; cd ..
 cargo tauri build
 ```
 
-릴리스: `[workspace.package] version`을 올리고 `v{version}` 태그를 푸시하면 `.github/workflows/release.yml`이
-서명된 NSIS 설치 프로그램, `.sig`, `latest.json`을 **초안** 릴리스에 올립니다. 초안을 Publish해야 업데이터가
+릴리스: `[workspace.package] version`을 올려 main에 푸시한 뒤 `gh workflow run release.yml --ref main`을 실행하면
+`.github/workflows/release.yml`이 서명된 NSIS 설치 프로그램, `.sig`, `latest.json`을 **초안** 릴리스에 올리고
+`v{version}` 태그를 붙입니다. 태그를 직접 푸시해도 되지만 빌드 캐시가 그 태그에만 남아 다음 릴리스가 처음부터 빌드합니다. 초안을 Publish해야 업데이터가
 `releases/latest/download/latest.json`에서 새 버전을 봅니다. 서명 키는 GitHub Secrets
 `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`에만 있고, 레포에는 공개 키만 둡니다.
 업데이트 확인은 시작할 때 하루 한 번(`autoUpdateCheck`, 기록은 앱 데이터의 `update-check.json`)입니다.
