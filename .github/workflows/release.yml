@@ -1,17 +1,25 @@
 name: Release
 
-# NSIS 설치 프로그램과 업데이터 파일(.sig, latest.json)을 만들어 초안(draft) 릴리스에 올립니다.
+# v* 태그를 푸시하면 NSIS 설치 프로그램과 업데이터 파일(.sig, latest.json)을 만들어 초안(draft) 릴리스에 올립니다.
 # 초안을 확인하고 "Publish"해야 앱의 업데이터가 releases/latest/download/latest.json으로 새 버전을 봅니다.
+# 수동 실행(workflow_dispatch)은 앱 버전으로 태그 이름(v{version})을 정합니다.
 #
-# 평소에는 main에서 수동 실행합니다: `gh workflow run release.yml --ref main`
-# 앱 버전으로 태그(v{version})를 정하고, 태그는 tauri-action이 릴리스를 만들면서 붙입니다.
-# GitHub Actions 캐시는 만든 ref에서만(그리고 기본 브랜치 캐시만 공용으로) 복원됩니다. 태그로 실행하면
-# 캐시가 그 태그에만 저장돼 다음 릴리스가 매번 처음부터(tauri-cli 설치 약 7분 + 빌드 약 5분) 빌드합니다.
-# main에서 실행하면 Rust 의존성 빌드와 ~/.cargo/bin의 tauri-cli가 다음 릴리스로 이어집니다.
-# v* 태그 푸시도 그대로 동작하지만 캐시를 남기지 못합니다.
+# 빌드 캐시: GitHub Actions 캐시는 만든 ref와 기본 브랜치(main)의 것만 복원됩니다. 태그 실행이 저장한 캐시는
+# 다음 태그가 쓰지 못해 매번 처음부터(tauri-cli 설치 약 7분 + 빌드 약 5분) 빌드했습니다. 그래서
+# - main에서는 같은 단계로 컴파일만 해서(번들·서명·업로드 없음) 캐시를 main에 저장하고,
+# - 태그 실행은 그 캐시를 복원만 합니다(save-if).
+# main 실행은 의존성이 바뀔 때와, 7일 동안 안 쓴 캐시가 지워지지 않도록 일주일에 두 번 돕니다.
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    # 태그 푸시에는 paths가 적용되지 않습니다.
+    paths:
+      - "Cargo.lock"
+      - "**/Cargo.toml"
+      - ".github/workflows/release.yml"
+  schedule:
+    - cron: "0 18 * * 0,3"
   workflow_dispatch:
 
 permissions:
@@ -49,6 +57,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install UI dependencies
         working-directory: ui
@@ -63,7 +72,14 @@ jobs:
           if ($installed -notmatch '^tauri-cli 2\.12\.') { cargo install tauri-cli --version '~2.12' --locked }
           cargo tauri --version
 
-      - uses: tauri-apps/tauri-action@v0
+      # main 실행: 릴리스와 같은 명령으로 컴파일만 해서 캐시를 데웁니다.
+      - name: Warm the build cache
+        if: github.ref_type != 'tag' && github.event_name != 'workflow_dispatch'
+        working-directory: app
+        run: cargo tauri build --no-bundle
+
+      - if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
