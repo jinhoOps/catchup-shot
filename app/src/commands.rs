@@ -14,6 +14,7 @@ use catchup_platform_win::drag::DragOutcome;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 use crate::drag_cache::DragCache;
+use crate::edited_saves::EditedSaves;
 use crate::hotkey::HotkeyManager;
 use crate::ocr_languages::{self, InstallOutcome, OcrInstallLock};
 use crate::ocr_queue::OcrHandle;
@@ -532,12 +533,35 @@ pub async fn save_edited_image(
     .await
     .map_err(|e| readable(e.into()))?
     .map_err(readable)?;
+    app.state::<EditedSaves>().record(&saved);
 
     let name = saved
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| saved.to_string_lossy().into_owned());
     Ok(name)
+}
+
+/// 편집 창이 저장한 파일(`save_edited_image`가 돌려준 이름)을 탐색기에서 선택한 채로 엽니다.
+/// `Catchup` 저장 폴더 바로 아래 파일만 엽니다.
+#[tauri::command]
+pub async fn reveal_edited(app: AppHandle, name: String) -> Result<(), String> {
+    let current_settings = settings::current(&app);
+    let out_dir = storage::edited_output_folder(&app, &current_settings).map_err(readable)?;
+    let path = edited_file(&out_dir, &name).map_err(readable)?;
+    tauri::async_runtime::spawn_blocking(move || catchup_platform_win::shell::reveal(&path))
+        .await
+        .map_err(|e| readable(e.into()))?
+        .map_err(|e| readable(anyhow::Error::new(e).context("폴더를 열 수 없어요")))
+}
+
+/// `out_dir` 바로 아래의 파일 `name`. 경로 구분자나 `..`가 섞인 이름은 받지 않습니다.
+fn edited_file(out_dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
+    let plain = Path::new(name).file_name().is_some_and(|n| n == name);
+    anyhow::ensure!(plain && name != "..", "저장한 파일 이름이 잘못됐어요");
+    let path = out_dir.join(name);
+    anyhow::ensure!(path.is_file(), "저장한 파일을 찾을 수 없어요");
+    Ok(path)
 }
 
 /// 편집한 PNG를 파일 저장 없이 바로 클립보드에 넣습니다(`Catchup.Owned` 표식 포함).

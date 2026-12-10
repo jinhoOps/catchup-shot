@@ -3,7 +3,15 @@
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { onMount } from "svelte";
-import { copyEditedImage, copyText, getShot, getShotImage, recognizeShotText, saveEditedImage } from "./lib/api";
+import {
+    copyEditedImage,
+    copyText,
+    getShot,
+    getShotImage,
+    recognizeShotText,
+    revealEdited,
+    saveEditedImage,
+  } from "./lib/api";
   import Icon, { type IconName } from "./lib/components/Icon.svelte";
   import IconButton from "./lib/components/IconButton.svelte";
   import Mark from "./lib/components/Mark.svelte";
@@ -56,6 +64,33 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   /** 방금 끝난 복사·저장. 아이콘만 있는 버튼에서 잠깐 체크 표시로 알려 줍니다. */
   let doneAction = $state<"copy" | "save" | null>(null);
   let doneTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** 이 창에서 마지막으로 저장한 파일 이름. 저장한 뒤에만 "폴더에서 보기"를 보여 줍니다. */
+  let savedName = $state<string | null>(null);
+  /** 우클릭 메뉴 위치(창 좌표). */
+  let menu = $state<{ x: number; y: number } | null>(null);
+  let menuEl = $state<HTMLDivElement>();
+
+  function revealSaved() {
+    if (savedName) revealEdited(savedName).catch(showError);
+  }
+
+  function openMenu(e: MouseEvent) {
+    // OCR 글자 선택 중에는 기본 메뉴(텍스트 복사)를 그대로 둡니다.
+    if (ocrMode || !bitmap) return;
+    e.preventDefault();
+    const width = 190;
+    const height = savedName ? 116 : 76;
+    menu = {
+      x: Math.min(e.clientX, window.innerWidth - width - 8),
+      y: Math.min(e.clientY, window.innerHeight - height - 8),
+    };
+  }
+
+  function runMenu(action: () => unknown) {
+    menu = null;
+    void action();
+  }
 
   function flashDone(action: "copy" | "save") {
     doneAction = action;
@@ -128,6 +163,9 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     const seq = ++loadSeq;
     loading = true;
     loadError = null;
+    // 다른 스크린샷으로 바뀌면 "폴더에서 보기"는 다시 저장한 뒤에만 보입니다.
+    savedName = null;
+    menu = null;
     try {
       const [meta, bytes] = await Promise.all([getShot(id), getShotImage(id)]);
       if (seq !== loadSeq) return;
@@ -676,9 +714,9 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     saving = true;
     try {
       const bytes = await exportPngBytes();
-      await saveEditedImage(bytes);
+      savedName = await saveEditedImage(bytes);
       flashDone("save");
-      showToast(t.saved);
+      showToast(t.saved, { label: t.reveal, run: revealSaved });
     } catch (err) {
       showError(err);
     } finally {
@@ -724,7 +762,8 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     if (e.isComposing) return;
     if (e.key === "Escape") {
       e.preventDefault();
-      if (tool === "crop") cancelCrop();
+      if (menu) menu = null;
+      else if (tool === "crop") cancelCrop();
       else if (ocrMode) {
         ocrMode = false;
         window.getSelection()?.removeAllRanges();
@@ -823,7 +862,13 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   });
 </script>
 
-<svelte:window {onkeydown} />
+<svelte:window
+  {onkeydown}
+  onpointerdown={(e) => {
+    if (menu && menuEl && e.target instanceof Node && !menuEl.contains(e.target)) menu = null;
+  }}
+  onblur={() => (menu = null)}
+/>
 
       <div class="window-enter relative flex h-screen flex-col overflow-hidden rounded-[10px] border border-border bg-bg">
   <!-- 상단 툴바 + 창 제어 -->
@@ -1086,6 +1131,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   <!-- 캔버스 작업 영역 -->
   <main
     bind:this={stageEl}
+    oncontextmenu={openMenu}
     class={["relative flex min-h-0 flex-1", zoomMode === "actual" ? "overflow-auto" : "overflow-hidden"]}
   >
     <div class="m-auto shrink-0 p-[16px]">
@@ -1135,6 +1181,31 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       class="absolute right-[14px] bottom-[12px] z-10 rounded-[6px] border border-border/70 bg-bg/85 px-[7px] py-[4px] text-[10px] text-text-muted shadow-sm backdrop-blur-sm transition-colors hover:text-text"
       onclick={toggleActualSize}
     >{headerSizeLabel} ({zoomPercent}%)</button>
+  {/if}
+
+  {#if menu}
+    <div
+      bind:this={menuEl}
+      role="menu"
+      aria-label={t.menuLabel}
+      style="left: {menu.x}px; top: {menu.y}px;"
+      class="fixed z-40 min-w-[180px] rounded-[10px] border border-border bg-surface p-1 shadow-md"
+    >
+      <button type="button" role="menuitem" class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider" onclick={() => runMenu(copyImage)}>
+        <span>{t.copy}</span>
+        <span class="text-[11px] text-text-muted">Ctrl+C</span>
+      </button>
+      <button type="button" role="menuitem" class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider" onclick={() => runMenu(saveImage)}>
+        <span>{t.save}</span>
+        <span class="text-[11px] text-text-muted">Ctrl+S</span>
+      </button>
+      {#if savedName}
+        <div class="my-1 border-t border-divider" role="separator"></div>
+        <button type="button" role="menuitem" class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider" onclick={() => runMenu(revealSaved)}>
+          <span>{t.reveal}</span>
+        </button>
+      {/if}
+    </div>
   {/if}
 
   <Toast />

@@ -60,6 +60,9 @@ export const getShotImage = (id: number) =>
 export const saveEditedImage = (pngBytes: ArrayBuffer | Uint8Array) =>
   invoke<string>("save_edited_image", pngBytes);
 
+/** 편집 창이 저장한 파일(saveEditedImage가 돌려준 이름)을 탐색기에서 선택한 채로 엽니다. */
+export const revealEdited = (name: string) => invoke<void>("reveal_edited", { name });
+
 /** 편집한 PNG를 파일 저장 없이 클립보드에 복사합니다. */
 export const copyEditedImage = (pngBytes: ArrayBuffer | Uint8Array) =>
   invoke<void>("copy_edited_image", pngBytes);

@@ -4,6 +4,7 @@
 mod clipboard_capture;
 mod commands;
 mod drag_cache;
+mod edited_saves;
 mod editor_window;
 mod hotkey;
 mod logging;
@@ -57,6 +58,7 @@ fn main() {
             commands::recognize_shot_text,
             commands::save_edited_image,
             commands::copy_edited_image,
+            commands::reveal_edited,
             commands::open_url,
             commands::get_settings,
             commands::set_settings,
@@ -169,6 +171,7 @@ fn main() {
             app.manage(clip);
             app.manage(pipeline);
             app.manage(updater::UpdaterState::default());
+            app.manage(edited_saves::EditedSaves::default());
             app.manage(storage);
             tray::build(handle)?;
             if !onboarding_done {

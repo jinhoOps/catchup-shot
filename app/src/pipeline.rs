@@ -241,6 +241,15 @@ impl EventSink for TauriSink {
         self.ocr.wake();
     }
     fn notify_new(&self, shot: &ShotDto) {
+        // 편집 창에서 저장한 파일은 사용자가 방금 만든 것이라 다시 알리지 않습니다(갤러리에는 들어감).
+        if self
+            .app
+            .try_state::<crate::edited_saves::EditedSaves>()
+            .is_some_and(|saves| saves.take(Path::new(&shot.path)))
+        {
+            tracing::debug!(id = shot.id, "edited image saved; not notifying");
+            return;
+        }
         crate::tray::notify_new(&self.app, 1);
         crate::popup::show_in_background(&self.app, shot);
     }

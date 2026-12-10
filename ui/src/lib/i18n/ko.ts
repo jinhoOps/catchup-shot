@@ -307,6 +307,8 @@ export const ko = {
     save: "저장",
     saving: "저장 중…",
     saved: "Catchup 폴더에 저장했어요",
+    reveal: "폴더에서 보기",
+    menuLabel: "편집 메뉴",
     saveFailed: "저장하지 못했어요",
     copy: "복사",
     copied: "PNG로 복사했어요",
