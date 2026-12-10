@@ -14,6 +14,7 @@
 //! 아이콘을 바꾸는 일은 모두 메인 스레드에서, 세대(generation)가 그대로일 때만 합니다.
 //! 그래서 늦게 도착한 프레임이 더 새로운 상태를 덮어쓰지 않습니다.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -30,6 +31,9 @@ use crate::window;
 const TOOLTIP_IDLE: &str = "Catchup";
 const MENU_OPEN: &str = "갤러리 열기";
 const MENU_SETTINGS: &str = "설정…";
+const MENU_CHECK: &str = "업데이트 확인";
+const MENU_CHECKING: &str = "업데이트 확인 중…";
+const MENU_CHECK_FAILED: &str = "업데이트 확인 실패 · 다시 시도";
 const MENU_QUIT: &str = "종료";
 
 /// 새 버전을 찾았을 때 메뉴에 넣는 항목.
@@ -39,6 +43,14 @@ fn menu_update(version: &str) -> String {
 /// "업데이트 설치" 항목을 넣는 자리(갤러리 열기, 설정… 다음).
 const UPDATE_POSITION: usize = 2;
 const UPDATE_ID: &str = "update";
+const CHECK_ID: &str = "check_update";
+/// "최신 버전이에요"·"확인 실패" 글자를 보여 주는 시간. 지나면 "업데이트 확인"으로 돌아갑니다.
+const CHECK_RESULT_HOLD: Duration = Duration::from_secs(60);
+
+/// 새 버전이 없을 때 "업데이트 확인" 자리에 잠시 보이는 글자.
+fn menu_up_to_date(version: &str) -> String {
+    format!("최신 버전이에요 (v{version})")
+}
 
 /// 새 스크린샷 상태의 툴팁. `count`는 마지막 [`acknowledge`] 뒤로 쌓인 수입니다.
 fn tooltip_new(count: u32) -> String {
@@ -448,6 +460,67 @@ fn paint(app: &AppHandle, generation: u64, look: Option<Look>, tooltip: Option<S
 struct TrayMenu {
     menu: Menu<Wry>,
     update: Mutex<Option<MenuItem<Wry>>>,
+    /// "업데이트 확인" 항목. 확인하는 동안·결과를 보여 주는 동안 글자가 바뀝니다.
+    check: MenuItem<Wry>,
+    /// [`set_check_state`]를 부를 때마다 올라갑니다. 늦게 도착한 되돌리기가 새 상태를 덮지 않게 합니다.
+    check_generation: AtomicU64,
+}
+
+/// 트레이 메뉴 "업데이트 확인" 항목의 상태.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckState {
+    /// 평소: "업데이트 확인".
+    Idle,
+    /// 서버에 묻는 중: 눌리지 않습니다.
+    Checking,
+    /// 새 버전 없음: 잠시 "최신 버전이에요 (v…)".
+    UpToDate,
+    /// 확인 실패: 잠시 "업데이트 확인 실패 · 다시 시도".
+    Failed,
+}
+
+/// 상태별 항목 글자와 눌림 여부.
+fn check_label(state: CheckState, version: &str) -> (String, bool) {
+    match state {
+        CheckState::Idle => (MENU_CHECK.to_owned(), true),
+        CheckState::Checking => (MENU_CHECKING.to_owned(), false),
+        CheckState::UpToDate => (menu_up_to_date(version), true),
+        CheckState::Failed => (MENU_CHECK_FAILED.to_owned(), true),
+    }
+}
+
+/// "업데이트 확인" 항목을 `state`로 바꿉니다. 결과 글자는 [`CHECK_RESULT_HOLD`] 뒤 평소로 돌아갑니다.
+pub fn set_check_state(app: &AppHandle, state: CheckState) {
+    let Some(tray_menu) = app.try_state::<TrayMenu>() else {
+        return;
+    };
+    let generation = tray_menu.check_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let version = app.package_info().version.to_string();
+    let (text, enabled) = check_label(state, &version);
+    if let Err(err) = tray_menu
+        .check
+        .set_text(&text)
+        .and_then(|()| tray_menu.check.set_enabled(enabled))
+    {
+        tracing::warn!(%err, "failed to update the check-update tray item");
+    }
+    if matches!(state, CheckState::UpToDate | CheckState::Failed) {
+        let handle = app.clone();
+        let spawned = thread::Builder::new()
+            .name("catchup-tray-check-reset".into())
+            .spawn(move || {
+                thread::sleep(CHECK_RESULT_HOLD);
+                let Some(tray_menu) = handle.try_state::<TrayMenu>() else {
+                    return;
+                };
+                if tray_menu.check_generation.load(Ordering::SeqCst) == generation {
+                    set_check_state(&handle, CheckState::Idle);
+                }
+            });
+        if let Err(err) = spawned {
+            tracing::warn!(%err, "failed to schedule the check-update label reset");
+        }
+    }
 }
 
 /// 메뉴에 "업데이트 설치 (v{version})"를 넣거나, 이미 있으면 글자만 바꿉니다.
@@ -493,12 +566,14 @@ pub fn hide_update(app: &AppHandle) {
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", MENU_OPEN, true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", MENU_SETTINGS, true, None::<&str>)?;
+    let check = MenuItem::with_id(app, CHECK_ID, MENU_CHECK, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", MENU_QUIT, true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
             &open,
             &settings,
+            &check,
             &PredefinedMenuItem::separator(app)?,
             &quit,
         ],
@@ -513,6 +588,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             "open" => window::open(app),
             "settings" => crate::settings_window::open(app),
             UPDATE_ID => crate::updater::install_from_tray(app),
+            CHECK_ID => crate::updater::check_from_tray(app),
             "quit" => {
                 tracing::info!("quit from tray menu");
                 app.exit(0);
@@ -538,6 +614,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     app.manage(TrayMenu {
         menu,
         update: Mutex::new(None),
+        check,
+        check_generation: AtomicU64::new(0),
     });
 
     Ok(())
@@ -584,6 +662,26 @@ mod tests {
         assert_eq!(tooltip_new(3), "Catchup — 새 스크린샷 3개");
         assert_eq!(tooltip_resting(), "Catchup — 쉬는 중");
         assert_eq!(menu_update("0.2.0"), "업데이트 설치 (v0.2.0)");
+    }
+
+    #[test]
+    fn check_item_labels() {
+        assert_eq!(
+            check_label(CheckState::Idle, "0.1.3"),
+            ("업데이트 확인".to_owned(), true)
+        );
+        assert_eq!(
+            check_label(CheckState::Checking, "0.1.3"),
+            ("업데이트 확인 중…".to_owned(), false)
+        );
+        assert_eq!(
+            check_label(CheckState::UpToDate, "0.1.3"),
+            ("최신 버전이에요 (v0.1.3)".to_owned(), true)
+        );
+        assert_eq!(
+            check_label(CheckState::Failed, "0.1.3"),
+            ("업데이트 확인 실패 · 다시 시도".to_owned(), true)
+        );
     }
 
     #[test]

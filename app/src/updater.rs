@@ -218,6 +218,24 @@ pub fn install_from_tray(app: &AppHandle) {
     });
 }
 
+/// 트레이 메뉴의 "업데이트 확인"에서 부릅니다. 결과는 메뉴 글자로만 보여 줍니다(팝업 없음).
+/// 새 버전이 있으면 [`check`]가 "업데이트 설치 (v…)" 항목을 넣습니다.
+pub fn check_from_tray(app: &AppHandle) {
+    tray::set_check_state(app, tray::CheckState::Checking);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = match check(&app).await {
+            Ok(Some(_)) => tray::CheckState::Idle,
+            Ok(None) => tray::CheckState::UpToDate,
+            Err(err) => {
+                tracing::warn!("update check from tray failed: {err:#}");
+                tray::CheckState::Failed
+            }
+        };
+        tray::set_check_state(&app, state);
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
