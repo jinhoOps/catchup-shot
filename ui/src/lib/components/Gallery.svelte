@@ -114,6 +114,16 @@
     contextMenu = { shot, x, y };
   }
 
+  /**
+   * 우클릭 메뉴 항목: 대상 id를 먼저 읽고 메뉴를 닫은 뒤 실행합니다. 메뉴를 닫으면 `contextMenu`가
+   * 비므로 닫은 다음에 대상을 읽으면 안 됩니다.
+   */
+  function runMenuAction(action: (id: number) => unknown) {
+    const id = contextMenu?.shot.id;
+    closeContextMenu();
+    if (id !== undefined) void action(id);
+  }
+
   function closeContextMenu() {
     contextMenu = null;
   }
@@ -503,7 +513,6 @@
   <Toast />
 
   {#if contextMenu}
-    {@const target = contextMenu.shot}
     <div
       bind:this={menuEl}
       role="menu"
@@ -515,10 +524,7 @@
         type="button"
         role="menuitem"
         class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider"
-        onclick={() => {
-          closeContextMenu();
-          editShot(target.id);
-        }}
+        onclick={() => runMenuAction(editShot)}
       >
         <span>{ko.menu.edit}</span>
         <span class="text-[11px] text-text-muted">Space</span>
@@ -527,10 +533,7 @@
         type="button"
         role="menuitem"
         class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider"
-        onclick={() => {
-          closeContextMenu();
-          void copy(target.id);
-        }}
+        onclick={() => runMenuAction(copy)}
       >
         <span>{ko.menu.copyPng}</span>
         <span class="text-[11px] text-text-muted">Enter</span>
@@ -539,10 +542,7 @@
         type="button"
         role="menuitem"
         class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider"
-        onclick={() => {
-          closeContextMenu();
-          void copyOriginalShot(target.id);
-        }}
+        onclick={() => runMenuAction(copyOriginalShot)}
       >
         <span>{ko.menu.copyOriginal}</span>
         <span class="text-[11px] text-text-muted">Ctrl+C</span>
@@ -551,10 +551,7 @@
         type="button"
         role="menuitem"
         class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider"
-        onclick={() => {
-          closeContextMenu();
-          void revealShot(target.id);
-        }}
+        onclick={() => runMenuAction(revealShot)}
       >
         <span>{ko.menu.reveal}</span>
         <span class="text-[11px] text-text-muted">Ctrl+Enter</span>
@@ -564,10 +561,7 @@
         type="button"
         role="menuitem"
         class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text-muted transition-colors duration-75 hover:bg-divider hover:text-text"
-        onclick={() => {
-          closeContextMenu();
-          void hideShotItem(target.id);
-        }}
+        onclick={() => runMenuAction(hideShotItem)}
       >
         <span>{ko.menu.hide}</span>
       </button>
