@@ -9,7 +9,7 @@ use catchup_core::{
     OrganizeResultDto, OrganizeStatsDto, Page, Settings, ShotDto, ShotRemoved, UpdateInfoDto,
     WatchFolderDto, WebpBatchResultDto, WebpStatsDto, events, normalize_path, same_path,
 };
-use catchup_index::{Cursor, Index, Shot};
+use catchup_index::{ConversionStage, Cursor, Index, Shot};
 use catchup_platform_win::drag::DragOutcome;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
@@ -259,18 +259,42 @@ pub async fn hide_shot(app: AppHandle, storage: State<'_, Storage>, id: i64) -> 
     Ok(())
 }
 
-/// 원본 파일 경로. 행이 없거나 파일이 지워졌으면 사람이 읽을 수 있는 에러를 냅니다.
+/// 편집·복사에 쓸 수 있는 원본 이미지 경로. 행이 없거나 파일이 사라졌으면 사람이 읽을 수 있는 에러를 냅니다.
 fn original_path(index: &Index, id: i64) -> anyhow::Result<PathBuf> {
     Ok(original_shot(index, id)?.path)
 }
 
-/// 원본 파일이 있는 스크린샷 행.
+/// 원본 파일이 있거나 WebP 변환이 확정된 스크린샷 행.
 fn original_shot(index: &Index, id: i64) -> anyhow::Result<Shot> {
-    let shot = index
+    let mut shot = index
         .get_shot(id)?
         .ok_or_else(|| anyhow::anyhow!("목록에서 사라진 스크린샷이에요"))?;
-    anyhow::ensure!(shot.path.is_file(), "원본을 찾을 수 없어요");
-    Ok(shot)
+    if shot.path.is_file() {
+        return Ok(shot);
+    }
+
+    // WebP 확정 후 원본을 치우고 shots 경로를 갱신하기 전의 짧은 구간에는
+    // PNG 경로가 먼저 사라집니다. 저널이 committed면 검증된 WebP를 대신 엽니다.
+    let source_path = shot.path.clone();
+    if let Some(conversion) = index.open_conversions()?.into_iter().find(|conversion| {
+        conversion.shot_id == id
+            && conversion.source_path == source_path
+            && conversion.stage == ConversionStage::Committed
+            && conversion.target_path.is_file()
+    }) {
+        shot.path = conversion.target_path;
+        shot.format = Some("webp".to_owned());
+        shot.bytes = conversion.after_bytes.or(shot.bytes);
+        return Ok(shot);
+    }
+
+    // 저널을 읽는 동안 변환이 끝났을 수도 있으므로 색인 경로를 한 번 더 확인합니다.
+    if let Some(latest) = index.get_shot(id)?
+        && latest.path.is_file()
+    {
+        return Ok(latest);
+    }
+    anyhow::bail!("원본을 찾을 수 없어요")
 }
 
 fn is_webp_shot(shot: &Shot) -> bool {
@@ -384,13 +408,30 @@ pub async fn get_shot_image(
     storage: State<'_, Storage>,
     id: i64,
 ) -> Result<tauri::ipc::Response, String> {
-    let path = original_path(&storage.index, id).map_err(readable)?;
-    let bytes = tauri::async_runtime::spawn_blocking(move || {
-        std::fs::read(&path).context("원본 이미지를 읽을 수 없어요")
+    let index = storage.index.clone();
+    let path = original_path(&index, id).map_err(readable)?;
+    let first_path = path.clone();
+    let first_read = tauri::async_runtime::spawn_blocking(move || {
+        std::fs::read(&first_path).context("원본 이미지를 읽을 수 없어요")
     })
     .await
-    .map_err(|e| readable(e.into()))?
-    .map_err(readable)?;
+    .map_err(|e| readable(e.into()))?;
+    let bytes = match first_read {
+        Ok(bytes) => bytes,
+        Err(first_error) => {
+            // 경로 확인 직후 변환기가 PNG를 치웠다면 새 색인 경로나 committed WebP로 한 번 재시도합니다.
+            let latest_path = original_path(&index, id).map_err(readable)?;
+            if latest_path == path {
+                return Err(readable(first_error));
+            }
+            tauri::async_runtime::spawn_blocking(move || {
+                std::fs::read(&latest_path).context("원본 이미지를 읽을 수 없어요")
+            })
+            .await
+            .map_err(|e| readable(e.into()))?
+            .map_err(readable)?
+        }
+    };
     Ok(tauri::ipc::Response::new(bytes))
 }
 
