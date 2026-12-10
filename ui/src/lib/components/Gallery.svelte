@@ -83,10 +83,21 @@
     else el.scrollIntoView({ block: "nearest" });
   }
 
+  /** 방금 복사한 카드. 복사 버튼이 잠깐 체크 표시로 바뀝니다(편집 창 복사·저장 버튼과 같은 피드백). */
+  let copiedId = $state<number | null>(null);
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function flashCopied(id: number) {
+    copiedId = id;
+    clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => (copiedId = null), 1400);
+  }
+
   async function copy(id: number, hideAfter = false) {
     press(cardEl(id));
     try {
       await copyPng(id);
+      flashCopied(id);
       showToast(ko.copied);
       if (hideAfter) setTimeout(() => hideGallery().catch(showError), HIDE_AFTER_COPY_MS);
     } catch (err) {
@@ -132,6 +143,7 @@
     press(cardEl(id));
     try {
       await copyOriginal(id);
+      flashCopied(id);
       showToast(ko.copiedOriginal);
     } catch (err) {
       showError(err);
@@ -417,6 +429,7 @@
                 {shot}
                 query={results.query}
                 selected={shot.id === activeId}
+                copied={shot.id === copiedId}
                 tabbable={shot.id === tabbableId}
                 onselect={select}
                 oncopy={(id) => copy(id)}
@@ -460,6 +473,7 @@
                   <ShotCard
                     {shot}
                     selected={shot.id === activeId}
+                    copied={shot.id === copiedId}
                     tabbable={shot.id === tabbableId}
                     onselect={select}
                     oncopy={(id) => copy(id)}

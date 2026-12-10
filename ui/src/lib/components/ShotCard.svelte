@@ -12,6 +12,7 @@
     shot,
     selected = false,
     tabbable = false,
+    copied = false,
     query = null,
     onselect,
     oncopy,
@@ -24,6 +25,8 @@
     selected?: boolean;
     /** 로빙 tabindex: 목록에서 Tab으로 들어올 카드 하나만 true */
     tabbable?: boolean;
+    /** 방금 복사함. 복사 버튼을 잠깐 체크 표시로 바꿉니다. */
+    copied?: boolean;
     /**
      * 검색 결과 카드일 때의 검색어. 있으면 날짜 그룹이 없으므로 시간 앞에 날짜를 붙이고,
      * 둘째 줄에 OCR 일치 문구(`shot.snippet`)를 일치 부분 강조와 함께 보여 줍니다 (DESIGN.md §6-2).
@@ -183,29 +186,48 @@
       aria-hidden="true"
       title={ko.copyButton}
       class={[
-        "absolute top-1.5 right-1.5 grid size-7 place-items-center rounded-md border border-border bg-surface text-text",
-        "transition-opacity duration-100 hover:bg-divider active:bg-border",
-        selected ? "opacity-100" : "opacity-0 group-hover:opacity-100",
+        "absolute top-1.5 right-1.5 grid size-7 place-items-center rounded-md border transition-[opacity,background-color,color] duration-100",
+        copied
+          ? "border-tomato bg-tomato-soft text-tomato-text"
+          : "border-border bg-surface text-text hover:bg-divider active:bg-border",
+        selected || copied ? "opacity-100" : "opacity-0 group-hover:opacity-100",
       ]}
       onpointerdown={(e) => e.stopPropagation()}
       onclick={onCopyClick}
       ondblclick={(e) => e.stopPropagation()}
     >
-      <!-- lucide "copy" (stroke 1.75) -->
-      <svg
-        width="16"
-        height="16"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.75"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        aria-hidden="true"
-      >
-        <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
-        <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
-      </svg>
+{#if copied}
+        <!-- lucide "check" (stroke 1.75) -->
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.75"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M20 6 9 17l-5-5" />
+        </svg>
+      {:else}
+              <!-- lucide "copy" (stroke 1.75) -->
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.75"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+          <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+        </svg>
+      {/if}
     </button>
   </div>
   {#if query !== null}
