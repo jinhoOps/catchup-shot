@@ -6,6 +6,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -17,6 +18,8 @@ use crate::webp_gate::ConversionGate;
 
 const SCAN_PAGE: u32 = 500;
 const MAX_COLLISION_ATTEMPTS: u32 = 10_000;
+/// 이름을 고른 뒤 그 이름이 먼저 채워졌을 때 다시 고르는 횟수.
+const MAX_MOVE_ATTEMPTS: u32 = 5;
 
 /// `path`의 바로 위 부모가 `dir`과 같은 경로인지(대소문자·끝 구분자 무시).
 pub fn is_direct_child_of(path: &Path, dir: &Path) -> bool {
@@ -68,6 +71,30 @@ pub fn unique_target_path(target_dir: &Path, file_name: &OsStr) -> PathBuf {
     first
 }
 
+/// `src`를 `dst`로 옮기되 `dst`에 이미 무언가 있으면 절대 덮어쓰지 않고 `AlreadyExists`로 실패합니다.
+///
+/// `fs::rename`은 Windows에서 대상을 덮어쓰므로 쓰지 않습니다. 하드 링크는 대상이 있으면 실패하므로
+/// 원자적인 no-clobber가 됩니다. 하드 링크가 없는 파일 시스템(FAT/exFAT)에서만 존재 확인 후 `rename`합니다.
+fn move_no_clobber(src: &Path, dst: &Path) -> io::Result<()> {
+    match fs::hard_link(src, dst) {
+        Ok(()) => {
+            if let Err(err) = fs::remove_file(src) {
+                // 원본을 놓지 못했으면(다른 프로그램이 열고 있음) 방금 만든 링크만 걷고 원래대로 둡니다.
+                let _ = fs::remove_file(dst);
+                return Err(err);
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Err(err),
+        Err(_) => {
+            if fs::symlink_metadata(dst).is_ok() {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            fs::rename(src, dst)
+        }
+    }
+}
+
 /// `src` 파일을 `root_folder` 아래 날짜 형식 하위 폴더로 옮기고 이동한 정규화 경로를 돌려줍니다.
 pub fn move_into_date_folder(
     src: &Path,
@@ -93,11 +120,20 @@ pub fn move_into_date_folder(
     .map_err(anyhow::Error::msg)?;
     let target_dir = normalize_path(&root_folder.join(subpath));
     fs::create_dir_all(&target_dir).context("날짜 폴더를 만들 수 없어요")?;
-    let dst = unique_target_path(&target_dir, file_name);
-
-    let _hold = gate.hold(&[src, &dst], on_release);
-    fs::rename(src, &dst).with_context(|| format!("파일을 옮기지 못했어요: {}", src.display()))?;
-    Ok(dst)
+    // 이름을 고른 뒤 옮기기 전에 같은 이름이 생길 수 있으므로, 덮어쓰지 않는 이동이 실패하면 다음 이름으로.
+    for _ in 0..MAX_MOVE_ATTEMPTS {
+        let dst = unique_target_path(&target_dir, file_name);
+        let _hold = gate.hold(&[src, &dst], on_release);
+        match move_no_clobber(src, &dst) {
+            Ok(()) => return Ok(dst),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(anyhow::Error::new(err)
+                    .context(format!("파일을 옮기지 못했어요: {}", src.display())));
+            }
+        }
+    }
+    anyhow::bail!("날짜 폴더에 같은 이름이 너무 많아 옮기지 못했어요")
 }
 
 fn find_unorganized(
@@ -206,6 +242,25 @@ mod tests {
     use catchup_index::{NewShot, OcrStatus};
 
     use super::*;
+
+    #[test]
+    fn move_no_clobber_never_replaces_an_existing_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("a.png");
+        let dst = tmp.path().join("b.png");
+        fs::write(&src, b"new").unwrap();
+        fs::write(&dst, b"old").unwrap();
+
+        let err = move_no_clobber(&src, &dst).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&src).unwrap(), b"new");
+        assert_eq!(fs::read(&dst).unwrap(), b"old");
+
+        fs::remove_file(&dst).unwrap();
+        move_no_clobber(&src, &dst).unwrap();
+        assert!(!src.exists());
+        assert_eq!(fs::read(&dst).unwrap(), b"new");
+    }
 
     #[test]
     fn direct_child_and_under_dir_checks_respect_boundaries() {
