@@ -298,31 +298,34 @@ pub async fn copy_text(text: String) -> Result<(), String> {
     Ok(())
 }
 
-/// OCR로 색인해 둔 글자 전체를 클립보드에 넣습니다. 이미지를 다시 읽지 않고 DB의 글자를 씁니다.
+/// 스크린샷의 글자 전체를 편집 창에 보이는 그대로 클립보드에 넣습니다.
+///
+/// 색인 글자(`ocr_text`)는 검색이 잘 되도록 언어 엔진마다 그림 전체를 읽은 결과를 모두 합친 것이라,
+/// 한국어 줄을 일본어·중국어 엔진이 잘못 읽은 줄까지 들어 있습니다. 그래서 편집 창과 같이 다시 읽고
+/// 같은 자리를 겹쳐 읽은 줄은 하나만 남깁니다.
 #[tauri::command]
 pub async fn copy_shot_text(storage: State<'_, Storage>, id: i64) -> Result<(), String> {
-    let index = storage.index.clone();
+    let lines = read_layout(&storage, id).await?;
+    let text = layout_text(&lines);
+    if text.is_empty() {
+        return Err("이 스크린샷에서 읽은 글자가 없어요".into());
+    }
     tauri::async_runtime::spawn_blocking(move || {
-        let shot = index
-            .get_shot(id)?
-            .ok_or_else(|| anyhow::anyhow!("목록에서 사라진 스크린샷이에요"))?;
-        let text = indexed_text(&shot)?;
-        catchup_platform_win::clipboard::set_text(text).context("클립보드에 넣을 수 없어요")
+        catchup_platform_win::clipboard::set_text(&text).context("클립보드에 넣을 수 없어요")
     })
     .await
     .map_err(|e| readable(e.into()))?
     .map_err(readable)
 }
 
-/// 복사할 색인 글자. 비어 있으면 아직 읽는 중인지, 읽을 글자가 없었는지 알려 줍니다.
-fn indexed_text(shot: &Shot) -> anyhow::Result<&str> {
-    match shot.ocr_text.as_deref().map(str::trim) {
-        Some(text) if !text.is_empty() => Ok(text),
-        _ if shot.ocr_status == catchup_index::OcrStatus::Pending => {
-            anyhow::bail!("아직 글자를 읽는 중이에요")
-        }
-        _ => anyhow::bail!("이 스크린샷에서 읽은 글자가 없어요"),
-    }
+/// 편집 창의 "전체 복사"와 같은 모양: 읽기 순서대로 한 줄씩, 빈 줄은 뺍니다.
+fn layout_text(lines: &[catchup_ocr::OcrLine]) -> String {
+    lines
+        .iter()
+        .map(|line| line.text.trim())
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// 전역 단축키로 가장 최근 스크린샷을 클립보드에 넣고 현재 활성 창에 `Ctrl+V`를 보냅니다.
@@ -649,19 +652,7 @@ pub async fn recognize_shot_text(
     storage: State<'_, Storage>,
     id: i64,
 ) -> Result<Vec<OcrLineDto>, String> {
-    let path = original_path(&storage.index, id).map_err(readable)?;
-    let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("catchup-ocr-select".into())
-        .spawn(move || {
-            let _ = tx.send(catchup_ocr::recognize_layout(&path));
-        })
-        .map_err(|e| readable(e.into()))?;
-    let lines = tauri::async_runtime::spawn_blocking(move || rx.recv())
-        .await
-        .map_err(|e| readable(e.into()))?
-        .map_err(|e| readable(e.into()))?
-        .map_err(|e| readable(anyhow::Error::new(e).context("글자를 읽지 못했어요")))?;
+    let lines = read_layout(&storage, id).await?;
     Ok(lines
         .into_iter()
         .map(|line| OcrLineDto {
@@ -679,6 +670,25 @@ pub async fn recognize_shot_text(
                 .collect(),
         })
         .collect())
+}
+
+/// 원본을 다시 읽어 단어 좌표가 있는 줄 목록을 얻습니다. 언어 엔진 여럿이 같은 자리를 읽은 줄은 하나만 남깁니다.
+///
+/// WinRT OCR은 MTA 스레드가 필요해서 전용 스레드에서 읽습니다.
+async fn read_layout(storage: &Storage, id: i64) -> Result<Vec<catchup_ocr::OcrLine>, String> {
+    let path = original_path(&storage.index, id).map_err(readable)?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("catchup-ocr-select".into())
+        .spawn(move || {
+            let _ = tx.send(catchup_ocr::recognize_layout(&path));
+        })
+        .map_err(|e| readable(e.into()))?;
+    tauri::async_runtime::spawn_blocking(move || rx.recv())
+        .await
+        .map_err(|e| readable(e.into()))?
+        .map_err(|e| readable(e.into()))?
+        .map_err(|e| readable(anyhow::Error::new(e).context("글자를 읽지 못했어요")))
 }
 
 /// 편집 창이 보낸 PNG 바이트를 꺼냅니다.
@@ -1076,7 +1086,7 @@ mod tests {
     use std::path::PathBuf;
 
     use catchup_core::ShotSource;
-    use catchup_index::{NewShot, OcrStatus};
+    use catchup_index::NewShot;
 
     use super::*;
 
@@ -1128,38 +1138,17 @@ mod tests {
     }
 
     #[test]
-    fn indexed_text_returns_trimmed_text_or_explains_why_empty() {
-        let index = Index::open_in_memory().unwrap();
-        let shot = index
-            .insert_shot(&NewShot::new(
-                PathBuf::from("C:/s/a.png"),
-                ShotSource::File,
-                1,
-            ))
-            .unwrap();
-        let reload = |id| index.get_shot(id).unwrap().unwrap();
-
-        let err = indexed_text(&reload(shot.id)).unwrap_err();
-        assert!(err.to_string().contains("읽는 중"));
-
-        index
-            .set_ocr(
-                shot.id,
-                OcrStatus::Done,
-                Some("\n결제 완료\n주문 번호 1234\n"),
-            )
-            .unwrap();
+    fn layout_text_joins_lines_in_order_without_blanks() {
+        let line = |text: &str| catchup_ocr::OcrLine {
+            text: text.to_owned(),
+            words: Vec::new(),
+        };
         assert_eq!(
-            indexed_text(&reload(shot.id)).unwrap(),
+            layout_text(&[line(" 결제 완료 "), line(""), line("주문 번호 1234")]),
             "결제 완료\n주문 번호 1234"
         );
-
-        index.set_ocr(shot.id, OcrStatus::Done, Some("  ")).unwrap();
-        let err = indexed_text(&reload(shot.id)).unwrap_err();
-        assert!(err.to_string().contains("읽은 글자가 없어요"));
-
-        index.set_ocr(shot.id, OcrStatus::Failed, None).unwrap();
-        assert!(indexed_text(&reload(shot.id)).is_err());
+        assert_eq!(layout_text(&[line("  ")]), "");
+        assert_eq!(layout_text(&[]), "");
     }
 
     #[test]
