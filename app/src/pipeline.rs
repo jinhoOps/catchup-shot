@@ -772,11 +772,22 @@ impl Pipeline {
 
     fn rename(&self, from: &Path, to: &Path) -> anyhow::Result<()> {
         let (from, to) = (normalize_path(from), normalize_path(to));
-        // `to` 자리에 있던 행은 rename_path가 지우므로, 그 썸네일 캐시와 UI 항목도 정리합니다.
-        if let Some(replaced) = self.index.find_by_path(&to)?
-            && self.index.find_by_path(&from)?.map(|s| s.id) != Some(replaced.id)
-        {
-            self.remove(&to)?;
+        let source = self.index.find_by_path(&from)?;
+        if let Some(existing) = self.index.find_by_path(&to)? {
+            match source {
+                // `from`을 모르는데 `to`는 이미 같은 내용으로 색인돼 있으면 앱이 직접 옮기고(날짜 폴더
+                // 정리) 먼저 색인한 파일입니다. 지웠다 다시 넣으면 알림이 두 번 뜨므로 그대로 둡니다.
+                None if existing.hash.as_deref()
+                    == imaging::hash_file(&to).ok().as_ref().map(|h| h.as_slice()) =>
+                {
+                    return Ok(());
+                }
+                // 모르는 파일이 색인된 파일을 덮어썼습니다. 옛 행을 지우고 아래에서 새 파일로 넣습니다.
+                None => self.remove(&to)?,
+                // `to` 자리에 있던 다른 행은 rename_path가 지우므로, 그 썸네일 캐시와 UI 항목도 정리합니다.
+                Some(source) if source.id != existing.id => self.remove(&to)?,
+                Some(_) => {}
+            }
         }
         if !self.index.rename_path(&from, &to)? {
             // 모르는 파일이 이미지 이름으로 바뀌었으면 새 파일로 봅니다.
@@ -1298,6 +1309,44 @@ mod tests {
         assert_eq!(
             moved_path.parent().and_then(|d| d.parent()),
             Some(shots.as_path())
+        );
+    }
+
+    #[test]
+    fn late_rename_event_for_an_organized_shot_keeps_its_row() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (mut p, rec) = pipeline(root);
+        let shots = normalize_path(&root.join("Screenshots"));
+        fs::create_dir_all(&shots).unwrap();
+        p.config = WatchConfig {
+            watch_subfolders: true,
+            organize_by_date: true,
+            date_folder_format: "yyyy-MM-dd".into(),
+        };
+        p.set_folders_split(std::slice::from_ref(&shots), None);
+
+        let live = shots.join("shot.png");
+        png(&live, 32, 32);
+        p.handle(WatchEvent::Created(live.clone()));
+        let first = p.index.list_shots(None, 10).unwrap().items;
+        assert_eq!(first.len(), 1);
+        let moved = first[0].path.clone();
+
+        // 감시기가 방금 앱이 한 이동을 뒤늦게 rename 한 쌍으로 알려 줍니다.
+        p.handle(WatchEvent::Renamed {
+            from: normalize_path(&live),
+            to: moved.clone(),
+        });
+
+        let after = p.index.list_shots(None, 10).unwrap().items;
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].id, first[0].id, "row must survive the late rename");
+        let log = log(&rec);
+        assert_eq!(log.iter().filter(|l| l.starts_with("tray:new")).count(), 1);
+        assert!(
+            !log.iter().any(|l| l.starts_with("shot:removed")),
+            "{log:?}"
         );
     }
 }
