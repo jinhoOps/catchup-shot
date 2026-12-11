@@ -37,6 +37,8 @@ export const ko = {
   hintReveal: "폴더에서 보기",
   hintDrag: "끌어서 바로 붙여넣기",
   hintPick: "여러 장 고르기",
+  hintPickHow: "빈 곳에서 끌어 상자로 고르거나, 카드 왼쪽 위 동그라미·Ctrl·Shift+클릭으로 고르기",
+  pickToggle: "고르기 (Ctrl+클릭)",
   picked: (n: number) => `${n}장 고름`,
   hintDragMany: "끌어서 한 번에 보내기",
   hintCopyMany: "파일로 복사",

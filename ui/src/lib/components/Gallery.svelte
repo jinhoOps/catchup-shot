@@ -80,7 +80,8 @@
     const set = new Set(picked);
     return visible.filter((s) => set.has(s.id)).map((s) => s.id);
   });
-  const multi = $derived(pickedVisible.length > 1);
+  /** 한 장이라도 골랐으면 "고르는 중": 모든 카드에 고르기 동그라미를 보이고 끌기·복사가 고른 장을 따릅니다. */
+  const picking = $derived(pickedVisible.length > 0);
   const pickedSet = $derived(new Set(pickedVisible));
 
   const cardEl = (id: number) => document.getElementById(`shot-${id}`);
@@ -90,8 +91,11 @@
     selectedId = id;
   }
 
-  /** 카드 클릭: 보조키 없이 누르면 그 한 장만, Ctrl은 넣고 빼기, Shift는 기준 카드부터 범위. */
-  function pick(id: number, mods: { ctrl: boolean; shift: boolean }) {
+  /**
+   * 카드 클릭: 보조키 없이 누르면 그 한 장만, Ctrl은 넣고 빼기, Shift는 기준 카드부터 범위.
+   * `toggle`(카드의 고르기 동그라미)은 지금 선택된 카드를 끌어들이지 않고 이 카드만 넣고 뺍니다.
+   */
+  function pick(id: number, mods: { ctrl: boolean; shift: boolean; toggle?: boolean }) {
     if (mods.shift) {
       const ids = visible.map((s) => s.id);
       const from = ids.indexOf(anchorId ?? activeId ?? id);
@@ -102,6 +106,9 @@
       } else {
         picked = [id];
       }
+    } else if (mods.toggle) {
+      picked = picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id];
+      anchorId = id;
     } else if (mods.ctrl) {
       // 처음 Ctrl+클릭이면 지금 선택된 카드도 함께 고른 것으로 봅니다.
       const base = picked.length > 0 ? picked : activeId !== null && activeId !== id ? [activeId] : [];
@@ -116,6 +123,101 @@
 
   function clearPicked() {
     picked = [];
+  }
+
+  /** 빈 곳에서 이만큼 끌어야 사각형 고르기로 봅니다(그보다 짧으면 빈 곳 클릭). */
+  const MARQUEE_THRESHOLD_PX = 4;
+  /** 포인터가 목록 위아래 끝에서 이 안쪽이면 저절로 스크롤합니다. */
+  const MARQUEE_EDGE_PX = 40;
+
+  /** 사각형 고르기 상자(스크롤 내용 좌표). 끄는 동안에만 있습니다. */
+  let marquee = $state<{ x: number; y: number; w: number; h: number } | null>(null);
+  let marqueeStart: { x: number; y: number; pointerId: number; base: number[]; moved: boolean } | null =
+    null;
+  let marqueePointer = { x: 0, y: 0 };
+  let marqueeFrame = 0;
+
+  /** 화면 좌표를 스크롤 내용 좌표로 바꿉니다. */
+  function contentPoint(clientX: number, clientY: number) {
+    const r = scroller!.getBoundingClientRect();
+    return { x: clientX - r.left + scroller!.scrollLeft, y: clientY - r.top + scroller!.scrollTop };
+  }
+
+  /** 탐색기처럼 빈 곳에서 끌어 사각형으로 고릅니다. Ctrl·Shift를 누르고 시작하면 이미 고른 장에 더합니다. */
+  function onScrollerPointerDown(e: PointerEvent) {
+    if (e.button !== 0 || !scroller) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('[role="option"], button, a, input')) return;
+    // 스크롤바를 잡은 것이면 넘깁니다.
+    if (e.clientX - scroller.getBoundingClientRect().left >= scroller.clientWidth) return;
+    e.preventDefault();
+    closeContextMenu();
+    marqueeStart = {
+      ...contentPoint(e.clientX, e.clientY),
+      pointerId: e.pointerId,
+      base: e.ctrlKey || e.shiftKey ? [...pickedVisible] : [],
+      moved: false,
+    };
+    marqueePointer = { x: e.clientX, y: e.clientY };
+    scroller.setPointerCapture(e.pointerId);
+  }
+
+  function onScrollerPointerMove(e: PointerEvent) {
+    if (!marqueeStart || e.pointerId !== marqueeStart.pointerId) return;
+    marqueePointer = { x: e.clientX, y: e.clientY };
+    updateMarquee();
+    if (marqueeStart.moved && !marqueeFrame) marqueeFrame = requestAnimationFrame(autoScrollMarquee);
+  }
+
+  function updateMarquee() {
+    const start = marqueeStart;
+    if (!start || !scroller) return;
+    const p = contentPoint(marqueePointer.x, marqueePointer.y);
+    if (!start.moved && Math.hypot(p.x - start.x, p.y - start.y) <= MARQUEE_THRESHOLD_PX) return;
+    start.moved = true;
+    const box = {
+      x: Math.min(start.x, p.x),
+      y: Math.min(start.y, p.y),
+      w: Math.abs(p.x - start.x),
+      h: Math.abs(p.y - start.y),
+    };
+    marquee = box;
+    const inBox = (id: number) => {
+      const el = cardEl(id);
+      if (!el) return false;
+      const c = el.getBoundingClientRect();
+      const { x, y } = contentPoint(c.left, c.top);
+      return x < box.x + box.w && x + c.width > box.x && y < box.y + box.h && y + c.height > box.y;
+    };
+    picked = visible.filter((s) => start.base.includes(s.id) || inBox(s.id)).map((s) => s.id);
+  }
+
+  /** 끄는 동안 포인터가 위아래 끝에 가까우면 그만큼 빠르게 스크롤하며 상자를 늘립니다. */
+  function autoScrollMarquee() {
+    marqueeFrame = 0;
+    if (!marqueeStart || !scroller) return;
+    const r = scroller.getBoundingClientRect();
+    const y = marqueePointer.y;
+    const dy =
+      y < r.top + MARQUEE_EDGE_PX
+        ? -Math.ceil((r.top + MARQUEE_EDGE_PX - y) / 4)
+        : y > r.bottom - MARQUEE_EDGE_PX
+          ? Math.ceil((y - (r.bottom - MARQUEE_EDGE_PX)) / 4)
+          : 0;
+    if (dy === 0) return;
+    scroller.scrollTop += dy;
+    updateMarquee();
+    marqueeFrame = requestAnimationFrame(autoScrollMarquee);
+  }
+
+  function onScrollerPointerEnd(e: PointerEvent) {
+    if (!marqueeStart || e.pointerId !== marqueeStart.pointerId) return;
+    // 끌지 않고 빈 곳을 누르면 고르기를 풉니다(탐색기와 같음).
+    if (!marqueeStart.moved && !e.ctrlKey && !e.shiftKey) clearPicked();
+    marqueeStart = null;
+    marquee = null;
+    cancelAnimationFrame(marqueeFrame);
+    marqueeFrame = 0;
   }
 
   /** 키보드로 고른 카드에 포커스를 옮기고 보이게 스크롤합니다. */
@@ -213,7 +315,7 @@
   async function drag(id: number) {
     try {
       // 고른 카드 중 하나를 끌면 고른 장을 모두, 아니면 그 한 장만 끕니다(탐색기와 같음).
-      if (multi && pickedSet.has(id)) {
+      if (picking && pickedSet.has(id)) {
         await startDragMany(pickedVisible);
       } else {
         clearPicked();
@@ -258,7 +360,7 @@
     e.preventDefault();
     if (e.repeat) return;
     if (e.ctrlKey) revealShot(id);
-    else if (multi) void copyPicked(true);
+    else if (picking) void copyPicked(true);
     else copy(id, true);
   }
 
@@ -304,13 +406,13 @@
     if (e.key === "Escape") {
       e.preventDefault();
       if (contextMenu) closeContextMenu();
-      else if (multi) clearPicked();
+      else if (picking) clearPicked();
       else if (finder.query) clearSearch();
       else hideGallery().catch(showError);
       return;
     }
     if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "c") {
-      if (!isEditable(e.target) && multi) {
+      if (!isEditable(e.target) && picking) {
         e.preventDefault();
         if (!e.repeat) void copyPicked();
       } else if (!isEditable(e.target) && activeId !== null) {
@@ -474,7 +576,25 @@
   </header>
 
   <main class="relative min-h-0 flex-1">
-    <div bind:this={scroller} onscroll={closeContextMenu} class="h-full overflow-y-auto px-4 pt-3 pb-14">
+    <!-- 빈 곳 끌기 = 사각형 고르기(마우스 전용). 키보드는 Ctrl+A·Shift+클릭으로 같은 일을 합니다. -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      bind:this={scroller}
+      onscroll={closeContextMenu}
+      onpointerdown={onScrollerPointerDown}
+      onpointermove={onScrollerPointerMove}
+      onpointerup={onScrollerPointerEnd}
+      onpointercancel={onScrollerPointerEnd}
+      class="relative h-full overflow-y-auto px-4 pt-3 pb-14"
+    >
+      {#if marquee}
+        <!-- 사각형 고르기 상자 -->
+        <div
+          class="pointer-events-none absolute z-10 rounded-[3px] border border-tomato bg-tomato-soft/40"
+          style="left: {marquee.x}px; top: {marquee.y}px; width: {marquee.w}px; height: {marquee.h}px;"
+          aria-hidden="true"
+        ></div>
+      {/if}
       {#if results}
         {@const particle = subjectParticle(results.query)}
         {#if results.failed}
@@ -512,7 +632,8 @@
                 selected={shot.id === activeId}
                 copied={shot.id === copiedId}
                 tabbable={shot.id === tabbableId}
-                picked={multi && pickedSet.has(shot.id)}
+                picked={pickedSet.has(shot.id)}
+                {picking}
                 onselect={select}
                 onpick={pick}
                 oncopy={(id) => copy(id)}
@@ -558,7 +679,8 @@
                     selected={shot.id === activeId}
                     copied={shot.id === copiedId}
                     tabbable={shot.id === tabbableId}
-                    picked={multi && pickedSet.has(shot.id)}
+                    picked={pickedSet.has(shot.id)}
+                    {picking}
                     onselect={select}
                     onpick={pick}
                     oncopy={(id) => copy(id)}
@@ -583,7 +705,7 @@
   <footer
     class="flex h-[38px] shrink-0 items-center gap-3 border-t border-divider px-4 text-xs whitespace-nowrap text-text-muted"
   >
-    {#if multi}
+    {#if picking}
       <span class="flex min-w-0 items-center gap-1.5 overflow-hidden" aria-live="polite">
         <span class="font-semibold text-tomato-text">{ko.picked(pickedVisible.length)}</span>
         <span aria-hidden="true">·</span>
@@ -617,7 +739,7 @@
       {#if progress && !searching}
         <span class="ml-auto"><OcrProgress done={progress.done} total={progress.total} /></span>
       {:else}
-        <span class="ml-auto truncate" title="Ctrl·Shift+클릭: {ko.hintPick}">{ko.hintDrag}</span>
+        <span class="ml-auto truncate" title={ko.hintPickHow}>{ko.hintDrag}</span>
       {/if}
     {/if}
   </footer>
@@ -632,7 +754,7 @@
       style="left: {contextMenu.x}px; top: {contextMenu.y}px;"
       class="fixed z-40 min-w-[180px] rounded-[10px] border border-border bg-surface p-1 shadow-md"
     >
-      {#if multi}
+      {#if picking}
         <button
           type="button"
           role="menuitem"

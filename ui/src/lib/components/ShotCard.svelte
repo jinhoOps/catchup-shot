@@ -12,6 +12,7 @@
     shot,
     selected = false,
     picked = false,
+    picking = false,
     tabbable = false,
     copied = false,
     query = null,
@@ -27,6 +28,8 @@
     selected?: boolean;
     /** Ctrl/Shift+클릭으로 여러 장 중 하나로 고름. 선택 링과 체크 배지를 보여 줍니다. */
     picked?: boolean;
+    /** 목록에서 한 장이라도 골랐음. 모든 카드에 고르기 동그라미를 늘 보입니다(평소엔 hover 때만). */
+    picking?: boolean;
     /** 로빙 tabindex: 목록에서 Tab으로 들어올 카드 하나만 true */
     tabbable?: boolean;
     /** 방금 복사함. 복사 버튼을 잠깐 체크 표시로 바꿉니다. */
@@ -37,8 +40,11 @@
      */
     query?: string | null;
     onselect: (id: number) => void;
-    /** 카드를 클릭했을 때(끌기가 아니었을 때). Ctrl·Shift로 여러 장을 고릅니다. */
-    onpick: (id: number, mods: { ctrl: boolean; shift: boolean }) => void;
+    /**
+     * 카드를 클릭했을 때(끌기가 아니었을 때). Ctrl·Shift로 여러 장을 고릅니다.
+     * 고르기 동그라미를 누르면 `toggle`로 이 카드만 넣고 뺍니다.
+     */
+    onpick: (id: number, mods: { ctrl: boolean; shift: boolean; toggle?: boolean }) => void;
     /** 복사 버튼(hover)을 눌렀을 때 */
     oncopy: (id: number) => void;
     /** 카드를 더블 클릭했을 때(끌기가 아니었을 때). 뷰어·편집 창을 엽니다. */
@@ -115,6 +121,11 @@
     onactivate(shot.id);
   }
 
+  function onPickClick(e: MouseEvent) {
+    e.stopPropagation();
+    onpick(shot.id, { ctrl: false, shift: e.shiftKey, toggle: !e.shiftKey });
+  }
+
   function onCopyClick(e: MouseEvent) {
     e.stopPropagation();
     onselect(shot.id);
@@ -170,12 +181,30 @@
       <div class="size-full animate-pulse rounded-[4px] bg-divider" role="img" aria-label={ko.thumbLoading}></div>
     {/if}
 
-    {#if picked}
-      <!-- 여러 장 고르기 표시: 왼쪽 위 Tomato 체크 (lucide "check") -->
+    <!-- 고르기 동그라미(왼쪽 위). 평소엔 hover 때만, 한 장이라도 골랐으면 모든 카드에 보입니다. 마우스 전용이고
+         키보드는 Ctrl·Shift+화살표 대신 Ctrl+A·Ctrl/Shift+클릭으로 고릅니다. -->
+    <button
+      type="button"
+      tabindex="-1"
+      aria-hidden="true"
+      title={picked ? ko.hintUnpick : ko.pickToggle}
+      class={[
+        "absolute top-1 left-1 z-10 grid size-7 place-items-center rounded-full transition-opacity duration-100 motion-reduce:transition-none",
+        picked || picking ? "opacity-100" : "opacity-0 group-hover:opacity-100",
+      ]}
+      onpointerdown={(e) => e.stopPropagation()}
+      onclick={onPickClick}
+      ondblclick={(e) => e.stopPropagation()}
+    >
       <span
-        class="pointer-events-none absolute top-1.5 left-1.5 z-10 grid size-5 place-items-center rounded-full bg-tomato text-on-tomato shadow-xs"
-        aria-hidden="true"
+        class={[
+          "grid size-5 place-items-center rounded-full border-2 shadow-xs transition-colors duration-100",
+          picked
+            ? "border-tomato bg-tomato text-on-tomato"
+            : "border-surface bg-text/25 text-transparent hover:bg-text/40",
+        ]}
       >
+        <!-- lucide "check" -->
         <svg
           width="12"
           height="12"
@@ -189,7 +218,7 @@
           <path d="M20 6 9 17l-5-5" />
         </svg>
       </span>
-    {/if}
+    </button>
 
     <!-- hover: --surface 위 4% 어둡게 (DESIGN.md §7) -->
     <div
