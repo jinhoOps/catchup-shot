@@ -298,6 +298,33 @@ pub async fn copy_text(text: String) -> Result<(), String> {
     Ok(())
 }
 
+/// OCR로 색인해 둔 글자 전체를 클립보드에 넣습니다. 이미지를 다시 읽지 않고 DB의 글자를 씁니다.
+#[tauri::command]
+pub async fn copy_shot_text(storage: State<'_, Storage>, id: i64) -> Result<(), String> {
+    let index = storage.index.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let shot = index
+            .get_shot(id)?
+            .ok_or_else(|| anyhow::anyhow!("목록에서 사라진 스크린샷이에요"))?;
+        let text = indexed_text(&shot)?;
+        catchup_platform_win::clipboard::set_text(text).context("클립보드에 넣을 수 없어요")
+    })
+    .await
+    .map_err(|e| readable(e.into()))?
+    .map_err(readable)
+}
+
+/// 복사할 색인 글자. 비어 있으면 아직 읽는 중인지, 읽을 글자가 없었는지 알려 줍니다.
+fn indexed_text(shot: &Shot) -> anyhow::Result<&str> {
+    match shot.ocr_text.as_deref().map(str::trim) {
+        Some(text) if !text.is_empty() => Ok(text),
+        _ if shot.ocr_status == catchup_index::OcrStatus::Pending => {
+            anyhow::bail!("아직 글자를 읽는 중이에요")
+        }
+        _ => anyhow::bail!("이 스크린샷에서 읽은 글자가 없어요"),
+    }
+}
+
 /// 전역 단축키로 가장 최근 스크린샷을 클립보드에 넣고 현재 활성 창에 `Ctrl+V`를 보냅니다.
 pub fn paste_latest_shot(app: &AppHandle) {
     let storage = app.state::<Storage>();
@@ -980,7 +1007,7 @@ mod tests {
     use std::path::PathBuf;
 
     use catchup_core::ShotSource;
-    use catchup_index::NewShot;
+    use catchup_index::{NewShot, OcrStatus};
 
     use super::*;
 
@@ -1029,6 +1056,41 @@ mod tests {
 
         std::fs::write(&gone, b"x").unwrap();
         assert_eq!(original_path(&index, shot.id).unwrap(), gone);
+    }
+
+    #[test]
+    fn indexed_text_returns_trimmed_text_or_explains_why_empty() {
+        let index = Index::open_in_memory().unwrap();
+        let shot = index
+            .insert_shot(&NewShot::new(
+                PathBuf::from("C:/s/a.png"),
+                ShotSource::File,
+                1,
+            ))
+            .unwrap();
+        let reload = |id| index.get_shot(id).unwrap().unwrap();
+
+        let err = indexed_text(&reload(shot.id)).unwrap_err();
+        assert!(err.to_string().contains("읽는 중"));
+
+        index
+            .set_ocr(
+                shot.id,
+                OcrStatus::Done,
+                Some("\n결제 완료\n주문 번호 1234\n"),
+            )
+            .unwrap();
+        assert_eq!(
+            indexed_text(&reload(shot.id)).unwrap(),
+            "결제 완료\n주문 번호 1234"
+        );
+
+        index.set_ocr(shot.id, OcrStatus::Done, Some("  ")).unwrap();
+        let err = indexed_text(&reload(shot.id)).unwrap_err();
+        assert!(err.to_string().contains("읽은 글자가 없어요"));
+
+        index.set_ocr(shot.id, OcrStatus::Failed, None).unwrap();
+        assert!(indexed_text(&reload(shot.id)).is_err());
     }
 
     #[test]

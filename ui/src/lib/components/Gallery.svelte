@@ -5,6 +5,7 @@
     copyOriginal,
     copyPng,
     copyShotFiles,
+    copyShotText,
     hideGallery,
     hideShot,
     listShots,
@@ -282,7 +283,7 @@
     // 고르지 않은 카드를 우클릭하면 그 카드만 다룹니다(탐색기와 같음).
     if (!pickedSet.has(id)) clearPicked();
     const x = Math.max(8, Math.min(e.clientX, window.innerWidth - 196));
-    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - 210));
+    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - 250));
     contextMenu = { shot, x, y };
   }
 
@@ -306,6 +307,16 @@
       await copyOriginal(id);
       flashCopied(id);
       showToast(ko.copiedOriginal);
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  /** 색인해 둔 OCR 글자 전체를 복사합니다. 일부만 고르려면 편집 창의 글자 선택을 씁니다. */
+  async function copyShotTextItem(id: number) {
+    try {
+      await copyShotText(id);
+      showToast(ko.copiedText);
     } catch (err) {
       showError(err);
     }
@@ -815,6 +826,14 @@
       >
         <span>{ko.menu.copyOriginal}</span>
         <span class="text-[11px] text-text-muted">Ctrl+C</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider"
+        onclick={() => runMenuAction(copyShotTextItem)}
+      >
+        <span>{ko.menu.copyText}</span>
       </button>
       <button
         type="button"

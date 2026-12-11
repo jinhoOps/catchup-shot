@@ -141,6 +141,7 @@ main에서 컴파일만 해서 데워 두고(의존성 변경 시·주 2회), �
 | `copy_png(id: i64)` | `()` |
 | `copy_original(id: i64)` | `()` (원본 파일 형식 그대로 클립보드 복사) |
 | `copy_text(text: String)` | `()` (유니코드 텍스트 클립보드 복사) |
+| `copy_shot_text(id: i64)` | `()` (색인해 둔 OCR 글자 전체를 텍스트로 복사, 다시 읽지 않음) |
 | `reveal(id: i64)` | `()` |
 | `hide_shot(id: i64)` | `()` (갤러리·검색에서 숨김, 원본 파일 유지) |
 | `hide_gallery()` | `()` |

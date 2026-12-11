@@ -19,6 +19,7 @@ export const ko = {
   copied: "PNG로 복사했어요",
   copiedOriginal: "원본 파일을 복사했어요",
   copiedMany: (n: number) => `${n}장을 파일로 복사했어요`,
+  copiedText: "읽은 글자를 복사했어요",
   hiddenToast: "목록에서 숨겼어요",
   commandFailed: "작업을 끝내지 못했어요",
   menu: {
@@ -26,6 +27,7 @@ export const ko = {
     edit: "보기·편집",
     copyPng: "PNG로 복사",
     copyOriginal: "원본 파일 복사",
+    copyText: "읽은 글자 모두 복사",
     reveal: "폴더에서 보기",
     hide: "목록에서 숨기기",
     copyPicked: (n: number) => `고른 ${n}장 복사`,

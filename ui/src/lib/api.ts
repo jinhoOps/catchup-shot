@@ -25,6 +25,9 @@ export const copyOriginal = (id: number) => invoke<void>("copy_original", { id }
 /** 선택한 텍스트를 클립보드에 복사합니다. */
 export const copyText = (text: string) => invoke<void>("copy_text", { text });
 
+/** OCR로 색인해 둔 글자 전체를 클립보드에 복사합니다(다시 읽지 않음). */
+export const copyShotText = (id: number) => invoke<void>("copy_shot_text", { id });
+
 /** 탐색기에서 원본 파일을 선택한 채로 폴더를 엽니다. */
 export const reveal = (id: number) => invoke<void>("reveal", { id });
 

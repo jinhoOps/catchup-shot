@@ -168,6 +168,10 @@ export function installMock(params: URLSearchParams) {
         console.info("[mock] copy_text", text);
         return null;
       }
+      if (cmd === "copy_shot_text") {
+        console.info("[mock] copy_shot_text", args);
+        return null;
+      }
       if (cmd === "hide_shot") {
         const { id } = args as { id: number };
         const idx = shots.findIndex((s) => s.id === id);

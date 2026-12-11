@@ -50,6 +50,7 @@ fn main() {
             commands::copy_png,
             commands::copy_original,
             commands::copy_text,
+            commands::copy_shot_text,
             commands::reveal,
             commands::hide_shot,
             commands::hide_gallery,
