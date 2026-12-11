@@ -11,10 +11,12 @@
   let {
     shot,
     selected = false,
+    picked = false,
     tabbable = false,
     copied = false,
     query = null,
     onselect,
+    onpick,
     oncopy,
     onactivate,
     ondrag,
@@ -23,6 +25,8 @@
     shot: ShotDto;
     /** 선택 링과 굵은 시간 표시 */
     selected?: boolean;
+    /** Ctrl/Shift+클릭으로 여러 장 중 하나로 고름. 선택 링과 체크 배지를 보여 줍니다. */
+    picked?: boolean;
     /** 로빙 tabindex: 목록에서 Tab으로 들어올 카드 하나만 true */
     tabbable?: boolean;
     /** 방금 복사함. 복사 버튼을 잠깐 체크 표시로 바꿉니다. */
@@ -33,6 +37,8 @@
      */
     query?: string | null;
     onselect: (id: number) => void;
+    /** 카드를 클릭했을 때(끌기가 아니었을 때). Ctrl·Shift로 여러 장을 고릅니다. */
+    onpick: (id: number, mods: { ctrl: boolean; shift: boolean }) => void;
     /** 복사 버튼(hover)을 눌렀을 때 */
     oncopy: (id: number) => void;
     /** 카드를 더블 클릭했을 때(끌기가 아니었을 때). 뷰어·편집 창을 엽니다. */
@@ -91,8 +97,10 @@
       suppressClick = false;
       return;
     }
+    // 포커스(=선택 이동)보다 먼저 고릅니다. Ctrl+클릭은 지금 선택된 카드를 함께 고르는데, 포커스를 먼저
+    // 옮기면 그 카드가 이 카드로 바뀌어 버립니다.
+    onpick(shot.id, { ctrl: e.ctrlKey, shift: e.shiftKey });
     (e.currentTarget as HTMLElement).focus({ preventScroll: true });
-    onselect(shot.id);
   }
 
   function ondblclick(e: MouseEvent) {
@@ -124,7 +132,7 @@
 <div
   id="shot-{shot.id}"
   role="option"
-  aria-selected={selected}
+  aria-selected={selected || picked}
   aria-label={label}
   tabindex={tabbable ? 0 : -1}
   title={shot.fileName}
@@ -144,7 +152,7 @@
     class={[
       "relative grid aspect-[16/10] place-items-center overflow-hidden rounded-lg border border-border bg-divider/55 p-1",
       "outline-2 outline-offset-2",
-      selected ? "outline-tomato" : "outline-transparent",
+      selected || picked ? "outline-tomato" : "outline-transparent",
     ]}
   >
     {#if src}
@@ -158,6 +166,27 @@
       />
     {:else}
       <div class="size-full animate-pulse rounded-[4px] bg-divider" role="img" aria-label={ko.thumbLoading}></div>
+    {/if}
+
+    {#if picked}
+      <!-- 여러 장 고르기 표시: 왼쪽 위 Tomato 체크 (lucide "check") -->
+      <span
+        class="pointer-events-none absolute top-1.5 left-1.5 z-10 grid size-5 place-items-center rounded-full bg-tomato text-on-tomato shadow-xs"
+        aria-hidden="true"
+      >
+        <svg
+          width="12"
+          height="12"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="3"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M20 6 9 17l-5-5" />
+        </svg>
+      </span>
     {/if}
 
     <!-- hover: --surface 위 4% 어둡게 (DESIGN.md §7) -->
@@ -196,7 +225,7 @@
       onclick={onCopyClick}
       ondblclick={(e) => e.stopPropagation()}
     >
-{#if copied}
+      {#if copied}
         <!-- lucide "check" (stroke 1.75) -->
         <svg
           width="16"
@@ -212,7 +241,7 @@
           <path d="M20 6 9 17l-5-5" />
         </svg>
       {:else}
-              <!-- lucide "copy" (stroke 1.75) -->
+        <!-- lucide "copy" (stroke 1.75) -->
         <svg
           width="16"
           height="16"

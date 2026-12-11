@@ -18,6 +18,7 @@ export const ko = {
   copyButton: "PNG로 복사",
   copied: "PNG로 복사했어요",
   copiedOriginal: "원본 파일을 복사했어요",
+  copiedMany: (n: number) => `${n}장을 파일로 복사했어요`,
   hiddenToast: "목록에서 숨겼어요",
   commandFailed: "작업을 끝내지 못했어요",
   menu: {
@@ -27,6 +28,7 @@ export const ko = {
     copyOriginal: "원본 파일 복사",
     reveal: "폴더에서 보기",
     hide: "목록에서 숨기기",
+    copyPicked: (n: number) => `고른 ${n}장 복사`,
   },
   // 푸터 단축키 힌트 (DESIGN.md §6-1)
   hintEdit: "보기·편집",
@@ -34,6 +36,11 @@ export const ko = {
   hintCopyOriginal: "원본 복사",
   hintReveal: "폴더에서 보기",
   hintDrag: "끌어서 바로 붙여넣기",
+  hintPick: "여러 장 고르기",
+  picked: (n: number) => `${n}장 고름`,
+  hintDragMany: "끌어서 한 번에 보내기",
+  hintCopyMany: "파일로 복사",
+  hintUnpick: "고르기 해제",
   openSettings: "설정",
 
   // 검색 (DESIGN.md §6-2, §7)

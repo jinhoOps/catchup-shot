@@ -11,6 +11,10 @@ export const thumbUrl = (path: string) => convertFileSrc(path);
 
 /** 카드를 끌기 시작할 때(버튼이 눌린 채로) 호출합니다. 놓거나 취소하면 돌아옵니다. */
 export const startDrag = (id: number) => invoke<void>("start_drag", { id });
+/** 여러 장을 한 번에 끕니다. 놓거나 취소할 때까지 기다립니다. */
+export const startDragMany = (ids: number[]) => invoke<void>("start_drag_many", { ids });
+/** 여러 장을 파일로 클립보드에 넣습니다(탐색기·메신저에 붙여 넣기). */
+export const copyShotFiles = (ids: number[]) => invoke<void>("copy_shot_files", { ids });
 
 /** 원본을 PNG로 클립보드에 복사합니다. */
 export const copyPng = (id: number) => invoke<void>("copy_png", { id });

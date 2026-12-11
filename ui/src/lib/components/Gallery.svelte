@@ -4,6 +4,7 @@
   import {
     copyOriginal,
     copyPng,
+    copyShotFiles,
     hideGallery,
     hideShot,
     listShots,
@@ -11,6 +12,7 @@
     openSettings,
     reveal,
     startDrag,
+    startDragMany,
   } from "../api";
   import { groupByDay, insertionIndex } from "../format";
   import { ko } from "../i18n/ko";
@@ -66,10 +68,54 @@
   // 로빙 tabindex: 선택된 카드, 없으면 첫 카드만 Tab으로 들어올 수 있습니다.
   const tabbableId = $derived(activeId ?? visible[0]?.id ?? null);
 
+  /**
+   * Ctrl/Shift+클릭으로 고른 여러 장(탐색기와 같은 규칙). 비어 있으면 평소처럼 선택한 한 장만 다룹니다.
+   * 검색으로 가려진 카드는 빼고, 화면 순서(최신순)로 끌거나 복사합니다.
+   */
+  let picked = $state<number[]>([]);
+  /** Shift+클릭 범위의 시작 카드 */
+  let anchorId: number | null = null;
+  const pickedVisible = $derived.by(() => {
+    if (picked.length === 0) return [];
+    const set = new Set(picked);
+    return visible.filter((s) => set.has(s.id)).map((s) => s.id);
+  });
+  const multi = $derived(pickedVisible.length > 1);
+  const pickedSet = $derived(new Set(pickedVisible));
+
   const cardEl = (id: number) => document.getElementById(`shot-${id}`);
 
+  /** 포커스가 옮겨 간 카드(키보드·클릭 공통). 여러 장 고르기는 바꾸지 않습니다. */
   function select(id: number) {
     selectedId = id;
+  }
+
+  /** 카드 클릭: 보조키 없이 누르면 그 한 장만, Ctrl은 넣고 빼기, Shift는 기준 카드부터 범위. */
+  function pick(id: number, mods: { ctrl: boolean; shift: boolean }) {
+    if (mods.shift) {
+      const ids = visible.map((s) => s.id);
+      const from = ids.indexOf(anchorId ?? activeId ?? id);
+      const to = ids.indexOf(id);
+      if (from >= 0 && to >= 0) {
+        const [a, b] = from <= to ? [from, to] : [to, from];
+        picked = ids.slice(a, b + 1);
+      } else {
+        picked = [id];
+      }
+    } else if (mods.ctrl) {
+      // 처음 Ctrl+클릭이면 지금 선택된 카드도 함께 고른 것으로 봅니다.
+      const base = picked.length > 0 ? picked : activeId !== null && activeId !== id ? [activeId] : [];
+      picked = base.includes(id) ? base.filter((x) => x !== id) : [...base, id];
+      anchorId = id;
+    } else {
+      picked = [];
+      anchorId = id;
+    }
+    selectedId = id;
+  }
+
+  function clearPicked() {
+    picked = [];
   }
 
   /** 키보드로 고른 카드에 포커스를 옮기고 보이게 스크롤합니다. */
@@ -120,6 +166,8 @@
   function openContextMenu(id: number, e: MouseEvent) {
     const shot = visible.find((s) => s.id === id) ?? shots.find((s) => s.id === id);
     if (!shot) return;
+    // 고르지 않은 카드를 우클릭하면 그 카드만 다룹니다(탐색기와 같음).
+    if (!pickedSet.has(id)) clearPicked();
     const x = Math.max(8, Math.min(e.clientX, window.innerWidth - 196));
     const y = Math.max(8, Math.min(e.clientY, window.innerHeight - 210));
     contextMenu = { shot, x, y };
@@ -164,7 +212,28 @@
 
   async function drag(id: number) {
     try {
-      await startDrag(id);
+      // 고른 카드 중 하나를 끌면 고른 장을 모두, 아니면 그 한 장만 끕니다(탐색기와 같음).
+      if (multi && pickedSet.has(id)) {
+        await startDragMany(pickedVisible);
+      } else {
+        clearPicked();
+        selectedId = id;
+        await startDrag(id);
+      }
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  /** 고른 여러 장을 파일로 복사합니다. */
+  async function copyPicked(hideAfter = false) {
+    const ids = pickedVisible;
+    if (ids.length === 0) return;
+    for (const id of ids) press(cardEl(id));
+    try {
+      await copyShotFiles(ids);
+      showToast(ko.copiedMany(ids.length));
+      if (hideAfter) setTimeout(() => hideGallery().catch(showError), HIDE_AFTER_COPY_MS);
     } catch (err) {
       showError(err);
     }
@@ -189,6 +258,7 @@
     e.preventDefault();
     if (e.repeat) return;
     if (e.ctrlKey) revealShot(id);
+    else if (multi) void copyPicked(true);
     else copy(id, true);
   }
 
@@ -230,19 +300,29 @@
   // DESIGN.md §8
   function onKeydown(e: KeyboardEvent) {
     if (e.defaultPrevented || e.isComposing || e.altKey || e.metaKey) return;
-    // Esc: 우클릭 메뉴 닫기 → 검색어 지우기 → 창 닫기
+    // Esc: 우클릭 메뉴 닫기 → 여러 장 고르기 해제 → 검색어 지우기 → 창 닫기
     if (e.key === "Escape") {
       e.preventDefault();
       if (contextMenu) closeContextMenu();
+      else if (multi) clearPicked();
       else if (finder.query) clearSearch();
       else hideGallery().catch(showError);
       return;
     }
     if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "c") {
-      if (!isEditable(e.target) && activeId !== null) {
+      if (!isEditable(e.target) && multi) {
+        e.preventDefault();
+        if (!e.repeat) void copyPicked();
+      } else if (!isEditable(e.target) && activeId !== null) {
         e.preventDefault();
         if (!e.repeat) void copyOriginalShot(activeId);
       }
+      return;
+    }
+    // Ctrl+A: 지금 보이는 카드를 모두 고릅니다(검색창에서는 글자 전체 선택).
+    if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "a" && !isEditable(e.target)) {
+      e.preventDefault();
+      picked = visible.map((s) => s.id);
       return;
     }
     if (isEditable(e.target)) return;
@@ -254,6 +334,7 @@
     if (NAV_KEYS.has(e.key) && !e.ctrlKey && !e.shiftKey) {
       const id = nextId(navGroups, activeId, e.key as NavKey, navCols);
       e.preventDefault();
+      clearPicked();
       // 맨 윗줄에서 ↑는 검색창으로 돌아갑니다.
       if (e.key === "ArrowUp" && (id === null || id === activeId)) focusSearch();
       else if (id !== null) selectAndReveal(id);
@@ -431,7 +512,9 @@
                 selected={shot.id === activeId}
                 copied={shot.id === copiedId}
                 tabbable={shot.id === tabbableId}
+                picked={multi && pickedSet.has(shot.id)}
                 onselect={select}
+                onpick={pick}
                 oncopy={(id) => copy(id)}
                 onactivate={editShot}
                 ondrag={drag}
@@ -475,7 +558,9 @@
                     selected={shot.id === activeId}
                     copied={shot.id === copiedId}
                     tabbable={shot.id === tabbableId}
+                    picked={multi && pickedSet.has(shot.id)}
                     onselect={select}
+                    onpick={pick}
                     oncopy={(id) => copy(id)}
                     onactivate={editShot}
                     ondrag={drag}
@@ -498,29 +583,42 @@
   <footer
     class="flex h-[38px] shrink-0 items-center gap-3 border-t border-divider px-4 text-xs whitespace-nowrap text-text-muted"
   >
-    <span class="flex min-w-0 items-center gap-1.5 overflow-hidden">
-      <kbd>Enter</kbd>
-      {ko.hintCopy}
-      <span aria-hidden="true">·</span>
-      <kbd>Ctrl</kbd><kbd>C</kbd>
-      {ko.hintCopyOriginal}
-      <span aria-hidden="true">·</span>
-      <kbd>Ctrl</kbd><kbd>Enter</kbd>
-      {ko.hintReveal}
-      <span aria-hidden="true">·</span>
-      <kbd>Space</kbd>
-      {ko.hintEdit}
-      {#if searching}
+    {#if multi}
+      <span class="flex min-w-0 items-center gap-1.5 overflow-hidden" aria-live="polite">
+        <span class="font-semibold text-tomato-text">{ko.picked(pickedVisible.length)}</span>
+        <span aria-hidden="true">·</span>
+        <kbd>Ctrl</kbd><kbd>C</kbd>
+        {ko.hintCopyMany}
         <span aria-hidden="true">·</span>
         <kbd>Esc</kbd>
-        {ko.search.hintClear}
-      {/if}
-    </span>
-    <!-- OCR 진행은 검색 중이면 결과 줄에, 아니면 여기(끌기 힌트 자리)에 둡니다. -->
-    {#if progress && !searching}
-      <span class="ml-auto"><OcrProgress done={progress.done} total={progress.total} /></span>
+        {ko.hintUnpick}
+      </span>
+      <span class="ml-auto truncate">{ko.hintDragMany}</span>
     {:else}
-      <span class="ml-auto truncate">{ko.hintDrag}</span>
+      <span class="flex min-w-0 items-center gap-1.5 overflow-hidden">
+        <kbd>Enter</kbd>
+        {ko.hintCopy}
+        <span aria-hidden="true">·</span>
+        <kbd>Ctrl</kbd><kbd>C</kbd>
+        {ko.hintCopyOriginal}
+        <span aria-hidden="true">·</span>
+        <kbd>Ctrl</kbd><kbd>Enter</kbd>
+        {ko.hintReveal}
+        <span aria-hidden="true">·</span>
+        <kbd>Space</kbd>
+        {ko.hintEdit}
+        {#if searching}
+          <span aria-hidden="true">·</span>
+          <kbd>Esc</kbd>
+          {ko.search.hintClear}
+        {/if}
+      </span>
+      <!-- OCR 진행은 검색 중이면 결과 줄에, 아니면 여기(끌기 힌트 자리)에 둡니다. -->
+      {#if progress && !searching}
+        <span class="ml-auto"><OcrProgress done={progress.done} total={progress.total} /></span>
+      {:else}
+        <span class="ml-auto truncate" title="Ctrl·Shift+클릭: {ko.hintPick}">{ko.hintDrag}</span>
+      {/if}
     {/if}
   </footer>
 
@@ -534,6 +632,21 @@
       style="left: {contextMenu.x}px; top: {contextMenu.y}px;"
       class="fixed z-40 min-w-[180px] rounded-[10px] border border-border bg-surface p-1 shadow-md"
     >
+      {#if multi}
+        <button
+          type="button"
+          role="menuitem"
+          class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] font-semibold text-text transition-colors duration-75 hover:bg-divider"
+          onclick={() => {
+            closeContextMenu();
+            void copyPicked();
+          }}
+        >
+          <span>{ko.menu.copyPicked(pickedVisible.length)}</span>
+          <span class="text-[11px] font-normal text-text-muted">Ctrl+C</span>
+        </button>
+        <div class="my-1 border-t border-divider" role="separator"></div>
+      {/if}
       <button
         type="button"
         role="menuitem"
