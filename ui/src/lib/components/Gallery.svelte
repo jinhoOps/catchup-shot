@@ -32,6 +32,8 @@
   const PAGE_SIZE = 60;
   /** Enter 복사 뒤 카드 누름(160ms)이 끝나고 창을 닫을 때까지 */
   const HIDE_AFTER_COPY_MS = 200;
+  /** 창을 떠나 있던 시간이 이보다 길면 다시 열 때 선택을 잊습니다. */
+  const FORGET_SELECTION_MS = 2 * 60 * 1000;
   const NAV_KEYS = new Set<string>(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
 
   let shots = $state<ShotDto[]>([]);
@@ -125,6 +127,15 @@
     picked = [];
   }
 
+  /** 여러 장 고르기와 선택한 한 장을 모두 풉니다. 카드에 남은 포커스도 내려놓습니다. */
+  function clearSelection() {
+    picked = [];
+    anchorId = null;
+    selectedId = null;
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && focused.closest('[role="option"]')) focused.blur();
+  }
+
   /** 빈 곳에서 이만큼 끌어야 사각형 고르기로 봅니다(그보다 짧으면 빈 곳 클릭). */
   const MARQUEE_THRESHOLD_PX = 4;
   /** 포인터가 목록 위아래 끝에서 이 안쪽이면 저절로 스크롤합니다. */
@@ -212,8 +223,8 @@
 
   function onScrollerPointerEnd(e: PointerEvent) {
     if (!marqueeStart || e.pointerId !== marqueeStart.pointerId) return;
-    // 끌지 않고 빈 곳을 누르면 고르기를 풉니다(탐색기와 같음).
-    if (!marqueeStart.moved && !e.ctrlKey && !e.shiftKey) clearPicked();
+    // 끌지 않고 빈 곳을 누르면 고른 장과 선택한 한 장을 모두 풉니다(탐색기와 같음).
+    if (!marqueeStart.moved && !e.ctrlKey && !e.shiftKey) clearSelection();
     marqueeStart = null;
     marquee = null;
     cancelAnimationFrame(marqueeFrame);
@@ -510,8 +521,17 @@
     loadMore();
     focusSearch();
     // 갤러리는 숨겼다가 다시 보여 줍니다. 다시 열 때마다 검색창으로 돌아옵니다 (DESIGN.md §6-1 자동 포커스).
-    const onWindowFocus = () => focusSearch(true);
-    const onWindowBlur = () => closeContextMenu();
+    // 한참 뒤에 다시 열면 그때 고르던 카드는 잊습니다. 편집 창에 다녀오는 정도는 이어서 씁니다.
+    let blurredAt: number | null = null;
+    const onWindowFocus = () => {
+      if (blurredAt !== null && Date.now() - blurredAt >= FORGET_SELECTION_MS) clearSelection();
+      blurredAt = null;
+      focusSearch(true);
+    };
+    const onWindowBlur = () => {
+      blurredAt = Date.now();
+      closeContextMenu();
+    };
     window.addEventListener("focus", onWindowFocus);
     window.addEventListener("blur", onWindowBlur);
     return () => {
