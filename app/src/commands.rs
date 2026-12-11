@@ -845,8 +845,14 @@ pub async fn get_launch_at_login() -> Result<bool, String> {
 }
 
 /// 로그인할 때 자동 실행을 켜거나 끕니다. 켜면 지금 실행 중인 exe 경로를 등록합니다.
+///
+/// 디버그 빌드는 레지스트리를 건드리지 않습니다. 개발 빌드 경로가 등록되면 로그인할 때마다
+/// 콘솔 창이 붙은 개발 빌드가 설치된 앱 대신 실행되기 때문입니다.
 #[tauri::command]
 pub async fn set_launch_at_login(on: bool) -> Result<(), String> {
+    if cfg!(debug_assertions) {
+        return Err("개발 빌드에서는 자동 실행을 바꾸지 않아요".into());
+    }
     let result = if on {
         std::env::current_exe()
             .context("실행 파일 위치를 알 수 없어요")

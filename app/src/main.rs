@@ -178,6 +178,7 @@ fn main() {
                 onboarding_window::open(handle);
             }
             updater::check_on_startup(handle, auto_update_check);
+            repoint_autostart();
             tracing::info!("{} started (tray only)", catchup_core::APP_NAME);
             Ok(())
         })
@@ -205,4 +206,24 @@ fn main() {
             }
         }
     });
+}
+
+/// 로그인 자동 실행이 켜져 있는데 다른 실행 파일(이전 설치 위치, 개발 빌드)을 가리키면
+/// 지금 실행 중인 설치본으로 바로잡습니다. 디버그 빌드는 레지스트리를 건드리지 않습니다.
+fn repoint_autostart() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let exe = match std::env::current_exe() {
+        Ok(exe) => catchup_core::normalize_path(&exe),
+        Err(err) => {
+            tracing::warn!(%err, "cannot locate the running executable for autostart");
+            return;
+        }
+    };
+    match catchup_platform_win::autostart::repoint(&exe) {
+        Ok(true) => tracing::info!("autostart now points at this installation"),
+        Ok(false) => {}
+        Err(err) => tracing::warn!(%err, "cannot check the autostart entry"),
+    }
 }
