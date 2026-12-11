@@ -31,8 +31,8 @@ export const copyShotText = (id: number) => invoke<void>("copy_shot_text", { id 
 /** 탐색기에서 원본 파일을 선택한 채로 폴더를 엽니다. */
 export const reveal = (id: number) => invoke<void>("reveal", { id });
 
-/** 갤러리 목록·검색에서 숨깁니다(원본 파일은 남김). */
-export const hideShot = (id: number) => invoke<void>("hide_shot", { id });
+/** 원본을 휴지통으로 보내고 목록에서 뺍니다(휴지통에서 되살릴 수 있음). 최대 200장. */
+export const trashShots = (ids: number[]) => invoke<void>("trash_shots", { ids });
 
 /** 편집 창 텍스트 선택용 OCR 단어 좌표 목록을 읽습니다. */
 export const recognizeShotText = (id: number) => invoke<OcrLine[]>("recognize_shot_text", { id });

@@ -7,13 +7,13 @@
     copyShotFiles,
     copyShotText,
     hideGallery,
-    hideShot,
     listShots,
     openEditor,
     openSettings,
     reveal,
     startDrag,
     startDragMany,
+    trashShots,
   } from "../api";
   import { groupByDay, insertionIndex } from "../format";
   import { ko } from "../i18n/ko";
@@ -52,6 +52,9 @@
   /** 선택된 카드. 처음에는 없고, ↓/→ 또는 클릭으로 고릅니다. */
   let selectedId = $state<number | null>(null);
   let contextMenu = $state<{ shot: ShotDto; x: number; y: number } | null>(null);
+  /** 우클릭 메뉴가 "휴지통으로 옮길까요?" 확인으로 바뀐 상태 */
+  let confirmingTrash = $state(false);
+  let trashCancelButton = $state<HTMLButtonElement>();
   let menuEl = $state<HTMLDivElement>();
 
   const groups = $derived(groupByDay(shots));
@@ -285,6 +288,7 @@
     const x = Math.max(8, Math.min(e.clientX, window.innerWidth - 196));
     const y = Math.max(8, Math.min(e.clientY, window.innerHeight - 250));
     contextMenu = { shot, x, y };
+    confirmingTrash = false;
   }
 
   /**
@@ -299,6 +303,32 @@
 
   function closeContextMenu() {
     contextMenu = null;
+    confirmingTrash = false;
+  }
+
+  /** 휴지통 대상: 고르는 중이면 고른 장 모두(우클릭한 카드도 그 안에 있음), 아니면 우클릭한 한 장. */
+  const trashTargets = $derived(
+    contextMenu === null ? [] : picking ? pickedVisible : [contextMenu.shot.id],
+  );
+
+  /** 메뉴 항목을 누르면 바로 옮기지 않고 같은 자리에서 한 번 더 묻습니다. 기본 포커스는 취소입니다. */
+  async function askTrash() {
+    confirmingTrash = true;
+    await tick();
+    trashCancelButton?.focus();
+  }
+
+  async function confirmTrash() {
+    const ids = trashTargets;
+    closeContextMenu();
+    if (ids.length === 0) return;
+    try {
+      await trashShots(ids);
+      showToast(ko.trashed(ids.length));
+    } catch (err) {
+      // 일부만 옮겼어도 옮긴 장은 shot:removed로 목록에서 빠집니다.
+      showError(err);
+    }
   }
 
   async function copyOriginalShot(id: number) {
@@ -317,18 +347,6 @@
     try {
       await copyShotText(id);
       showToast(ko.copiedText);
-    } catch (err) {
-      showError(err);
-    }
-  }
-
-  async function hideShotItem(id: number) {
-    try {
-      await hideShot(id);
-      shots = shots.filter((s) => s.id !== id);
-      finder.remove(id);
-      if (selectedId === id) selectedId = null;
-      showToast(ko.hiddenToast);
     } catch (err) {
       showError(err);
     }
@@ -780,11 +798,36 @@
   {#if contextMenu}
     <div
       bind:this={menuEl}
-      role="menu"
-      aria-label={ko.menu.label}
+      role={confirmingTrash ? "alertdialog" : "menu"}
+      aria-label={confirmingTrash ? ko.menu.trashConfirmLabel : ko.menu.label}
       style="left: {contextMenu.x}px; top: {contextMenu.y}px;"
       class="fixed z-40 min-w-[180px] rounded-[10px] border border-border bg-surface p-1 shadow-md"
     >
+      {#if confirmingTrash}
+        <div class="flex w-[236px] flex-col gap-[10px] p-2">
+          <p class="m-0 text-[13px] font-semibold text-text" aria-live="polite">
+            {ko.menu.trashConfirm(trashTargets.length)}
+          </p>
+          <p class="m-0 text-[12px] text-text-muted">{ko.menu.trashConfirmHint}</p>
+          <div class="flex justify-end gap-[8px]">
+            <button
+              bind:this={trashCancelButton}
+              type="button"
+              class="h-[28px] rounded-lg border border-border px-3 text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
+              onclick={closeContextMenu}
+            >
+              {ko.menu.trashCancel}
+            </button>
+            <button
+              type="button"
+              class="h-[28px] rounded-lg bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80"
+              onclick={confirmTrash}
+            >
+              {ko.menu.trashConfirmButton}
+            </button>
+          </div>
+        </div>
+      {:else}
       {#if picking}
         <button
           type="button"
@@ -849,10 +892,11 @@
         type="button"
         role="menuitem"
         class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text-muted transition-colors duration-75 hover:bg-divider hover:text-text"
-        onclick={() => runMenuAction(hideShotItem)}
+        onclick={askTrash}
       >
-        <span>{ko.menu.hide}</span>
+        <span>{picking ? ko.menu.trashPicked(pickedVisible.length) : ko.menu.trash}</span>
       </button>
+      {/if}
     </div>
   {/if}
 </div>

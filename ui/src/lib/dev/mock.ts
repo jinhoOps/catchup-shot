@@ -172,12 +172,14 @@ export function installMock(params: URLSearchParams) {
         console.info("[mock] copy_shot_text", args);
         return null;
       }
-      if (cmd === "hide_shot") {
-        const { id } = args as { id: number };
-        const idx = shots.findIndex((s) => s.id === id);
-        if (idx >= 0) {
-          shots.splice(idx, 1);
-          await emit(EVENTS.shotRemoved, { id });
+      if (cmd === "trash_shots") {
+        const { ids } = args as { ids: number[] };
+        for (const id of ids) {
+          const idx = shots.findIndex((s) => s.id === id);
+          if (idx >= 0) {
+            shots.splice(idx, 1);
+            await emit(EVENTS.shotRemoved, { id });
+          }
         }
         return null;
       }

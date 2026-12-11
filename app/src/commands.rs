@@ -385,17 +385,86 @@ pub async fn reveal(app: AppHandle, storage: State<'_, Storage>, id: i64) -> Res
     Ok(())
 }
 
-/// 스크린샷을 갤러리 목록·검색에서만 숨깁니다(원본 파일은 지우지 않습니다).
+/// 고른 스크린샷의 원본을 휴지통으로 보내고 목록에서 뺍니다(바로 지우지 않으므로 휴지통에서 되살릴 수 있음).
+/// 하나라도 못 보냈으면 나머지는 처리하고 몇 장이 남았는지 에러로 알립니다.
 #[tauri::command]
-pub async fn hide_shot(app: AppHandle, storage: State<'_, Storage>, id: i64) -> Result<(), String> {
-    if storage
-        .index
-        .hide_shot(id)
-        .map_err(|err| readable(err.into()))?
-    {
-        let _ = app.emit(events::SHOT_REMOVED, ShotRemoved { id });
+pub async fn trash_shots(
+    app: AppHandle,
+    storage: State<'_, Storage>,
+    gate: State<'_, Arc<ConversionGate>>,
+    ids: Vec<i64>,
+) -> Result<(), String> {
+    if ids.is_empty() {
+        return Err("고른 스크린샷이 없어요".into());
     }
-    Ok(())
+    if ids.len() > MAX_LIMIT as usize {
+        return Err(format!("한 번에 {MAX_LIMIT}장까지만 옮길 수 있어요"));
+    }
+    let index = storage.index.clone();
+    let gate = Arc::clone(&gate);
+    let failed = tauri::async_runtime::spawn_blocking(move || {
+        trash_shots_with(
+            &index,
+            &gate,
+            &ids,
+            |path| trash::delete(path).map_err(anyhow::Error::new),
+            |id| {
+                let _ = app.emit(events::SHOT_REMOVED, ShotRemoved { id });
+            },
+        )
+    })
+    .await
+    .map_err(|e| readable(e.into()))?;
+    match failed {
+        0 => Ok(()),
+        n => Err(format!(
+            "{n}장은 휴지통으로 옮기지 못했어요. 다른 프로그램이 쓰고 있거나 WebP로 바꾸는 중일 수 있어요"
+        )),
+    }
+}
+
+/// [`trash_shots`]의 본체. 휴지통으로 보낸 장은 색인 행과 썸네일을 지우고 `removed`로 알립니다.
+/// WebP 변환이 잡고 있는 파일과 휴지통이 거절한 파일은 건드리지 않고 남깁니다. 못 옮긴 장 수를 돌려줍니다.
+fn trash_shots_with(
+    index: &Index,
+    gate: &ConversionGate,
+    ids: &[i64],
+    trash: impl Fn(&Path) -> anyhow::Result<()>,
+    removed: impl Fn(i64),
+) -> usize {
+    let mut failed = 0;
+    let mut seen = std::collections::HashSet::new();
+    for &id in ids.iter().filter(|id| seen.insert(**id)) {
+        let shot = match index.get_shot(id) {
+            Ok(Some(shot)) => shot,
+            Ok(None) => continue,
+            Err(err) => {
+                tracing::warn!(id, %err, "cannot read shot to trash");
+                failed += 1;
+                continue;
+            }
+        };
+        if gate.is_held(&shot.path) {
+            failed += 1;
+            continue;
+        }
+        // 이미 사라진 파일이면 휴지통은 건너뛰고 남은 행만 정리합니다.
+        if shot.path.exists()
+            && let Err(err) = trash(&shot.path)
+        {
+            tracing::warn!(id, %err, "cannot move shot to the recycle bin");
+            failed += 1;
+            continue;
+        }
+        if let Err(err) = index.remove_by_path(&shot.path) {
+            tracing::warn!(id, %err, "trashed shot but cannot remove its row");
+        }
+        if let Some(thumb) = &shot.thumb_path {
+            let _ = std::fs::remove_file(thumb); // 앱 캐시라 지워도 됩니다(원본 아님).
+        }
+        removed(id);
+    }
+    failed
 }
 
 /// 편집·복사에 쓸 수 있는 원본 이미지 경로. 행이 없거나 파일이 사라졌으면 사람이 읽을 수 있는 에러를 냅니다.
@@ -1091,6 +1160,60 @@ mod tests {
 
         index.set_ocr(shot.id, OcrStatus::Failed, None).unwrap();
         assert!(indexed_text(&reload(shot.id)).is_err());
+    }
+
+    #[test]
+    fn trash_keeps_files_and_rows_it_could_not_move() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = normalize_path(tmp.path());
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let index = Index::open_in_memory().unwrap();
+        let add = |name: &str| {
+            let path = root.join(name);
+            std::fs::write(&path, b"png").unwrap();
+            let shot = index
+                .insert_shot(&NewShot::new(path.clone(), ShotSource::File, 1))
+                .unwrap();
+            let thumb = root.join(format!("{name}.thumb"));
+            std::fs::write(&thumb, b"t").unwrap();
+            index.set_thumb(shot.id, &thumb).unwrap();
+            (shot.id, path, thumb)
+        };
+        let (ok, ok_path, ok_thumb) = add("ok.png");
+        let (locked, locked_path, _) = add("locked.png");
+        let (held, held_path, _) = add("held.png");
+        let (gone, gone_path, _) = add("gone.png");
+        std::fs::remove_file(&gone_path).unwrap();
+
+        let gate = ConversionGate::default();
+        let noop = || {};
+        let _hold = gate.hold(&[held_path.as_path()], &noop);
+        let removed = std::sync::Mutex::new(Vec::new());
+        let failed = trash_shots_with(
+            &index,
+            &gate,
+            &[ok, ok, locked, held, gone, 9999],
+            |path| {
+                anyhow::ensure!(!path.ends_with("locked.png"), "file is in use");
+                std::fs::rename(path, bin.join(path.file_name().unwrap()))?;
+                Ok(())
+            },
+            |id| removed.lock().unwrap().push(id),
+        );
+
+        assert_eq!(failed, 2);
+        assert_eq!(*removed.lock().unwrap(), vec![ok, gone]);
+        // 휴지통으로 간 장: 원본은 휴지통에, 행과 썸네일은 사라짐
+        assert!(!ok_path.exists() && bin.join("ok.png").is_file());
+        assert!(!ok_thumb.exists());
+        assert!(index.get_shot(ok).unwrap().is_none());
+        assert!(index.get_shot(gone).unwrap().is_none());
+        // 못 옮긴 장: 원본과 행이 그대로
+        for (id, path) in [(locked, &locked_path), (held, &held_path)] {
+            assert!(path.is_file());
+            assert!(index.get_shot(id).unwrap().is_some());
+        }
     }
 
     #[test]

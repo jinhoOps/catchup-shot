@@ -20,7 +20,7 @@ export const ko = {
   copiedOriginal: "원본 파일을 복사했어요",
   copiedMany: (n: number) => `${n}장을 파일로 복사했어요`,
   copiedText: "읽은 글자를 복사했어요",
-  hiddenToast: "목록에서 숨겼어요",
+  trashed: (n: number) => (n === 1 ? "휴지통으로 옮겼어요" : `${n}장을 휴지통으로 옮겼어요`),
   commandFailed: "작업을 끝내지 못했어요",
   menu: {
     label: "스크린샷 메뉴",
@@ -29,7 +29,14 @@ export const ko = {
     copyOriginal: "원본 파일 복사",
     copyText: "읽은 글자 모두 복사",
     reveal: "폴더에서 보기",
-    hide: "목록에서 숨기기",
+    trash: "휴지통으로 이동",
+    trashPicked: (n: number) => `고른 ${n}장 휴지통으로 이동`,
+    trashConfirmLabel: "휴지통으로 이동 확인",
+    trashConfirm: (n: number) =>
+      n === 1 ? "이 스크린샷을 휴지통으로 옮길까요?" : `고른 ${n}장을 휴지통으로 옮길까요?`,
+    trashConfirmHint: "원본 파일이 휴지통으로 가요. 휴지통에서 되살릴 수 있어요.",
+    trashCancel: "취소",
+    trashConfirmButton: "휴지통으로 이동",
     copyPicked: (n: number) => `고른 ${n}장 복사`,
   },
   // 푸터 단축키 힌트 (DESIGN.md §6-1)

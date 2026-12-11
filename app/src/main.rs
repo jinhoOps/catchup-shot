@@ -52,7 +52,7 @@ fn main() {
             commands::copy_text,
             commands::copy_shot_text,
             commands::reveal,
-            commands::hide_shot,
+            commands::trash_shots,
             commands::hide_gallery,
             commands::open_settings,
             commands::open_editor,
