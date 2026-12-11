@@ -486,50 +486,46 @@ impl Pipeline {
 
     /// 뺀 폴더 아래 파일의 색인 행과 썸네일 캐시를 지웁니다(원본 아님).
     fn forget_folders(&self, folders: &[PathBuf]) -> anyhow::Result<()> {
-        let mut doomed = Vec::new();
-        let mut cursor: Option<Cursor> = None;
-        loop {
-            let page = self.index.list_shots(cursor, SCAN_PAGE)?;
-            doomed.extend(page.items.into_iter().filter(|shot| {
-                shot.source == ShotSource::File
-                    && folders
-                        .iter()
-                        .any(|rem| organizer::is_under_dir(&shot.path, rem))
-                    && self.owner_folder(&shot.path).is_none()
-            }));
-            match page.next_cursor {
-                Some(next) => cursor = Some(next),
-                None => break,
-            }
-        }
-        for shot in &doomed {
-            self.forget(shot)?;
-        }
-        tracing::info!(count = doomed.len(), "forgot shots of removed folders");
+        let count = self.forget_where(|shot| {
+            folders
+                .iter()
+                .any(|rem| organizer::is_under_dir(&shot.path, rem))
+                && self.owner_folder(&shot.path).is_none()
+        })?;
+        tracing::info!(count, "forgot shots of removed folders");
         Ok(())
     }
 
     /// 하위 폴더 감시를 껐을 때, 사용자 폴더 하위 폴더에 있던 색인 행을 정리합니다(원본과 `Catchup` 제외).
     fn forget_non_root_shots(&self) -> anyhow::Result<()> {
-        let mut doomed = Vec::new();
+        let count = self.forget_where(|shot| self.owner_folder(&shot.path).is_none())?;
+        if count > 0 {
+            tracing::info!(count, "forgot subfolder shots");
+        }
+        Ok(())
+    }
+
+    /// 파일에서 온 행 중 `doomed`가 고른 행의 색인과 썸네일 캐시를 지웁니다(원본은 건드리지 않음).
+    /// 목록을 다 읽은 뒤에 지워서 페이지 커서가 흔들리지 않게 합니다. 지운 행 수를 돌려줍니다.
+    fn forget_where(&self, doomed: impl Fn(&Shot) -> bool) -> anyhow::Result<usize> {
+        let mut found = Vec::new();
         let mut cursor: Option<Cursor> = None;
         loop {
             let page = self.index.list_shots(cursor, SCAN_PAGE)?;
-            doomed.extend(page.items.into_iter().filter(|shot| {
-                shot.source == ShotSource::File && self.owner_folder(&shot.path).is_none()
-            }));
+            found.extend(
+                page.items
+                    .into_iter()
+                    .filter(|shot| shot.source == ShotSource::File && doomed(shot)),
+            );
             match page.next_cursor {
                 Some(next) => cursor = Some(next),
                 None => break,
             }
         }
-        for shot in &doomed {
+        for shot in &found {
             self.forget(shot)?;
         }
-        if !doomed.is_empty() {
-            tracing::info!(count = doomed.len(), "forgot subfolder shots");
-        }
-        Ok(())
+        Ok(found.len())
     }
 
     /// 감시 폴더 밖의 이벤트를 거릅니다. 감시자를 바꾸는 동안 옛 감시자가 보낸 이벤트가 뺀 폴더의 파일을
@@ -601,7 +597,31 @@ impl Pipeline {
                 tracing::debug!(path = %path.display(), "backfill skipped: {err:#}");
             }
         }
+        if let Err(err) = self.forget_missing(folder) {
+            tracing::warn!("cannot drop rows of missing files: {err:#}");
+        }
         tracing::info!(total, "backfill finished");
+    }
+
+    /// 앱이 꺼져 있는 동안 지워지거나 옮겨진 파일의 색인 행과 썸네일 캐시를 지웁니다(원본은 이미 없음).
+    /// 폴더 자체를 읽을 수 없으면(빠진 외장 드라이브 등) OCR 결과를 잃지 않도록 아무것도 지우지 않습니다.
+    fn forget_missing(&self, folder: &Path) -> anyhow::Result<()> {
+        if fs::read_dir(folder).is_err() {
+            return Ok(());
+        }
+        let count = self.forget_where(|shot| {
+            self.owner_folder(&shot.path)
+                .is_some_and(|(root, _)| same_path(&root, folder))
+                && !self.gate.is_held(&shot.path)
+                && matches!(
+                    fs::symlink_metadata(&shot.path),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound
+                )
+        })?;
+        if count > 0 {
+            tracing::info!(count, "forgot shots whose files are gone");
+        }
+        Ok(())
     }
 
     fn collect_images(
@@ -1066,6 +1086,37 @@ mod tests {
                 "ocr:wake",
             ]
         );
+    }
+
+    #[test]
+    fn backfill_drops_rows_of_files_deleted_while_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (mut p, rec) = pipeline(root);
+        let shots = normalize_path(&root.join("Screenshots"));
+        fs::create_dir_all(&shots).unwrap();
+        p.set_folders_split(std::slice::from_ref(&shots), None);
+        let kept = shots.join("kept.png");
+        let gone = shots.join("gone.png");
+        png(&kept, 8, 8);
+        png(&gone, 8, 8);
+        p.backfill(&shots);
+        assert_eq!(p.index.list_shots(None, 10).unwrap().items.len(), 2);
+
+        // 앱이 꺼져 있는 동안 지워짐.
+        fs::remove_file(&gone).unwrap();
+        rec.0.lock().unwrap().clear();
+        p.backfill(&shots);
+
+        let rows = p.index.list_shots(None, 10).unwrap().items;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].path, normalize_path(&kept));
+        assert!(log(&rec).iter().any(|l| l.starts_with("shot:removed")));
+
+        // 폴더째 읽을 수 없으면(빠진 드라이브) 아무것도 지우지 않습니다.
+        fs::remove_dir_all(&shots).unwrap();
+        p.backfill(&shots);
+        assert_eq!(p.index.list_shots(None, 10).unwrap().items.len(), 1);
     }
 
     #[test]

@@ -181,7 +181,8 @@ impl Converter {
             }
             Err(err) => {
                 remove_quietly(&tmp);
-                let transient = matches!(err, ImagingError::Io(_));
+                // 원본이 사라졌으면(앱이 꺼져 있는 동안 지워짐) 다시 시도해도 소용없습니다.
+                let transient = matches!(err, ImagingError::Io(_)) && exists(&src);
                 tracing::warn!(id = shot.id, %err, "WebP conversion failed; original untouched");
                 return self.fail(journal, shot, &failure_reason(&err), transient);
             }
