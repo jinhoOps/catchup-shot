@@ -15,6 +15,8 @@ export interface ShotDto {
   isNew: boolean;
   /** 검색 결과에서만: 검색어가 들어 있는 OCR 문구 한 줄. 목록과 이벤트에서는 null */
   snippet: string | null;
+  /** WebP로 옮기면 잃는 색 정보(ICC 프로필, HDR 등)가 있는 PNG. 카드에 "ICC" 표시를 답니다. */
+  colorProfile: boolean;
 }
 
 export type WebpOriginalPolicy = "trash" | "delete";

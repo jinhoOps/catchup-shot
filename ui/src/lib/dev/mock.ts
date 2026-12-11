@@ -99,6 +99,7 @@ export function installMock(params: URLSearchParams) {
       usedAt: null,
       isNew: k < 3,
       snippet: null,
+      colorProfile: k % 7 === 2,
     };
   });
 
@@ -259,6 +260,7 @@ function installPopupMock(shots: ShotDto[], params: URLSearchParams) {
         usedAt: null,
         isNew: true,
         snippet: null,
+        colorProfile: false,
       };
       shots.unshift(shot);
       void emit(EVENTS.shotNew, { ...shot }).then(() => lateThumb(shot, 600));

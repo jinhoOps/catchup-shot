@@ -41,6 +41,8 @@ export const ko = {
   hintDragMany: "끌어서 한 번에 보내기",
   hintCopyMany: "파일로 복사",
   hintUnpick: "고르기 해제",
+  colorProfileBadge: "ICC",
+  colorProfileTitle: "색 프로필이 들어 있어요. 색이 달라지지 않게 WebP로 바꾸지 않아요",
   openSettings: "설정",
 
   // 검색 (DESIGN.md §6-2, §7)

@@ -38,7 +38,7 @@ const LOCAL_TIME_SQL: &str =
     "strftime('%Y-%m-%d %H:%M', created_at / 1000, 'unixepoch', 'localtime')";
 
 const SHOT_COLUMNS: &str = "id, folder_id, path, source, created_at, width, height, bytes, \
-     hash, format, thumb_path, ocr_status, ocr_text, used_at, hidden";
+     hash, format, thumb_path, ocr_status, ocr_text, used_at, hidden, color_profile";
 
 /// 이 크레이트의 오류.
 #[derive(Debug, thiserror::Error)]
@@ -59,6 +59,7 @@ fn migrations() -> Migrations<'static> {
         M::up(include_str!("migrations/0001_init.sql")),
         M::up(include_str!("migrations/0002_webp_conversions.sql")),
         M::up(include_str!("migrations/0003_hidden_shots.sql")),
+        M::up(include_str!("migrations/0004_color_profile.sql")),
     ])
 }
 
@@ -118,8 +119,9 @@ impl Index {
         let inserted = tx
             .prepare_cached(
                 "INSERT INTO shots
-                   (folder_id, path, source, created_at, width, height, bytes, hash, format)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                   (folder_id, path, source, created_at, width, height, bytes, hash, format,
+                    color_profile)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(path) DO NOTHING",
             )?
             .execute(params![
@@ -132,6 +134,7 @@ impl Index {
                 new.bytes,
                 new.hash,
                 new.format,
+                new.color_profile,
             ])?;
         if inserted == 0 {
             tracing::debug!(path, "shot already indexed");
@@ -141,6 +144,15 @@ impl Index {
             .query_row([path], shot_from_row)?;
         tx.commit()?;
         Ok(shot)
+    }
+
+    /// 색 프로필 여부를 기록합니다(이전 버전이 색인해 아직 모르는 행을 채울 때). 행이 있으면 `true`.
+    pub fn set_color_profile(&self, id: i64, has_profile: bool) -> Result<bool> {
+        let n = self
+            .conn()
+            .prepare_cached("UPDATE shots SET color_profile = ?2 WHERE id = ?1")?
+            .execute(params![id, has_profile])?;
+        Ok(n > 0)
     }
 
     /// id로 스크린샷 하나를 찾습니다.
@@ -523,6 +535,7 @@ fn shot_from_row(row: &Row<'_>) -> rusqlite::Result<Shot> {
         ocr_text: row.get(12)?,
         used_at: row.get(13)?,
         hidden: row.get::<_, i64>(14)? != 0,
+        color_profile: row.get(15)?,
     })
 }
 

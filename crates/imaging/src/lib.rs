@@ -12,8 +12,8 @@ use image::{ExtendedColorType, ImageFormat, ImageReader};
 mod convert;
 
 pub use convert::{
-    ConvertOutcome, SkipReason, WEBP_MAX_DIMENSION, convert_to_webp, verify_same_pixels,
-    webp_target_path, webp_tmp_path,
+    ConvertOutcome, SkipReason, WEBP_MAX_DIMENSION, convert_to_webp, has_color_profile,
+    verify_same_pixels, webp_target_path, webp_tmp_path,
 };
 
 /// 갤러리 썸네일의 긴 변 기본 길이(px).

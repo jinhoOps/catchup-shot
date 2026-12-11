@@ -153,6 +153,8 @@ pub struct ShotDto {
     pub is_new: bool,
     /// 검색 결과에서만 채우는, 검색어가 들어 있는 OCR 문구 한 줄(DESIGN.md §6-2). 목록과 이벤트에서는 `None`.
     pub snippet: Option<String>,
+    /// WebP로 옮기면 잃는 색 정보(ICC 프로필, HDR 등)가 있는 PNG. 카드에 색 프로필 표시를 답니다.
+    pub color_profile: bool,
 }
 
 /// 새 항목으로 보는 기간. 이보다 오래된 스크린샷에는 배지를 달지 않습니다.
@@ -453,12 +455,14 @@ mod tests {
                 used_at: None,
                 is_new: true,
                 snippet: None,
+                color_profile: true,
             }],
             next_cursor: Some(1),
         };
         let json = serde_json::to_value(&page).unwrap();
         assert_eq!(json["nextCursor"], 1);
         assert_eq!(json["items"][0]["isNew"], true);
+        assert_eq!(json["items"][0]["colorProfile"], true);
         assert_eq!(json["items"][0]["fileName"], "a.png");
         assert_eq!(json["items"][0]["createdAt"], 5);
         assert!(json["items"][0]["thumbPath"].is_null());

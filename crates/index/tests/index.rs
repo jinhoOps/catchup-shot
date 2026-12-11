@@ -40,7 +40,7 @@ fn fresh_db_migrates_and_reopen_is_noop() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     let mode: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .unwrap();
@@ -64,8 +64,15 @@ fn insert_shot_round_trips_all_fields() {
         bytes: Some(123_456),
         hash: Some(vec![7; 32]),
         format: Some("png".to_owned()),
+        color_profile: Some(true),
     };
     let s = index.insert_shot(&new).unwrap();
+    assert_eq!(s.color_profile, Some(true));
+    assert!(index.set_color_profile(s.id, false).unwrap());
+    assert_eq!(
+        index.get_shot(s.id).unwrap().unwrap().color_profile,
+        Some(false)
+    );
     assert_eq!(s.folder_id, Some(folder));
     assert_eq!(s.source, ShotSource::Clipboard);
     assert_eq!(s.width, Some(1920));

@@ -703,9 +703,19 @@ impl Pipeline {
             }
         }
 
-        if let Some(shot) = self.index.find_by_path(&path)? {
+        if let Some(mut shot) = self.index.find_by_path(&path)? {
             if shot.hidden {
                 return Ok(());
+            }
+            // 이전 버전이 색인한 행은 색 프로필을 아직 모릅니다. 청크 머리만 읽으므로 가볍습니다.
+            if shot.color_profile.is_none()
+                && let Ok(has_profile) = imaging::has_color_profile(&path)
+            {
+                self.index.set_color_profile(shot.id, has_profile)?;
+                shot.color_profile = Some(has_profile);
+                if has_profile {
+                    self.sink.emit_shot(events::SHOT_UPDATED, &to_dto(&shot));
+                }
             }
             // 썸네일 캐시가 지워졌을 때만 다시 만듭니다.
             if shot.thumb_path.as_deref().is_some_and(Path::exists) {
@@ -732,6 +742,7 @@ impl Pipeline {
         new.bytes = Some(info.bytes);
         new.hash = Some(hash.to_vec());
         new.format = Some(info.kind.as_str().to_owned());
+        new.color_profile = imaging::has_color_profile(&path).ok();
 
         let shot = self.index.insert_shot(&new)?;
         // Snipping Tool 자동 저장과 클립보드 캡처가 겹치지 않도록 실시간 감시로 들어온 파일을 기록합니다.
@@ -914,6 +925,7 @@ pub fn to_dto(shot: &Shot) -> ShotDto {
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned()),
         used_at: shot.used_at,
+        color_profile: shot.color_profile == Some(true),
     }
 }
 
@@ -1086,6 +1098,36 @@ mod tests {
                 "ocr:wake",
             ]
         );
+    }
+
+    #[test]
+    fn color_profile_is_recorded_on_ingest_and_filled_in_for_old_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let (p, _rec) = pipeline(dir);
+        let plain = dir.join("plain.png");
+        png(&plain, 8, 8);
+        p.ingest(&plain, Origin::Backfill).unwrap();
+        let row = p
+            .index
+            .find_by_path(&normalize_path(&plain))
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.color_profile, Some(false));
+
+        // 이전 버전이 색인한 행(색 프로필 모름)은 다음 백필에서 채웁니다.
+        let old = dir.join("old.png");
+        png(&old, 8, 8);
+        p.index
+            .insert_shot(&NewShot::new(normalize_path(&old), ShotSource::File, 1))
+            .unwrap();
+        p.ingest(&old, Origin::Backfill).unwrap();
+        let row = p
+            .index
+            .find_by_path(&normalize_path(&old))
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.color_profile, Some(false));
     }
 
     #[test]

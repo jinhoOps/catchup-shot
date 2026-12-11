@@ -470,14 +470,62 @@ const SRGB_CHRM: [u32; 8] = [
 /// sRGB와 같다고 볼 `gAMA` 값(1/2.2 × 100000 = 45455, 반올림 오차 허용).
 const SRGB_GAMA: std::ops::RangeInclusive<u32> = 45_454..=45_456;
 
+/// 색 정보 청크를 모아 "WebP로 옮기면 잃는 색 정보가 있는지"를 판정합니다.
+/// 변환 건너뛰기([`SkipReason::ColorProfile`])와 갤러리의 색 프로필 표시가 같은 규칙을 씁니다.
+#[derive(Debug, Default)]
+struct ColorChunks {
+    srgb: bool,
+    iccp: bool,
+    hdr: bool,
+    gama: Option<u32>,
+    chrm_is_srgb: Option<bool>,
+}
+
+impl ColorChunks {
+    /// 색 관련 청크를 기록합니다. 구조가 깨졌으면 `None`.
+    fn observe(&mut self, kind: &[u8], data: &[u8]) -> Option<()> {
+        match kind {
+            b"iCCP" => self.iccp = true,
+            b"sRGB" => self.srgb = true,
+            b"cICP" | b"mDCV" | b"mDCv" | b"cLLI" | b"cLLi" => self.hdr = true,
+            b"gAMA" => self.gama = Some(be_u32(data)?),
+            b"cHRM" => {
+                if data.len() != 32 {
+                    return None;
+                }
+                let is_srgb = data
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(SRGB_CHRM)
+                    .all(|(v, want)| be_u32(v) == Some(want));
+                self.chrm_is_srgb = Some(is_srgb);
+            }
+            _ => {}
+        }
+        Some(())
+    }
+
+    /// 데이터를 읽어야 판정할 수 있는 청크인지(나머지는 이름만 보면 됩니다).
+    fn needs_data(kind: &[u8]) -> bool {
+        matches!(kind, b"gAMA" | b"cHRM")
+    }
+
+    fn lossy(&self) -> bool {
+        // `sRGB`가 있으면 PNG 명세상 `gAMA`/`cHRM`은 무시되는 대체값입니다.
+        let non_srgb_fallback = !self.srgb
+            && (self.chrm_is_srgb == Some(false)
+                || self.gama.is_some_and(|g| !SRGB_GAMA.contains(&g)));
+        self.iccp || self.hdr || non_srgb_fallback
+    }
+}
+
 /// PNG 청크를 `IEND`까지 훑습니다. 구조가 깨졌으면 `None`. CRC는 디코더가 검사합니다.
 fn scan_png(bytes: &[u8]) -> Option<PngFacts> {
     let mut rest = bytes.strip_prefix(&PNG_SIGNATURE)?;
     let mut facts = PngFacts::default();
     let mut seen_ihdr = false;
-    let (mut srgb, mut iccp, mut hdr) = (false, false, false);
-    let mut gama: Option<u32> = None;
-    let mut chrm_is_srgb: Option<bool> = None;
+    let mut color = ColorChunks::default();
 
     loop {
         let len = usize::try_from(be_u32(rest.get(0..4)?)?).ok()?;
@@ -504,33 +552,58 @@ fn scan_png(bytes: &[u8]) -> Option<PngFacts> {
                 }
             }
             b"acTL" => facts.animated = true,
-            b"iCCP" => iccp = true,
-            b"sRGB" => srgb = true,
-            b"cICP" | b"mDCV" | b"mDCv" | b"cLLI" | b"cLLi" => hdr = true,
-            b"gAMA" => gama = Some(be_u32(data)?),
-            b"cHRM" => {
-                if data.len() != 32 {
-                    return None;
-                }
-                let is_srgb = data
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .zip(SRGB_CHRM)
-                    .all(|(v, want)| be_u32(v) == Some(want));
-                chrm_is_srgb = Some(is_srgb);
-            }
             b"IEND" => break,
-            _ => {}
+            _ => color.observe(kind, data)?,
         }
         rest = next;
     }
 
-    // `sRGB`가 있으면 PNG 명세상 `gAMA`/`cHRM`은 무시되는 대체값입니다.
-    let non_srgb_fallback =
-        !srgb && (chrm_is_srgb == Some(false) || gama.is_some_and(|g| !SRGB_GAMA.contains(&g)));
-    facts.lossy_color = iccp || hdr || non_srgb_fallback;
+    facts.lossy_color = color.lossy();
     Some(facts)
+}
+
+/// PNG 파일에 WebP로 옮기면 잃는 색 정보(ICC 프로필, HDR, sRGB가 아닌 감마·원색)가 있는지.
+///
+/// 색 정보 청크는 명세상 이미지 데이터(`IDAT`) 앞에 오므로, 파일 앞부분의 청크 머리만 읽고 멈춥니다.
+/// PNG가 아니면 `false`. 구조가 깨진 PNG는 [`ImagingError::MalformedPng`].
+pub fn has_color_profile(path: &Path) -> Result<bool> {
+    /// 색 청크 데이터로 읽을 최대 크기. `gAMA`(4)와 `cHRM`(32)만 읽으므로 넉넉합니다.
+    const MAX_COLOR_DATA: u32 = 64;
+    let mut file = io::BufReader::new(File::open(path)?);
+    let mut signature = [0u8; 8];
+    match file.read_exact(&mut signature) {
+        Ok(()) if signature == PNG_SIGNATURE => {}
+        Ok(()) => return Ok(false),
+        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+        Err(err) => return Err(err.into()),
+    }
+    let mut color = ColorChunks::default();
+    loop {
+        let mut head = [0u8; 8];
+        file.read_exact(&mut head)
+            .map_err(|_| ImagingError::MalformedPng)?;
+        let len = be_u32(&head[0..4]).ok_or(ImagingError::MalformedPng)?;
+        let kind = &head[4..8];
+        if kind == b"IDAT" || kind == b"IEND" {
+            break;
+        }
+        if ColorChunks::needs_data(kind) {
+            if len > MAX_COLOR_DATA {
+                return Err(ImagingError::MalformedPng);
+            }
+            let mut data = vec![0u8; len as usize];
+            file.read_exact(&mut data)
+                .map_err(|_| ImagingError::MalformedPng)?;
+            color
+                .observe(kind, &data)
+                .ok_or(ImagingError::MalformedPng)?;
+            file.seek_relative(4)?; // CRC
+        } else {
+            color.observe(kind, &[]).ok_or(ImagingError::MalformedPng)?;
+            file.seek_relative(i64::from(len) + 4)?;
+        }
+    }
+    Ok(color.lossy())
 }
 
 fn be_u32(bytes: &[u8]) -> Option<u32> {
@@ -766,6 +839,40 @@ mod tests {
                 .flat_map(|v| v.to_be_bytes())
                 .collect::<Vec<_>>(),
         )
+    }
+
+    #[test]
+    fn color_profile_is_read_from_the_header_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, extra: &[Vec<u8>]| {
+            let path = dir.path().join(name);
+            fs::write(&path, png_with(extra)).unwrap();
+            path
+        };
+        let plain = write("plain.png", &[]);
+        let icc = write("icc.png", &[chunk(b"iCCP", b"x\0\0z")]);
+        let srgb = write(
+            "srgb.png",
+            &[
+                chunk(b"sRGB", &[0]),
+                chunk(b"gAMA", &45_455u32.to_be_bytes()),
+            ],
+        );
+        let gamma = write("gamma.png", &[chunk(b"gAMA", &100_000u32.to_be_bytes())]);
+        assert!(!has_color_profile(&plain).unwrap());
+        assert!(has_color_profile(&icc).unwrap());
+        assert!(!has_color_profile(&srgb).unwrap());
+        assert!(has_color_profile(&gamma).unwrap());
+
+        let jpeg = dir.path().join("a.jpg");
+        fs::write(&jpeg, [0xFF, 0xD8, 0xFF, 0xE0]).unwrap();
+        assert!(!has_color_profile(&jpeg).unwrap());
+        let broken = dir.path().join("broken.png");
+        fs::write(&broken, PNG_SIGNATURE).unwrap();
+        assert!(matches!(
+            has_color_profile(&broken),
+            Err(ImagingError::MalformedPng)
+        ));
     }
 
     #[test]

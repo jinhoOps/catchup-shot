@@ -54,7 +54,9 @@
   const size = $derived(resolution(shot));
   const segments = $derived(query !== null && shot.snippet ? highlight(shot.snippet, query) : []);
   const label = $derived(
-    ko.shotLabel(shot.fileName, time, size) + (query !== null && shot.snippet ? `, ${shot.snippet}` : ""),
+    ko.shotLabel(shot.fileName, time, size) +
+      (shot.colorProfile ? `, ${ko.colorProfileBadge}` : "") +
+      (query !== null && shot.snippet ? `, ${shot.snippet}` : ""),
   );
 
   let dragging = $state(false);
@@ -205,6 +207,16 @@
         aria-hidden="true"
       >
         {size}
+      </span>
+    {/if}
+
+    {#if shot.colorProfile}
+      <!-- 색 프로필(ICC 등)이 든 PNG: 오른쪽 아래에 늘 보이는 작은 표시. WebP 변환에서 빠지는 이유이기도 합니다. -->
+      <span
+        class="absolute right-1 bottom-1 rounded-[4px] border border-border bg-surface/85 px-1 py-[2px] text-[9px] leading-none font-semibold tracking-[0.04em] text-text-muted backdrop-blur-[2px]"
+        title={ko.colorProfileTitle}
+      >
+        {ko.colorProfileBadge}
       </span>
     {/if}
 

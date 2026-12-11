@@ -89,6 +89,8 @@ pub struct NewShot {
     pub hash: Option<Vec<u8>>,
     /// `"png"`, `"webp"`, `"jpg"` 등.
     pub format: Option<String>,
+    /// WebP로 옮기면 잃는 색 정보(ICC 프로필 등)가 있는지. `None`은 확인하지 않음.
+    pub color_profile: Option<bool>,
 }
 
 impl NewShot {
@@ -104,6 +106,7 @@ impl NewShot {
             bytes: None,
             hash: None,
             format: None,
+            color_profile: None,
         }
     }
 }
@@ -130,6 +133,8 @@ pub struct Shot {
     pub used_at: Option<i64>,
     /// 갤러리 목록·검색에서 숨겼는지. 원본 파일은 지우지 않습니다.
     pub hidden: bool,
+    /// WebP로 옮기면 잃는 색 정보(ICC 프로필 등)가 있는지. `None`은 아직 확인하지 않음.
+    pub color_profile: Option<bool>,
 }
 
 /// 키셋 페이지네이션 커서. 마지막으로 받은 행의 `(created_at, id)`입니다.

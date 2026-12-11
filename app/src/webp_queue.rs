@@ -430,6 +430,7 @@ fn recovery_shot(row: &Conversion) -> Shot {
         ocr_text: None,
         used_at: None,
         hidden: false,
+        color_profile: None,
     }
 }
 
