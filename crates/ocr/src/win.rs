@@ -221,6 +221,14 @@ pub(crate) fn installed_languages() -> Result<Vec<String>> {
         .collect())
 }
 
+/// 사용자의 첫 번째 Windows 표시 언어 태그(예: `"ko-KR"`). 목록이 비어 있으면 `None`.
+pub(crate) fn user_language() -> Result<Option<String>> {
+    let list = windows::Globalization::ApplicationLanguages::Languages()
+        .map_err(|e| os("ApplicationLanguages.Languages", &e))?;
+    let first = list.into_iter().next();
+    Ok(first.map(|tag| tag.to_string_lossy()))
+}
+
 /// `AvailableRecognizerLanguages`를 (태그, Language)로 돌려줍니다.
 fn available_languages() -> Result<Vec<(String, Language)>> {
     let list = WinRtOcrEngine::AvailableRecognizerLanguages()

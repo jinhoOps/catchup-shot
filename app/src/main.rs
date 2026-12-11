@@ -72,6 +72,7 @@ fn main() {
             commands::convert_existing_webp,
             commands::get_ocr_languages,
             commands::install_ocr_language,
+            commands::remove_ocr_language,
             commands::get_watch_folders,
             commands::pick_folder,
             commands::get_launch_at_login,

@@ -20,6 +20,9 @@ export const getOcrLanguages = () => invoke<OcrLanguage[]>("get_ocr_languages");
 /** 부족한 OCR 언어 팩을 설치합니다(UAC 취소 시 오류 없이 돌아옵니다). */
 export const installOcrLanguage = (tag: string) => invoke<void>("install_ocr_language", { tag });
 
+/** 설치된 OCR 언어 팩을 삭제합니다(주 언어·마지막 남은 언어 제외, UAC 취소 시 오류 없이 돌아옵니다). */
+export const removeOcrLanguage = (tag: string) => invoke<void>("remove_ocr_language", { tag });
+
 /** 설정 창 검색 탭에 표시할 OCR 색인 통계를 가져옵니다. */
 export const getOcrStats = () => invoke<OcrStats>("get_ocr_stats");
 

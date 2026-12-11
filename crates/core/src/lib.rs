@@ -316,9 +316,11 @@ pub struct UpdateInfoDto {
 pub struct OcrLanguageDto {
     pub tag: String,
     pub installed: bool,
+    /// Windows 표시 언어(주 언어)에 해당하는 언어. 이 팩은 지우지 못합니다.
+    pub primary: bool,
 }
 
-/// `ocr-install:progress` 이벤트 페이로드.
+/// `ocr-install:progress` 이벤트 페이로드(설치·삭제 공용).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OcrInstallProgress {
@@ -381,7 +383,7 @@ pub mod events {
     pub const INDEX_PROGRESS: &str = "index:progress";
     /// 새 버전을 찾음. payload는 [`super::UpdateInfoDto`].
     pub const UPDATE_AVAILABLE: &str = "update:available";
-    /// OCR 언어 팩 설치 진행률. payload는 [`super::OcrInstallProgress`].
+    /// OCR 언어 팩 설치·삭제 진행률. payload는 [`super::OcrInstallProgress`].
     pub const OCR_INSTALL_PROGRESS: &str = "ocr-install:progress";
     /// 열린 편집기 창에 다른 스크린샷을 불러옴. payload는 [`super::EditorOpenPayload`].
     pub const EDITOR_OPEN: &str = "editor:open";
@@ -613,11 +615,23 @@ mod tests {
         let json = serde_json::to_value(OcrLanguageDto {
             tag: "zh-Hans".into(),
             installed: true,
+            primary: false,
         })
         .unwrap();
         assert_eq!(
             json,
-            serde_json::json!({ "tag": "zh-Hans", "installed": true })
+            serde_json::json!({ "tag": "zh-Hans", "installed": true, "primary": false })
+        );
+
+        let primary_json = serde_json::to_value(OcrLanguageDto {
+            tag: "ko".into(),
+            installed: true,
+            primary: true,
+        })
+        .unwrap();
+        assert_eq!(
+            primary_json,
+            serde_json::json!({ "tag": "ko", "installed": true, "primary": true })
         );
     }
 

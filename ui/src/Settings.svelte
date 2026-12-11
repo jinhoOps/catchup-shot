@@ -130,6 +130,7 @@
   let folderList = $state<ReturnType<typeof FolderList>>();
   let galleryHotkeyRow = $state<ReturnType<typeof HotkeyRow>>();
   let pasteHotkeyRow = $state<ReturnType<typeof HotkeyRow>>();
+  let ocrLanguagesSection = $state<ReturnType<typeof OcrLanguagesSection>>();
   let tabButtons: Record<SettingsTab, HTMLButtonElement | undefined> = {
     general: undefined,
     folders: undefined,
@@ -149,6 +150,7 @@
     webpConfirming = false;
     batchConfirming = false;
     organizeConfirming = false;
+    ocrLanguagesSection?.cancelConfirm(false);
     activeTab = next;
     mainEl?.scrollTo({ top: 0 });
   }
@@ -630,6 +632,7 @@
       if (webpConfirming) cancelWebp();
       else if (batchConfirming) batchConfirming = false;
       else if (organizeConfirming) organizeConfirming = false;
+      else if (ocrLanguagesSection?.cancelConfirm(true)) return;
       else close();
     }
   }
@@ -1225,7 +1228,7 @@
         />
       </Section>
 
-      <OcrLanguagesSection active={activeTab === "search"} />
+      <OcrLanguagesSection bind:this={ocrLanguagesSection} active={activeTab === "search"} />
     </div>
   </main>
 </div>

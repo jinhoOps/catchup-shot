@@ -1,4 +1,4 @@
-//! 설정 창 "고급"의 OCR 언어 팩 조회와 Windows 기능 추가(M6).
+//! 설정 창 "고급"의 OCR 언어 팩 조회와 Windows 기능 추가·삭제(M6).
 //!
 //! PowerShell/DISM 명령줄은 UI 입력을 이어 붙이지 않고 고정 표([`capability_name`])에서만 만듭니다.
 
@@ -21,15 +21,67 @@ pub const SUPPORTED_TAGS: [&str; 5] = ["ko", "en", "ja", "zh-Hans", "zh-Hant"];
 
 /// 지금 PC에 설치된 OCR 언어 상태를 돌려줍니다.
 pub fn list() -> anyhow::Result<Vec<OcrLanguageDto>> {
-    let installed =
-        catchup_ocr::installed_languages().context("설치된 OCR 언어를 확인하지 못했어요")?;
+    let installed = installed_tags()?;
+    let primary = primary_tag();
     Ok(SUPPORTED_TAGS
         .iter()
         .map(|&tag| OcrLanguageDto {
             tag: tag.to_owned(),
             installed: catchup_ocr::is_language_installed(&installed, tag),
+            primary: primary == Some(tag),
         })
         .collect())
+}
+
+fn installed_tags() -> anyhow::Result<Vec<String>> {
+    catchup_ocr::installed_languages().context("설치된 OCR 언어를 확인하지 못했어요")
+}
+
+/// 주 언어: Windows 표시 언어에 해당하는 OCR 언어. 표시 언어를 못 읽었거나 목록에 없으면 `None`.
+fn primary_tag() -> Option<&'static str> {
+    match catchup_ocr::user_language() {
+        Ok(user) => primary_tag_for(user.as_deref()),
+        Err(err) => {
+            tracing::warn!(%err, "cannot read the Windows display language");
+            None
+        }
+    }
+}
+
+/// `user`(Windows 표시 언어 태그)에 해당하는 [`SUPPORTED_TAGS`] 항목.
+pub fn primary_tag_for(user: Option<&str>) -> Option<&'static str> {
+    let user = user?;
+    SUPPORTED_TAGS
+        .into_iter()
+        .find(|tag| catchup_ocr::language_matches(user, tag))
+}
+
+/// `tag` 언어 팩을 지워도 되는지 봅니다. 주 언어와 마지막 남은 언어는 지우지 않습니다.
+pub fn check_removable(
+    tag: &str,
+    installed: &[String],
+    primary: Option<&str>,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(capability_name(tag).is_some(), "지울 수 없는 OCR 언어예요");
+    anyhow::ensure!(
+        primary != Some(tag),
+        "Windows 표시 언어(주 언어)의 OCR 팩은 지울 수 없어요"
+    );
+    anyhow::ensure!(
+        catchup_ocr::is_language_installed(installed, tag),
+        "설치되지 않은 OCR 언어예요"
+    );
+    let remaining = SUPPORTED_TAGS
+        .iter()
+        .filter(|&&other| other != tag && catchup_ocr::is_language_installed(installed, other))
+        .count();
+    anyhow::ensure!(remaining > 0, "마지막 남은 OCR 언어는 지울 수 없어요");
+    Ok(())
+}
+
+/// 지금 PC 상태로 [`check_removable`]을 봅니다.
+pub fn ensure_removable(tag: &str) -> anyhow::Result<()> {
+    check_removable(tag, &installed_tags()?, primary_tag())
 }
 
 /// 추가할 수 있는 OCR 언어(`ko`, `en`, `ja`, `zh-Hans`, `zh-Hant`)의 Windows Capability 이름.
@@ -50,11 +102,35 @@ pub fn next_pipe_name() -> String {
     format!("catchup-ocr-{}-{seq}", std::process::id())
 }
 
+/// 언어 팩에 할 일.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackAction {
+    Install,
+    Remove,
+}
+
+impl PackAction {
+    fn dism_switch(self) -> &'static str {
+        match self {
+            Self::Install => "/Add-Capability",
+            Self::Remove => "/Remove-Capability",
+        }
+    }
+
+    fn failed(self) -> &'static str {
+        match self {
+            Self::Install => "설치 명령이 실패했어요",
+            Self::Remove => "삭제 명령이 실패했어요",
+        }
+    }
+}
+
 /// `dism.exe`를 돌려 진행률(`%`)을 명명된 파이프로 보내는 PowerShell `-EncodedCommand` 인수를 만듭니다.
 ///
 /// `capability_name` 허용 목록과 안전한 ASCII 파이프 이름만 삽입합니다.
-pub fn dism_install_args(tag: &str, pipe_name: &str) -> Option<String> {
+pub fn dism_args(action: PackAction, tag: &str, pipe_name: &str) -> Option<String> {
     let capability = capability_name(tag)?;
+    let switch = action.dism_switch();
     if pipe_name.is_empty()
         || pipe_name.len() > 64
         || !pipe_name
@@ -66,7 +142,7 @@ pub fn dism_install_args(tag: &str, pipe_name: &str) -> Option<String> {
     let script = format!(
         r#"$p = New-Object System.Diagnostics.Process
 $p.StartInfo.FileName = "$env:SystemRoot\System32\dism.exe"
-$p.StartInfo.Arguments = '/Online /Add-Capability /CapabilityName:{capability}'
+$p.StartInfo.Arguments = '/Online {switch} /CapabilityName:{capability}'
 $p.StartInfo.UseShellExecute = $false
 $p.StartInfo.RedirectStandardOutput = $true
 $p.StartInfo.CreateNoWindow = $true
@@ -156,19 +232,20 @@ pub fn powershell_path() -> anyhow::Result<PathBuf> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InstallOutcome {
-    Installed,
+pub enum PackOutcome {
+    Done,
     Cancelled,
 }
 
 /// 고정 표에서 인수를 찾아 관리자 권한으로 실행하고, 진행률(`0..=100`)을 `on_progress`로 넘깁니다.
-pub fn install_with_progress(
+pub fn run_with_progress(
+    action: PackAction,
     tag: &str,
     on_progress: &mut dyn FnMut(u8),
     runner: impl FnOnce(&Path, &str, &str, &mut dyn FnMut(&str)) -> catchup_platform_win::Result<u32>,
-) -> anyhow::Result<InstallOutcome> {
+) -> anyhow::Result<PackOutcome> {
     let pipe_name = next_pipe_name();
-    let args = dism_install_args(tag, &pipe_name).context("추가할 수 없는 OCR 언어예요")?;
+    let args = dism_args(action, tag, &pipe_name).context("바꿀 수 없는 OCR 언어예요")?;
     let program = powershell_path()?;
     let mut last_sent: Option<u8> = None;
     let mut handle_line = |line: &str| {
@@ -181,14 +258,14 @@ pub fn install_with_progress(
         }
     };
     match runner(&program, &args, &pipe_name, &mut handle_line) {
-        Ok(0) | Ok(REBOOT_REQUIRED_EXIT_CODE) => Ok(InstallOutcome::Installed),
-        Ok(code) => anyhow::bail!("설치 명령이 실패했어요 (코드 {code})"),
-        Err(PlatformError::Cancelled) => Ok(InstallOutcome::Cancelled),
+        Ok(0) | Ok(REBOOT_REQUIRED_EXIT_CODE) => Ok(PackOutcome::Done),
+        Ok(code) => anyhow::bail!("{} (코드 {code})", action.failed()),
+        Err(PlatformError::Cancelled) => Ok(PackOutcome::Cancelled),
         Err(err) => Err(anyhow::Error::new(err)),
     }
 }
 
-/// 동시에 여러 언어 팩 설치를 돌리지 않도록 막는 잠금.
+/// 동시에 여러 언어 팩 설치·삭제를 돌리지 않도록 막는 잠금.
 #[derive(Default)]
 pub struct OcrInstallLock(Arc<AtomicBool>);
 
@@ -206,7 +283,7 @@ impl OcrInstallLock {
             self.0
                 .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
                 .is_ok(),
-            "이미 다른 OCR 언어를 설치하는 중이에요"
+            "이미 다른 OCR 언어 팩을 설치하거나 지우는 중이에요"
         );
         Ok(OcrInstallGuard(self.0.clone()))
     }
@@ -260,18 +337,27 @@ mod tests {
             ("zh-Hant", "Language.OCR~~~zh-TW~0.0.1.0"),
         ] {
             assert_eq!(capability_name(tag), Some(cap));
-            let args = dism_install_args(tag, "catchup-ocr-1-1").unwrap();
-            let b64 = args.rsplit(' ').next().unwrap();
-            let script = decode_utf16le_base64(b64);
-            assert!(script.contains(cap), "{tag}: {script}");
-            assert!(script.contains("catchup-ocr-1-1"));
+            for (action, switch) in [
+                (PackAction::Install, "/Add-Capability "),
+                (PackAction::Remove, "/Remove-Capability "),
+            ] {
+                let args = dism_args(action, tag, "catchup-ocr-1-1").unwrap();
+                let b64 = args.rsplit(' ').next().unwrap();
+                let script = decode_utf16le_base64(b64);
+                assert!(script.contains(cap), "{tag}: {script}");
+                assert!(script.contains(switch), "{tag}: {script}");
+                assert!(script.contains("catchup-ocr-1-1"));
+            }
         }
         for bad in ["", "fr", "ja; calc.exe", "zh-Hans-CN", "../ja"] {
             assert!(capability_name(bad).is_none(), "{bad:?}");
-            assert!(dism_install_args(bad, "catchup-ocr-1-1").is_none());
+            assert!(dism_args(PackAction::Remove, bad, "catchup-ocr-1-1").is_none());
         }
         for bad_pipe in ["", "a/b", "a b", "a;calc", &"x".repeat(65)] {
-            assert!(dism_install_args("ja", bad_pipe).is_none(), "{bad_pipe:?}");
+            assert!(
+                dism_args(PackAction::Install, "ja", bad_pipe).is_none(),
+                "{bad_pipe:?}"
+            );
         }
     }
 
@@ -286,9 +372,10 @@ mod tests {
     }
 
     #[test]
-    fn install_with_progress_streams_monotonic_percent_and_maps_outcomes() {
+    fn run_with_progress_streams_monotonic_percent_and_maps_outcomes() {
         let mut seen = Vec::new();
-        let out = install_with_progress(
+        let out = run_with_progress(
+            PackAction::Install,
             "ko",
             &mut |pct| seen.push(pct),
             |prog, args, pipe, on_line| {
@@ -304,23 +391,65 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(out, InstallOutcome::Installed);
+        assert_eq!(out, PackOutcome::Done);
         assert_eq!(seen, vec![15, 65, 100]);
 
+        let run = |action, tag, code: catchup_platform_win::Result<u32>| {
+            run_with_progress(action, tag, &mut |_| {}, |_, _, _, _| code)
+        };
         assert_eq!(
-            install_with_progress("en", &mut |_| {}, |_, _, _, _| Ok(3010)).unwrap(),
-            InstallOutcome::Installed
+            run(PackAction::Install, "en", Ok(3010)).unwrap(),
+            PackOutcome::Done
         );
         assert_eq!(
-            install_with_progress("zh-Hans", &mut |_| {}, |_, _, _, _| Err(
-                PlatformError::Cancelled
-            ))
-            .unwrap(),
-            InstallOutcome::Cancelled
+            run(PackAction::Remove, "ja", Ok(3010)).unwrap(),
+            PackOutcome::Done
         );
-        let err = install_with_progress("zh-Hant", &mut |_| {}, |_, _, _, _| Ok(1)).unwrap_err();
-        assert!(err.to_string().contains("코드 1"), "{err}");
-        assert!(install_with_progress("fr", &mut |_| {}, |_, _, _, _| Ok(0)).is_err());
+        assert_eq!(
+            run(PackAction::Remove, "zh-Hans", Err(PlatformError::Cancelled)).unwrap(),
+            PackOutcome::Cancelled
+        );
+        let err = run(PackAction::Install, "zh-Hant", Ok(1)).unwrap_err();
+        assert!(
+            err.to_string().contains("설치 명령이 실패했어요 (코드 1)"),
+            "{err}"
+        );
+        let err = run(PackAction::Remove, "ja", Ok(5)).unwrap_err();
+        assert!(
+            err.to_string().contains("삭제 명령이 실패했어요 (코드 5)"),
+            "{err}"
+        );
+        assert!(run(PackAction::Remove, "fr", Ok(0)).is_err());
+    }
+
+    #[test]
+    fn primary_tag_follows_the_windows_display_language() {
+        assert_eq!(primary_tag_for(Some("ko")), Some("ko"));
+        assert_eq!(primary_tag_for(Some("ko-KR")), Some("ko"));
+        assert_eq!(primary_tag_for(Some("en-GB")), Some("en"));
+        assert_eq!(primary_tag_for(Some("zh-Hant-TW")), Some("zh-Hant"));
+        assert_eq!(primary_tag_for(Some("fr-FR")), None);
+        assert_eq!(primary_tag_for(None), None);
+    }
+
+    #[test]
+    fn removal_keeps_the_primary_and_the_last_language() {
+        let installed = |tags: &[&str]| tags.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let all = installed(&["ko-KR", "ja-JP", "en-US"]);
+        assert!(check_removable("ja", &all, Some("ko")).is_ok());
+        assert!(check_removable("en", &all, Some("ko")).is_ok());
+
+        let err = check_removable("ko", &all, Some("ko")).unwrap_err();
+        assert!(err.to_string().contains("주 언어"), "{err}");
+        let err = check_removable("zh-Hans", &all, Some("ko")).unwrap_err();
+        assert!(err.to_string().contains("설치되지 않은"), "{err}");
+        assert!(check_removable("fr", &all, Some("ko")).is_err());
+
+        // 표시 언어가 목록에 없어도 마지막 하나는 남깁니다.
+        let only = installed(&["ja-JP", "fr-FR"]);
+        let err = check_removable("ja", &only, None).unwrap_err();
+        assert!(err.to_string().contains("마지막"), "{err}");
+        assert!(check_removable("ja", &installed(&["ja-JP", "en-US"]), None).is_ok());
     }
 
     #[test]

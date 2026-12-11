@@ -16,7 +16,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use crate::drag_cache::DragCache;
 use crate::edited_saves::EditedSaves;
 use crate::hotkey::HotkeyManager;
-use crate::ocr_languages::{self, InstallOutcome, OcrInstallLock};
+use crate::ocr_languages::{self, OcrInstallLock, PackAction, PackOutcome};
 use crate::ocr_queue::OcrHandle;
 use crate::pipeline::{PipelineHandle, now_ms, to_dto};
 use crate::storage::Storage;
@@ -870,6 +870,71 @@ pub async fn get_ocr_languages() -> Result<Vec<OcrLanguageDto>, String> {
         .map_err(readable)
 }
 
+async fn run_ocr_language_pack(
+    app: &AppHandle,
+    ocr: &OcrHandle,
+    lock: &OcrInstallLock,
+    action: PackAction,
+    tag: String,
+) -> Result<(), String> {
+    let _guard = lock.try_acquire().map_err(readable)?;
+    match action {
+        PackAction::Remove => {
+            let check_tag = tag.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                ocr_languages::ensure_removable(&check_tag)
+            })
+            .await
+            .map_err(|e| readable(e.into()))?
+            .map_err(readable)?;
+        }
+        PackAction::Install => {
+            if ocr_languages::capability_name(&tag).is_none() {
+                return Err("추가할 수 없는 OCR 언어예요".into());
+            }
+        }
+    }
+
+    let _ = app.emit(
+        events::OCR_INSTALL_PROGRESS,
+        OcrInstallProgress {
+            tag: tag.clone(),
+            percent: None,
+        },
+    );
+    let tag_for_run = tag;
+    let app_for_emit = app.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let mut emit_progress = |percent: u8| {
+            let _ = app_for_emit.emit(
+                events::OCR_INSTALL_PROGRESS,
+                OcrInstallProgress {
+                    tag: tag_for_run.clone(),
+                    percent: Some(percent),
+                },
+            );
+        };
+        ocr_languages::run_with_progress(
+            action,
+            &tag_for_run,
+            &mut emit_progress,
+            catchup_platform_win::shell::run_elevated_with_pipe,
+        )
+    })
+    .await
+    .map_err(|e| readable(e.into()))?
+    .map_err(readable)?;
+
+    if outcome == PackOutcome::Done {
+        let ocr = ocr.clone();
+        tauri::async_runtime::spawn_blocking(move || ocr.reload_and_requeue())
+            .await
+            .map_err(|e| readable(e.into()))?
+            .map_err(readable)?;
+    }
+    Ok(())
+}
+
 /// 부족한 OCR 언어 팩을 관리자 권한으로 설치하고 진행률(`ocr-install:progress`)을 보냅니다.
 /// 설치에 성공하면 기존 스크린샷을 다시 읽게 하며, 사용자가 UAC 창에서 취소하면 오류 없이 돌아옵니다.
 #[tauri::command]
@@ -879,45 +944,21 @@ pub async fn install_ocr_language(
     lock: State<'_, OcrInstallLock>,
     tag: String,
 ) -> Result<(), String> {
-    let guard = lock.try_acquire().map_err(readable)?;
-    let _ = app.emit(
-        events::OCR_INSTALL_PROGRESS,
-        OcrInstallProgress {
-            tag: tag.clone(),
-            percent: None,
-        },
-    );
-    let tag_for_install = tag.clone();
-    let app_for_emit = app.clone();
-    let outcome = tauri::async_runtime::spawn_blocking(move || {
-        let _guard = guard;
-        let mut emit_progress = |percent: u8| {
-            let _ = app_for_emit.emit(
-                events::OCR_INSTALL_PROGRESS,
-                OcrInstallProgress {
-                    tag: tag_for_install.clone(),
-                    percent: Some(percent),
-                },
-            );
-        };
-        ocr_languages::install_with_progress(
-            &tag_for_install,
-            &mut emit_progress,
-            catchup_platform_win::shell::run_elevated_with_pipe,
-        )
-    })
-    .await
-    .map_err(|e| readable(e.into()))?
-    .map_err(readable)?;
+    run_ocr_language_pack(&app, ocr.inner(), lock.inner(), PackAction::Install, tag).await
+}
 
-    if outcome == InstallOutcome::Installed {
-        let ocr = ocr.inner().clone();
-        tauri::async_runtime::spawn_blocking(move || ocr.reload_and_requeue())
-            .await
-            .map_err(|e| readable(e.into()))?
-            .map_err(readable)?;
-    }
-    Ok(())
+/// 설치된 OCR 언어 팩을 관리자 권한으로 삭제하고 진행률(`ocr-install:progress`)을 보냅니다.
+///
+/// Windows 표시 언어(주 언어)와 마지막 남은 언어는 거부합니다. 사용자가 UAC 창에서 취소하면 오류 없이 돌아오고,
+/// 삭제에 성공하면 OCR 엔진을 다시 불러와 기존 스크린샷을 다시 읽습니다.
+#[tauri::command]
+pub async fn remove_ocr_language(
+    app: AppHandle,
+    ocr: State<'_, OcrHandle>,
+    lock: State<'_, OcrInstallLock>,
+    tag: String,
+) -> Result<(), String> {
+    run_ocr_language_pack(&app, ocr.inner(), lock.inner(), PackAction::Remove, tag).await
 }
 
 /// 시작 시(또는 재등록 시) 전역 단축키 등록 오류.

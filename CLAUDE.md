@@ -164,8 +164,9 @@ main에서 컴파일만 해서 데워 두고(의존성 변경 시·주 2회), �
 | `get_pending_update()` | `Option<UpdateInfoDto>` (네트워크 없이, 이미 찾은 업데이트) |
 | `install_update()` | `()` (내려받기·서명 확인 후 NSIS를 passive로 실행, 앱 종료) |
 | `open_url(url: String)` | `()` (`https://github.com/jinhoOps/catchup-shot`만 허용) |
-| `get_ocr_languages()` | `Vec<OcrLanguageDto { tag, installed }>` |
+| `get_ocr_languages()` | `Vec<OcrLanguageDto { tag, installed, primary }>` |
 | `install_ocr_language(tag: String)` | `()` (`ko`, `en`, `ja`, `zh-Hans`, `zh-Hant`. UAC 한 번 + `ocr-install:progress` 이벤트, 취소하면 조용히 `Ok`. 성공하면 OCR 다시 읽기) |
+| `remove_ocr_language(tag: String)` | `()` (설치된 OCR 언어 팩 삭제. Windows 표시 언어(주 언어)와 마지막 남은 언어는 거부. UAC 한 번 + `ocr-install:progress` 이벤트, 취소하면 조용히 `Ok`. 성공하면 엔진을 다시 불러와 OCR 다시 읽기) |
 | `get_hotkey_errors()` | `HotkeyErrorsDto { gallery, pasteLatest }` (단축키별 등록 실패 문구) |
 | `set_hotkey_suspended(suspended: bool)` | `()` (설정 창에서 단축키를 녹화하는 동안 잠시 해제) |
 | `get_organize_stats()` | `OrganizeStatsDto { unorganized }` (정리되지 않고 폴더 맨 위에 남은 장 수) |
@@ -178,7 +179,7 @@ main에서 컴파일만 해서 데워 두고(의존성 변경 시·주 2회), �
 | `shot:updated` | `ShotDto` |
 | `shot:removed` | `{ id: i64 }` |
 | `update:available` | `UpdateInfoDto` |
-| `ocr-install:progress` | `OcrInstallProgress { tag: String, percent: Option<u8> }` |
+| `ocr-install:progress` | `OcrInstallProgress { tag: String, percent: Option<u8> }` (OCR 언어 팩 설치·삭제 진행률) |
 | `webp-batch:progress` | `WebpBatchProgress { done: u32, total: u32 }` |
 | `editor:open` | `EditorOpenPayload { id: i64 }` |
 | `index:progress` | `{ done: u32, total: u32 }` (OCR 진행률, 트레이·검색 결과 줄의 "글자 읽는 중") |

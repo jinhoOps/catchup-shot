@@ -85,9 +85,11 @@ export interface WebpBatchResult {
 export interface OcrLanguage {
   tag: string;
   installed: boolean;
+  /** Windows 표시 언어(주 언어)에 해당하는 언어. 이 팩은 지우지 못합니다. */
+  primary: boolean;
 }
 
-/** `ocr-install:progress` 이벤트 페이로드. */
+/** `ocr-install:progress` 이벤트 페이로드(설치·삭제 공용). */
 export interface OcrInstallProgress {
   tag: string;
   percent: number | null;

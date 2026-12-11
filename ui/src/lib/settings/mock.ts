@@ -68,11 +68,11 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
     pasteLatest: null,
   };
   let ocrLanguages: OcrLanguage[] = [
-    { tag: "ko", installed: true },
-    { tag: "en", installed: true },
-    { tag: "ja", installed: false },
-    { tag: "zh-Hans", installed: false },
-    { tag: "zh-Hant", installed: false },
+    { tag: "ko", installed: true, primary: true },
+    { tag: "en", installed: true, primary: false },
+    { tag: "ja", installed: false, primary: false },
+    { tag: "zh-Hans", installed: false, primary: false },
+    { tag: "zh-Hant", installed: false, primary: false },
   ];
   // ?update=1  새 버전을 찾은 상태로 시작    ?update=fail  확인이 에러를 냄
   const update = params.get("update");
@@ -149,6 +149,27 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
       }
       ocrLanguages = ocrLanguages.map((lang) => (lang.tag === tag ? { ...lang, installed: true } : lang));
       console.info("[mock] install_ocr_language", tag);
+      return null;
+    },
+    remove_ocr_language: async (args) => {
+      const { tag } = args as { tag: string };
+      const target = ocrLanguages.find((lang) => lang.tag === tag);
+      if (!target) throw "지울 수 없는 OCR 언어예요";
+      if (target.primary) throw "Windows 표시 언어(주 언어)의 OCR 팩은 지울 수 없어요";
+      if (!target.installed) throw "설치되지 않은 OCR 언어예요";
+      if (ocrLanguages.filter((lang) => lang.installed).length <= 1) {
+        throw "마지막 남은 OCR 언어는 지울 수 없어요";
+      }
+      await emit(EVENTS.ocrInstallProgress, { tag, percent: null });
+      await sleep(250);
+      if (params.get("ocrfail") === "1") throw "삭제 명령이 실패했어요 (코드 1)";
+      if (params.get("ocrcancel") === "1") return null;
+      for (const percent of [20, 60, 100]) {
+        await emit(EVENTS.ocrInstallProgress, { tag, percent });
+        await sleep(160);
+      }
+      ocrLanguages = ocrLanguages.map((lang) => (lang.tag === tag ? { ...lang, installed: false } : lang));
+      console.info("[mock] remove_ocr_language", tag);
       return null;
     },
     open_url: (args) => {

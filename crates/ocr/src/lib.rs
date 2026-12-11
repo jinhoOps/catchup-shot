@@ -112,6 +112,20 @@ pub fn installed_languages() -> Result<Vec<String>> {
     }
 }
 
+/// 사용자의 첫 번째 Windows 표시 언어 태그(예: `"ko-KR"`). 목록이 비어 있으면 `None`입니다.
+///
+/// 설정 화면에서 이 언어의 OCR 팩은 지우지 못하게 막을 때 씁니다. 다른 OS에서는 [`Error::Unsupported`]입니다.
+pub fn user_language() -> Result<Option<String>> {
+    #[cfg(windows)]
+    {
+        win::user_language()
+    }
+    #[cfg(not(windows))]
+    {
+        Err(Error::Unsupported)
+    }
+}
+
 #[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
@@ -120,5 +134,6 @@ mod tests {
     fn stub_is_unsupported() {
         assert!(matches!(default_engine(), Err(Error::Unsupported)));
         assert!(matches!(installed_languages(), Err(Error::Unsupported)));
+        assert!(matches!(user_language(), Err(Error::Unsupported)));
     }
 }

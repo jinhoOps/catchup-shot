@@ -314,7 +314,7 @@ impl OcrHandle {
         self.shared.cv.notify_all();
     }
 
-    /// 새 OCR 언어 팩 설치 뒤 호출합니다. 기존 글자를 유지한 채 모든 스크린샷을 OCR 대기로 되돌리고
+    /// OCR 언어 팩 설치·삭제 뒤 호출합니다. 기존 글자를 유지한 채 모든 스크린샷을 OCR 대기로 되돌리고
     /// 엔진을 새로 만들어 다시 읽게 합니다.
     pub fn reload_and_requeue(&self) -> anyhow::Result<u64> {
         let count = requeue_keeping_text(&self.shared.index)?;

@@ -4,7 +4,7 @@
 //   설정 창: ?bad=1  접근할 수 없는 폴더 예시    ?fail=1  set_settings/set_launch_at_login가 에러를 냄
 //            ?update=1  새 버전(v0.2.0)을 찾은 상태로 시작    ?update=fail  업데이트 확인이 에러를 냄
 //            ?hotkey=conflict  단축키 충돌    ?clipboard=1  클립보드 캡처 켜짐
-//            ?ocrfail=1  OCR 언어 설치 실패    ?ocrcancel=1  OCR 언어 설치 UAC 취소
+//            ?ocrfail=1  OCR 언어 설치·삭제 실패    ?ocrcancel=1  OCR 언어 설치·삭제 UAC 취소
 //   ?demo=1  README 이미지용: 실제 화면 같은 썸네일·OCR 글자(dev/showcase.ts), 스켈레톤 없음
 // 미니 팝업(popup.html) 전용:
 // 검색: ?ocr=1  가짜 OCR 진행(index:progress) 약 20초    ?searchfail=1  search가 에러를 냄 (search/mock.ts)

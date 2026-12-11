@@ -134,3 +134,16 @@ fn engine_is_shared_across_threads() {
         assert!(text.contains("Payment"));
     }
 }
+
+#[test]
+fn user_language_is_a_language_tag() {
+    let tag = catchup_ocr::user_language()
+        .expect("표시 언어를 읽어야 합니다")
+        .expect("표시 언어가 하나는 있어야 합니다");
+    assert!(
+        tag.split('-')
+            .next()
+            .is_some_and(|p| (2..=3).contains(&p.len())),
+        "{tag}"
+    );
+}
