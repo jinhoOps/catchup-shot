@@ -852,6 +852,8 @@
         disabled={settings === null}
         onautocheck={setAutoUpdateCheck}
       />
+
+      <p class="m-0 pt-[4px] text-center text-[12px] text-text-muted tabular-nums">{t.footer(version)}</p>
     </div>
 
     <!-- 폴더 -->
@@ -1226,10 +1228,6 @@
       <OcrLanguagesSection active={activeTab === "search"} />
     </div>
   </main>
-
-  <footer class="shrink-0 border-t border-divider py-[12px] text-center text-[12px] text-text-muted tabular-nums">
-    {t.footer(version)}
-  </footer>
 </div>
 
 <style>
