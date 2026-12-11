@@ -26,6 +26,17 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// 이 길이(글자 수) 이상인 질의는 FTS5로, 미만은 `LIKE`로 찾습니다.
 const FTS_MIN_CHARS: usize = 3;
 
+/// 띄어 쓴 단어를 따로 찾을 때 볼 단어 수. 더 긴 질의의 나머지 단어는 무시합니다.
+const MAX_TERMS: usize = 6;
+
+/// 파일 이름(경로의 마지막 부분). 구분자를 뺀 글자를 오른쪽에서 걷어 내 폴더 부분을 얻고 그만큼 지웁니다.
+const FILE_NAME_SQL: &str =
+    r"replace(path, rtrim(path, replace(replace(path, '\', ''), '/', '')), '')";
+
+/// 만든 시각의 현지 시간 문자열(예: `2026-12-08 09:30`). 날짜로도 찾을 수 있게 합니다.
+const LOCAL_TIME_SQL: &str =
+    "strftime('%Y-%m-%d %H:%M', created_at / 1000, 'unixepoch', 'localtime')";
+
 const SHOT_COLUMNS: &str = "id, folder_id, path, source, created_at, width, height, bytes, \
      hash, format, thumb_path, ocr_status, ocr_text, used_at, hidden";
 
@@ -334,6 +345,11 @@ impl Index {
         }
         let mut shots = self.search_exact(q, limit)?;
         let room = (limit as usize).saturating_sub(shots.len());
+        if room > 0 {
+            let found = self.search_terms(q, &shots, room)?;
+            shots.extend(found);
+        }
+        let room = (limit as usize).saturating_sub(shots.len());
         if room > 0
             && let Some(fuzzy) = FuzzyQuery::new(q)
         {
@@ -341,6 +357,57 @@ impl Index {
             shots.extend(found);
         }
         Ok(shots)
+    }
+
+    /// 띄어 쓴 단어마다 따로 찾습니다(모든 단어가 있어야 함, 순서·줄 무관). 정확한 결과(`exclude`) 뒤에 최신순으로 붙습니다.
+    ///
+    /// 3글자 이상인 단어는 OCR 글자뿐 아니라 파일 이름과 만든 날짜(`2026-12-08 09:30`)에서도 찾습니다.
+    /// 짧은 단어까지 그러면 거의 모든 스크린샷이 걸리므로(`1`, `png`) OCR 글자에서만 찾습니다.
+    fn search_terms(&self, q: &str, exclude: &[Shot], room: usize) -> Result<Vec<Shot>> {
+        let terms: Vec<&str> = q.split_whitespace().take(MAX_TERMS).collect();
+        let mut conditions = Vec::with_capacity(terms.len());
+        let mut patterns = Vec::with_capacity(terms.len());
+        for (i, term) in terms.iter().enumerate() {
+            let n = i + 1;
+            conditions.push(if term.chars().count() >= FTS_MIN_CHARS {
+                format!(
+                    r"(ocr_text LIKE ?{n} ESCAPE '\' OR {FILE_NAME_SQL} LIKE ?{n} ESCAPE '\' OR {LOCAL_TIME_SQL} LIKE ?{n} ESCAPE '\')"
+                )
+            } else {
+                format!(r"ocr_text LIKE ?{n} ESCAPE '\'")
+            });
+            patterns.push(like_pattern(term));
+        }
+        if conditions.is_empty() {
+            return Ok(Vec::new());
+        }
+        let limit_at = terms.len() + 1;
+        let sql = format!(
+            "SELECT {SHOT_COLUMNS} FROM shots
+             WHERE hidden = 0 AND {}
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?{limit_at}",
+            conditions.join(" AND ")
+        );
+        let exclude: HashSet<i64> = exclude.iter().map(|s| s.id).collect();
+        let fetch = i64::try_from(room.saturating_add(exclude.len())).unwrap_or(i64::MAX);
+        let mut values: Vec<&dyn rusqlite::ToSql> =
+            patterns.iter().map(|p| p as &dyn rusqlite::ToSql).collect();
+        values.push(&fetch);
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(values.as_slice(), shot_from_row)?;
+        let mut out = Vec::new();
+        for shot in rows {
+            let shot = shot?;
+            if !exclude.contains(&shot.id) {
+                out.push(shot);
+                if out.len() == room {
+                    break;
+                }
+            }
+        }
+        Ok(out)
     }
 
     fn search_exact(&self, q: &str, limit: u32) -> Result<Vec<Shot>> {

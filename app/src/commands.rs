@@ -85,16 +85,38 @@ fn search_inner(index: &Index, query: &str, limit: u32) -> anyhow::Result<Vec<Sh
         .context("검색하지 못했어요")?;
     Ok(shots
         .iter()
-        .map(|shot| ShotDto {
-            snippet: shot.ocr_text.as_deref().and_then(|text| {
-                catchup_core::snippet(text, query, SNIPPET_CHARS).or_else(|| {
-                    // 근사 검색으로 찾은 결과는 OCR이 읽은 그대로(예: "무랑공서")를 보여 줍니다.
-                    catchup_core::fuzzy::fuzzy_snippet(text, query, SNIPPET_CHARS)
-                })
-            }),
-            ..to_dto(shot)
+        .map(|shot| {
+            let dto = to_dto(shot);
+            ShotDto {
+                snippet: result_snippet(shot.ocr_text.as_deref(), &dto.file_name, query),
+                ..dto
+            }
         })
         .collect())
+}
+
+/// 검색 결과 카드의 일치 문구. 이어진 문구 → 단어 하나(긴 단어부터) → 근사 일치 → 파일 이름 순으로 고릅니다.
+fn result_snippet(text: Option<&str>, file_name: &str, query: &str) -> Option<String> {
+    let mut words: Vec<&str> = query.split_whitespace().collect();
+    words.sort_by_key(|w| std::cmp::Reverse(w.chars().count()));
+    text.and_then(|text| {
+        catchup_core::snippet(text, query, SNIPPET_CHARS)
+            .or_else(|| {
+                words
+                    .iter()
+                    .find_map(|w| catchup_core::snippet(text, w, SNIPPET_CHARS))
+            })
+            // 근사 검색으로 찾은 결과는 OCR이 읽은 그대로(예: "무랑공서")를 보여 줍니다.
+            .or_else(|| catchup_core::fuzzy::fuzzy_snippet(text, query, SNIPPET_CHARS))
+    })
+    .or_else(|| {
+        // 파일 이름으로만 찾은 결과는 이름을 보여 줍니다.
+        let lower = file_name.to_lowercase();
+        words
+            .iter()
+            .any(|w| lower.contains(&w.to_lowercase()))
+            .then(|| file_name.to_owned())
+    })
 }
 
 /// 카드를 끌기 시작합니다. UI는 마우스 버튼이 눌린 채 포인터가 움직이면 바로 부릅니다.
@@ -985,6 +1007,13 @@ Thank you",
         assert_eq!(found[0].id, en);
         assert_eq!(found[0].snippet.as_deref(), Some("Payment COMPLETE"));
         assert_eq!(found[0].file_name, "en.png");
+
+        // 단어가 떨어져 있으면 긴 단어가 든 줄, 파일 이름으로 찾았으면 파일 이름
+        let found = search_inner(&index, "Thank complete", 10).unwrap();
+        assert_eq!(found[0].id, en);
+        assert_eq!(found[0].snippet.as_deref(), Some("Payment COMPLETE"));
+        let found = search_inner(&index, "none.png", 10).unwrap();
+        assert_eq!(found[0].snippet.as_deref(), Some("none.png"));
 
         assert!(search_inner(&index, "   ", 10).unwrap().is_empty());
         // limit 0은 1로 올립니다.

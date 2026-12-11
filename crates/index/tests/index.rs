@@ -544,3 +544,61 @@ fn hide_shot_excludes_from_listing_search_and_ocr_without_deleting_row() {
             .hidden
     );
 }
+
+#[test]
+fn spaced_words_match_separately_after_the_exact_phrase() {
+    let index = Index::open_in_memory().unwrap();
+    // 두 단어가 다른 줄·다른 순서에 있음
+    let apart = add_with_text(
+        &index,
+        "C:/s/apart.png",
+        300,
+        "완료 처리됨\n결제 수단: 카드",
+    );
+    let phrase = add_with_text(&index, "C:/s/phrase.png", 100, "결제 완료되었습니다");
+    add_with_text(&index, "C:/s/only.png", 400, "결제 대기");
+
+    // 그대로 이어진 문구가 먼저, 단어마다 따로 맞는 결과는 그 뒤(최신순)
+    assert_eq!(
+        ids(&index.search("결제 완료", 10).unwrap()),
+        vec![phrase.id, apart.id]
+    );
+    // 순서를 바꿔도 찾습니다.
+    assert_eq!(
+        ids(&index.search("완료 결제", 10).unwrap()),
+        vec![apart.id, phrase.id]
+    );
+    // 모든 단어가 있어야 합니다.
+    assert!(index.search("결제 환불", 10).unwrap().is_empty());
+}
+
+#[test]
+fn file_names_and_dates_are_searchable_for_longer_words() {
+    let index = Index::open_in_memory().unwrap();
+    let at = 1_765_000_000_000; // 2025-12-06 경(현지 시간대에 따라 다름)
+    let named = add_with_text(&index, r"C:\Shots\invoice-march.png", at, "합계 12,000원");
+    let other = add_with_text(&index, "C:/Shots/ab.png", 5, "nothing");
+
+    // 파일 이름(폴더 이름은 보지 않음)
+    assert_eq!(ids(&index.search("invoice", 10).unwrap()), vec![named.id]);
+    assert!(index.search("Shots", 10).unwrap().is_empty());
+    // OCR 글자와 파일 이름을 섞어도 됩니다.
+    assert_eq!(
+        ids(&index.search("march 합계", 10).unwrap()),
+        vec![named.id]
+    );
+
+    // 만든 날짜(현지 시간)
+    let day: String = rusqlite::Connection::open_in_memory()
+        .unwrap()
+        .query_row(
+            "SELECT strftime('%Y-%m-%d', ?1 / 1000, 'unixepoch', 'localtime')",
+            [at],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ids(&index.search(&day, 10).unwrap()), vec![named.id]);
+
+    // 2글자 이하는 OCR 글자에서만 찾습니다("ab.png"에 걸리지 않음).
+    assert!(!ids(&index.search("ab", 10).unwrap()).contains(&other.id));
+}

@@ -11,12 +11,17 @@ export const SNIPPET_LEAD = 8;
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** 검색어의 공백 한 칸은 OCR 문구의 줄바꿈이나 여러 칸 공백과도 맞게 봅니다. */
+/**
+ * 검색어의 공백 한 칸은 OCR 문구의 줄바꿈이나 여러 칸 공백과도 맞게 봅니다. 검색은 단어마다 따로
+ * 맞추므로, 단어가 여럿이면 이어진 문구를 먼저 찾고 따로 떨어진 단어도(긴 단어부터) 표시합니다.
+ */
 function queryPattern(query: string): RegExp | null {
   const words = query.trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return null;
+  const phrase = words.map(escapeRegExp).join("\\s+");
+  const singles = words.length > 1 ? [...words].sort((a, b) => b.length - a.length).map(escapeRegExp) : [];
   // `u` + `i`: 유니코드 대소문자 무시. 인덱스는 원문 기준이라 조각을 그대로 자를 수 있습니다.
-  return new RegExp(words.map(escapeRegExp).join("\\s+"), "giu");
+  return new RegExp([phrase, ...singles].join("|"), "giu");
 }
 
 /**
