@@ -26,8 +26,10 @@
             type="button"
             class="shrink-0 rounded-full px-2.5 py-0.5 font-semibold text-toast-text underline underline-offset-2 transition-opacity duration-100 hover:opacity-80 active:opacity-70"
             onclick={() => {
+              // `{@const action}`은 토스트를 닫으면(`toast.current = null`) 다시 계산되므로 먼저 꺼내 둡니다.
+              const run = action.run;
               dismissToast();
-              action.run();
+              run();
             }}
           >
             {action.label}
