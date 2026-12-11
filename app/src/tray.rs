@@ -606,10 +606,12 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             }
         })
         .build(app)?;
-    if !crate::settings::current(app).show_tray_icon
-        && let Err(err) = tray.set_visible(false)
-    {
-        tracing::warn!(%err, "failed to hide tray icon on startup");
+    if !crate::settings::current(app).show_tray_icon {
+        if let Err(err) = tray.set_visible(false) {
+            tracing::warn!(%err, "failed to hide tray icon on startup");
+        }
+    } else {
+        keep_on_taskbar();
     }
     app.manage(TrayMenu {
         menu,
@@ -621,7 +623,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// 실행 중 설정이 바뀌었을 때 시스템 트레이 아이콘을 표시하거나 숨깁니다.
+/// 실행 중 설정이 바뀌었을 때 시스템 트레이 아이콘을 표시하거나 숨깁니다. 표시할 때는 작업 표시줄 숨김 영역에서도 꺼냅니다.
 pub fn set_visible(app: &AppHandle, visible: bool) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         tracing::warn!("tray icon is unavailable while applying visibility setting");
@@ -629,6 +631,51 @@ pub fn set_visible(app: &AppHandle, visible: bool) {
     };
     if let Err(err) = tray.set_visible(visible) {
         tracing::warn!(%err, visible, "failed to apply tray icon visibility setting");
+    }
+    if visible {
+        keep_on_taskbar();
+    }
+}
+
+/// 탐색기가 아이콘 항목을 만들기를 기다리는 간격. 처음 실행하면 아이콘을 띄운 직후에는 항목이 없을 수 있습니다.
+const PROMOTE_RETRY: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_secs(2),
+    Duration::from_secs(10),
+];
+
+/// "항상 시스템 트레이에 표시": Windows 11 작업 표시줄 숨김 영역(`^`)에서도 아이콘을 꺼냅니다.
+/// 레지스트리를 읽고 쓰므로 별도 스레드에서 하고, 항목을 찾을 때까지 정해진 횟수만 다시 봅니다.
+/// 끌 때는 사용자가 Windows에서 고른 값을 되돌리지 않습니다.
+fn keep_on_taskbar() {
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(err) => {
+            tracing::warn!(%err, "cannot find own executable to promote the tray icon");
+            return;
+        }
+    };
+    let spawned = thread::Builder::new()
+        .name("catchup-tray-promote".into())
+        .spawn(move || {
+            for wait in PROMOTE_RETRY {
+                thread::sleep(wait);
+                match catchup_platform_win::tray_promote::promote(&exe) {
+                    Ok(outcome) if outcome.found > 0 => {
+                        tracing::debug!(?outcome, "tray icon kept on the taskbar");
+                        return;
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::warn!(%err, "cannot keep the tray icon on the taskbar");
+                        return;
+                    }
+                }
+            }
+            tracing::debug!("no taskbar entry for the tray icon (Windows 10 or not created yet)");
+        });
+    if let Err(err) = spawned {
+        tracing::warn!(%err, "cannot start tray promotion thread");
     }
 }
 

@@ -180,7 +180,7 @@ export const ko = {
     launchAtLoginCaption: "Windows에 로그인하면 트레이에서 자동으로 실행돼요",
     showTrayIcon: "항상 시스템 트레이에 표시",
     showTrayIconCaption:
-      "끄면 아이콘을 숨겨요. 단축키나 Catchup을 다시 실행하면 갤러리가 열려요. 숨김 아이콘 영역에 둘지는 Windows 설정을 따라요.",
+      "켜면 작업 표시줄 숨김 영역(^)에 들어가지 않고 늘 보여요(Windows 11). 끄면 아이콘을 숨겨요. 단축키나 Catchup을 다시 실행하면 갤러리가 열려요.",
     webpTitle: "WebP",
     batterySaver: "배터리 절약",
     batterySaverCaption: "배터리로 쓸 때는 글자 읽기를 천천히, 절전 모드나 배터리 20% 미만이면 멈춰요",
