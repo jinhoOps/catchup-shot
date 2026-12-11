@@ -45,6 +45,8 @@ fn main() {
             commands::list_shots,
             commands::search,
             commands::start_drag,
+            commands::start_drag_many,
+            commands::copy_shot_files,
             commands::copy_png,
             commands::copy_original,
             commands::copy_text,

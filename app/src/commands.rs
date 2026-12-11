@@ -159,6 +159,93 @@ pub async fn start_drag(
     Ok(())
 }
 
+/// 갤러리에서 여러 장을 고른 채 끌 때. 고른 순서대로 한 번에 끌고, 놓으면 모두 사용한 것으로 남깁니다.
+/// 파일마다의 규칙(WebP면 PNG 사본)은 [`start_drag`]와 같습니다.
+#[tauri::command]
+pub async fn start_drag_many(
+    app: AppHandle,
+    window: WebviewWindow,
+    storage: State<'_, Storage>,
+    ids: Vec<i64>,
+) -> Result<(), String> {
+    let index = storage.index.clone();
+    let hwnd = window_handle(&window).map_err(readable)?;
+    let files = shot_files(&app, &storage, ids).await?;
+    let paths: Vec<PathBuf> = files.iter().map(|(_, path)| path.clone()).collect();
+
+    let (tx, rx) = mpsc::channel();
+    app.run_on_main_thread(move || {
+        let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        let _ = tx.send(catchup_platform_win::drag::start_files_drag(hwnd, &refs));
+    })
+    .map_err(|e| readable(e.into()))?;
+    let outcome = tauri::async_runtime::spawn_blocking(move || rx.recv())
+        .await
+        .map_err(|e| readable(e.into()))?
+        .map_err(|e| readable(e.into()))?
+        .map_err(|e| readable(e.into()))?;
+
+    if outcome == DragOutcome::Dropped {
+        for (id, _) in &files {
+            mark_used(&app, &index, *id);
+        }
+    }
+    Ok(())
+}
+
+/// 여러 장을 파일(`CF_HDROP`)로 클립보드에 넣습니다. 끌 때와 같은 파일을 올립니다(WebP면 PNG 사본).
+#[tauri::command]
+pub async fn copy_shot_files(
+    app: AppHandle,
+    storage: State<'_, Storage>,
+    ids: Vec<i64>,
+) -> Result<(), String> {
+    let index = storage.index.clone();
+    let files = shot_files(&app, &storage, ids).await?;
+    let paths: Vec<PathBuf> = files.iter().map(|(_, path)| path.clone()).collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        catchup_platform_win::clipboard::set_file_drops(&refs).context("클립보드에 넣을 수 없어요")
+    })
+    .await
+    .map_err(|e| readable(e.into()))?
+    .map_err(readable)?;
+    for (id, _) in &files {
+        mark_used(&app, &index, *id);
+    }
+    Ok(())
+}
+
+/// 여러 장을 끌거나 복사할 파일 목록. 사라진 스크린샷이 하나라도 있으면 에러입니다.
+async fn shot_files(
+    app: &AppHandle,
+    storage: &Storage,
+    ids: Vec<i64>,
+) -> Result<Vec<(i64, PathBuf)>, String> {
+    if ids.is_empty() {
+        return Err("고른 스크린샷이 없어요".into());
+    }
+    if ids.len() > MAX_LIMIT as usize {
+        return Err(format!("한 번에 {MAX_LIMIT}장까지만 보낼 수 있어요"));
+    }
+    let index = storage.index.clone();
+    let drag_dir = storage.drag_dir.clone();
+    let copy_webp_as_png = settings::current(app).copy_webp_as_png;
+    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<Vec<(i64, PathBuf)>> {
+        let mut seen = std::collections::HashSet::new();
+        ids.into_iter()
+            .filter(|id| seen.insert(*id))
+            .map(|id| {
+                let shot = original_shot(&index, id)?;
+                Ok((id, drag_path(&drag_dir, &shot, copy_webp_as_png)?))
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| readable(e.into()))?
+    .map_err(readable)
+}
+
 /// 원본을 클립보드에 넣습니다. WebP는 설정(`copy_webp_as_png`)에 따라 PNG 변환 또는 파일 드롭으로 올립니다.
 #[tauri::command]
 pub async fn copy_png(app: AppHandle, storage: State<'_, Storage>, id: i64) -> Result<(), String> {

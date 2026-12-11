@@ -136,6 +136,8 @@ main에서 컴파일만 해서 데워 두고(의존성 변경 시·주 2회), �
 | `list_shots(cursor: Option<i64>, limit: u32)` | `Page<ShotDto>` |
 | `search(query: String, limit: u32)` | `Vec<ShotDto>` |
 | `start_drag(id: i64)` | `()` |
+| `start_drag_many(ids: Vec<i64>)` | `()` (여러 장을 한 번에 끌기, 최대 200장, 폴더가 달라도 됨) |
+| `copy_shot_files(ids: Vec<i64>)` | `()` (여러 장을 파일(`CF_HDROP`)로 복사, 끌 때와 같은 파일) |
 | `copy_png(id: i64)` | `()` |
 | `copy_original(id: i64)` | `()` (원본 파일 형식 그대로 클립보드 복사) |
 | `copy_text(text: String)` | `()` (유니코드 텍스트 클립보드 복사) |
