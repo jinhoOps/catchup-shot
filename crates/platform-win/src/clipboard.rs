@@ -42,7 +42,12 @@ pub fn set_image(png: &[u8], width: u32, height: u32, rgba: &[u8]) -> Result<()>
 ///
 /// [`OWNED_FORMAT_NAME`] 표식도 함께 올려 [`crate::clipboard_watch`]가 다시 저장하지 않게 막습니다.
 pub fn set_file_drop(path: &Path) -> Result<()> {
-    imp::set_file_drop(path)
+    set_file_drops(&[path])
+}
+
+/// 여러 파일을 한 번에 `CF_HDROP`으로 클립보드에 올립니다. 탐색기에 붙여 넣으면 모두 복사됩니다.
+pub fn set_file_drops(paths: &[&Path]) -> Result<()> {
+    imp::set_file_drops(paths)
 }
 
 /// UTF-8 문자열을 NUL 종료 UTF-16LE(`CF_UNICODETEXT`) 바이트로 인코딩합니다.
@@ -60,18 +65,30 @@ pub fn set_text(text: &str) -> Result<()> {
 
 /// `DROPFILES` 헤더 + UTF-16 파일 경로 + 이중 NUL 종료 바이트를 만듭니다.
 pub fn dropfiles_bytes(path: &Path) -> Result<Vec<u8>> {
-    if path.as_os_str().is_empty() || !path.is_absolute() {
-        return Err(PlatformError::InvalidInput("절대 경로가 아닙니다"));
-    }
-    #[cfg(windows)]
-    let wide: Vec<u16> = {
-        use std::os::windows::ffi::OsStrExt;
-        path.as_os_str().encode_wide().collect()
-    };
-    #[cfg(not(windows))]
-    let wide: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
+    dropfiles_bytes_many(&[path])
+}
 
-    let mut out = Vec::with_capacity(DROPFILES_HEADER_LEN + (wide.len() + 2) * 2);
+/// 여러 경로를 담은 `DROPFILES` 블록. 경로마다 NUL로 끝나고, 목록 끝에 NUL이 하나 더 붙습니다.
+pub fn dropfiles_bytes_many(paths: &[&Path]) -> Result<Vec<u8>> {
+    if paths.is_empty() {
+        return Err(PlatformError::InvalidInput("올릴 파일이 없습니다"));
+    }
+    let mut wide: Vec<u16> = Vec::new();
+    for path in paths {
+        if path.as_os_str().is_empty() || !path.is_absolute() {
+            return Err(PlatformError::InvalidInput("절대 경로가 아닙니다"));
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            wide.extend(path.as_os_str().encode_wide());
+        }
+        #[cfg(not(windows))]
+        wide.extend(path.to_string_lossy().encode_utf16());
+        wide.push(0);
+    }
+
+    let mut out = Vec::with_capacity(DROPFILES_HEADER_LEN + (wide.len() + 1) * 2);
     out.extend_from_slice(&(DROPFILES_HEADER_LEN as u32).to_le_bytes()); // pFiles
     out.extend_from_slice(&0i32.to_le_bytes()); // pt.x
     out.extend_from_slice(&0i32.to_le_bytes()); // pt.y
@@ -81,7 +98,6 @@ pub fn dropfiles_bytes(path: &Path) -> Result<Vec<u8>> {
     for unit in wide {
         out.extend_from_slice(&unit.to_le_bytes());
     }
-    out.extend_from_slice(&0u16.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
     Ok(out)
 }
@@ -192,8 +208,8 @@ pub(crate) mod imp {
         Ok(())
     }
 
-    pub fn set_file_drop(path: &Path) -> Result<()> {
-        let dropfiles = super::dropfiles_bytes(path)?;
+    pub fn set_file_drops(paths: &[&Path]) -> Result<()> {
+        let dropfiles = super::dropfiles_bytes_many(paths)?;
         let owned_format = owned_format()?;
 
         let _clipboard = Clipboard::open()?;
