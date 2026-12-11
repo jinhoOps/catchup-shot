@@ -324,7 +324,7 @@ mod imp {
         Err(PlatformError::Unsupported)
     }
 
-    pub fn set_file_drop(_path: &Path) -> Result<()> {
+    pub fn set_file_drops(_paths: &[&Path]) -> Result<()> {
         Err(PlatformError::Unsupported)
     }
 
