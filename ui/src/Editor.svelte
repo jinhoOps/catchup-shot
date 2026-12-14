@@ -9,13 +9,17 @@ import {
     getShot,
     getShotImage,
     recognizeShotText,
+    reveal,
     revealEdited,
+    revealEditedPath,
     saveEditedImage,
+    saveEditedImageAs,
   } from "./lib/api";
   import Icon, { type IconName } from "./lib/components/Icon.svelte";
   import IconButton from "./lib/components/IconButton.svelte";
   import Mark from "./lib/components/Mark.svelte";
   import Toast from "./lib/components/Toast.svelte";
+  import { getHighlighterCursorPath, getHighlighterNib } from "./lib/editor/highlighter";
   import {
     cloneOps,
     constrainPoint45,
@@ -37,6 +41,15 @@ import {
     type Rect,
     type Tool,
   } from "./lib/editor/model";
+  import {
+    cursorForShapeHandle,
+    hitTestSelectedShape,
+    isSelectableShape,
+    moveSelectedShape,
+    resizeSelectedShape,
+    type SelectableShape,
+    type ShapeHandle,
+  } from "./lib/editor/selection";
   import { ko } from "./lib/i18n/ko";
   import { showError, showToast } from "./lib/toast.svelte";
 import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./lib/types";
@@ -65,23 +78,75 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   let doneAction = $state<"copy" | "save" | null>(null);
   let doneTimer: ReturnType<typeof setTimeout> | undefined;
 
-  /** 이 창에서 마지막으로 저장한 파일 이름. 저장한 뒤에만 "폴더에서 보기"를 보여 줍니다. */
-  let savedName = $state<string | null>(null);
-  /** 우클릭 메뉴 위치(창 좌표). */
-  let menu = $state<{ x: number; y: number } | null>(null);
+  /** 이 창에서 마지막으로 저장한 대상. 저장한 뒤에만 "폴더에서 보기"를 보여 줍니다. */
+  let savedTarget = $state<{ kind: "name" | "path"; value: string } | null>(null);
+  /** 우클릭 메뉴 위치(창 좌표)와 종류. */
+  let menu = $state<{ kind: "canvas" | "header"; x: number; y: number } | null>(null);
   let menuEl = $state<HTMLDivElement>();
+  let headerEl = $state<HTMLElement>();
+  let initialShotId = $state<number | null>(null);
 
   function revealSaved() {
-    if (savedName) revealEdited(savedName).catch(showError);
+    if (!savedTarget) return;
+    if (savedTarget.kind === "name") {
+      revealEdited(savedTarget.value).catch(showError);
+    } else {
+      revealEditedPath(savedTarget.value).catch(showError);
+    }
+  }
+
+  function revealCurrentShot() {
+    if (!shot) return;
+    reveal(shot.id).catch(showError);
+  }
+
+  function reloadCurrentShot() {
+    const id = shot?.id ?? initialShotId;
+    if (id !== null && Number.isFinite(id) && id > 0) {
+      void loadShot(id);
+    }
+  }
+
+  function isOcrMenuTarget(target: EventTarget | null): boolean {
+    return ocrMode && target instanceof Element && target.closest(".ocr-overlay") !== null;
+  }
+
+  function handleWindowContextMenu(e: MouseEvent) {
+    if (isOcrMenuTarget(e.target)) return;
+    e.preventDefault();
+    if (headerEl && e.target instanceof Node && headerEl.contains(e.target)) {
+      openHeaderMenu(e);
+    }
   }
 
   function openMenu(e: MouseEvent) {
     // OCR 글자 선택 중에는 기본 메뉴(텍스트 복사)를 그대로 둡니다.
-    if (ocrMode || !bitmap) return;
+    if (isOcrMenuTarget(e.target)) return;
     e.preventDefault();
-    const width = 190;
-    const height = savedName ? 116 : 76;
+    e.stopPropagation();
+    if (!bitmap) return;
+    hoverPt = null;
+    const width = 220;
+    const height = savedTarget ? 156 : 114;
     menu = {
+      kind: "canvas",
+      x: Math.min(e.clientX, window.innerWidth - width - 8),
+      y: Math.min(e.clientY, window.innerHeight - height - 8),
+    };
+  }
+
+  function openHeaderMenu(e: MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.target instanceof Element && e.target.closest("button, [role='toolbar']")) {
+      menu = null;
+      return;
+    }
+    hoverPt = null;
+    const width = 160;
+    const height = 84;
+    menu = {
+      kind: "header",
       x: Math.min(e.clientX, window.innerWidth - width - 8),
       y: Math.min(e.clientY, window.innerHeight - height - 8),
     };
@@ -115,6 +180,14 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   let cropDraft = $state<Rect>({ x: 0, y: 0, w: 1, h: 1 });
   let ops = $state<EditorOp[]>([]);
   let draftOp = $state<EditorOp | null>(null);
+  let selectedOpIndex = $state<number | null>(null);
+  let hoverPt = $state<Point | null>(null);
+
+  const selectedOp = $derived.by<SelectableShape | null>(() => {
+    if (selectedOpIndex === null) return null;
+    const op = ops[selectedOpIndex];
+    return isSelectableShape(op) ? op : null;
+  });
 
   let history = $state<EditorSnapshot[]>([]);
   let historyIndex = $state(-1);
@@ -146,8 +219,24 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
   const zoomPercent = $derived(Math.max(1, Math.round(displayLayout.scale * 100)));
 
-  const activeColor = $derived(tool === "highlighter" ? highlighterColor : penColor);
+  const activeColor = $derived(
+    selectedOp ? selectedOp.color : tool === "highlighter" ? highlighterColor : penColor,
+  );
+  const activeThicknessIndex = $derived.by<0 | 1 | 2>(() => {
+    if (selectedOp) {
+      const idx = STROKE_WIDTHS.findIndex((w) => w.shape === selectedOp.width);
+      if (idx >= 0) return idx as 0 | 1 | 2;
+    }
+    return thicknessIndex;
+  });
   const usesColor = $derived(tool === "pen" || tool === "highlighter" || tool === "arrow" || tool === "rect");
+
+  const highlighterWidth = $derived(STROKE_WIDTHS[thicknessIndex].highlighter);
+  const highlighterNib = $derived(getHighlighterNib(highlighterWidth));
+  const highlighterCursorPath = $derived(getHighlighterCursorPath(highlighterWidth));
+  const showHighlighterCursor = $derived(
+    tool === "highlighter" && !ocrMode && !menu && !!bitmap && hoverPt !== null,
+  );
 
   const headerSizeLabel = $derived(
     bitmap
@@ -164,8 +253,10 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     loading = true;
     loadError = null;
     // 다른 스크린샷으로 바뀌면 "폴더에서 보기"는 다시 저장한 뒤에만 보입니다.
-    savedName = null;
+    savedTarget = null;
     menu = null;
+    selectedOpIndex = null;
+    hoverPt = null;
     try {
       const [meta, bytes] = await Promise.all([getShot(id), getShotImage(id)]);
       if (seq !== loadSeq) return;
@@ -220,6 +311,9 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     cropDraft = { ...snap.crop };
     ops = cloneOps(snap.ops);
     draftOp = null;
+    selectedOpIndex = null;
+    shapeAction = null;
+    shapeHoverCursor = "crosshair";
     if (tool === "crop") tool = toolBeforeCrop;
   }
 
@@ -232,11 +326,17 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     cropDraft = { ...snap.crop };
     ops = cloneOps(snap.ops);
     draftOp = null;
+    selectedOpIndex = null;
+    shapeAction = null;
+    shapeHoverCursor = "crosshair";
     if (tool === "crop") tool = toolBeforeCrop;
   }
 
   function selectTool(next: Tool) {
     cancelActivePointer();
+    selectedOpIndex = null;
+    shapeHoverCursor = "crosshair";
+    hoverPt = null;
     ocrMode = false;
     if (next === tool) {
       if (tool === "crop") cropDraft = { ...crop };
@@ -253,6 +353,9 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
   async function enterOcrMode() {
     cancelActivePointer();
+    selectedOpIndex = null;
+    shapeHoverCursor = "crosshair";
+    hoverPt = null;
     tool = null;
     ocrMode = true;
     ocrError = null;
@@ -315,6 +418,30 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   function setColor(hex: string) {
     if (tool === "highlighter") highlighterColor = hex;
     else penColor = hex;
+    if (selectedOpIndex !== null && selectedOp && selectedOp.color !== hex) {
+      ops = ops.map((op, i) => (i === selectedOpIndex && isSelectableShape(op) ? { ...op, color: hex } : op));
+      pushSnapshot();
+    }
+  }
+
+  function setThickness(idx: 0 | 1 | 2) {
+    thicknessIndex = idx;
+    if (selectedOpIndex !== null && selectedOp) {
+      const nextWidth = STROKE_WIDTHS[idx].shape;
+      if (selectedOp.width !== nextWidth) {
+        ops = ops.map((op, i) => (i === selectedOpIndex && isSelectableShape(op) ? { ...op, width: nextWidth } : op));
+        pushSnapshot();
+      }
+    }
+  }
+
+  function deleteSelectedShape() {
+    if (selectedOpIndex === null || !selectedOp) return;
+    ops = [...ops.slice(0, selectedOpIndex), ...ops.slice(selectedOpIndex + 1)];
+    selectedOpIndex = null;
+    shapeAction = null;
+    shapeHoverCursor = "crosshair";
+    pushSnapshot();
   }
 
   // --- 캔버스 렌더링 ---
@@ -328,6 +455,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     const currentOps = ops;
     const currentDraft = draftOp;
     const currentCropDraft = cropDraft;
+    const currentSelected = selectedOp;
     const isCrop = tool === "crop";
 
     const dpr = window.devicePixelRatio || 1;
@@ -344,10 +472,71 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
     if (isCrop) {
       drawCropOverlay(ctx, bmp.width, bmp.height, currentCropDraft, scale);
-    } else if (currentDraft?.kind === "mosaic" && currentDraft.rect.w >= 1 && currentDraft.rect.h >= 1) {
-      drawMosaicGuide(ctx, currentDraft.rect, scale);
+    } else {
+      if (currentDraft?.kind === "mosaic" && currentDraft.rect.w >= 1 && currentDraft.rect.h >= 1) {
+        drawMosaicGuide(ctx, currentDraft.rect, scale);
+      }
+      if (currentSelected) {
+        drawShapeSelectionOverlay(ctx, view, currentSelected, scale);
+      }
     }
   });
+
+  function drawShapeSelectionOverlay(
+    ctx: CanvasRenderingContext2D,
+    view: Rect,
+    op: SelectableShape,
+    scale: number,
+  ) {
+    const inv = 1 / scale;
+    ctx.save();
+    ctx.translate(-view.x, -view.y);
+
+    if (op.kind === "rect") {
+      const { x, y, w, h } = op.rect;
+      const pad = Math.max(op.width / 2, 2 * inv) + 2 * inv;
+      const gx = x - pad;
+      const gy = y - pad;
+      const gw = w + pad * 2;
+      const gh = h + pad * 2;
+
+      ctx.lineWidth = 1.25 * inv;
+      ctx.setLineDash([4 * inv, 3 * inv]);
+      ctx.strokeStyle = "rgba(29, 23, 21, 0.72)";
+      ctx.strokeRect(gx, gy, gw, gh);
+      ctx.lineDashOffset = 3.5 * inv;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+      ctx.strokeRect(gx, gy, gw, gh);
+      ctx.setLineDash([]);
+
+      const hs = 8 * inv;
+      const corners: Point[] = [
+        { x, y },
+        { x: x + w, y },
+        { x: x + w, y: y + h },
+        { x, y: y + h },
+      ];
+      ctx.fillStyle = "#FFFFFF";
+      ctx.strokeStyle = "#D63A24";
+      ctx.lineWidth = 1.5 * inv;
+      for (const c of corners) {
+        ctx.fillRect(c.x - hs / 2, c.y - hs / 2, hs, hs);
+        ctx.strokeRect(c.x - hs / 2, c.y - hs / 2, hs, hs);
+      }
+    } else {
+      const r = 4.5 * inv;
+      ctx.fillStyle = "#FFFFFF";
+      ctx.strokeStyle = "#D63A24";
+      ctx.lineWidth = 1.5 * inv;
+      for (const pt of [op.from, op.to]) {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
 
   function drawMosaicGuide(ctx: CanvasRenderingContext2D, rect: Rect, scale: number) {
     const inv = 1 / scale;
@@ -423,10 +612,32 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   let lastPt: Point | null = null;
   let eraserRemovedAny = false;
   let cropAction: { kind: CropHandle; origin: Rect; start: Point } | null = null;
+  let shapeAction: {
+    kind: ShapeHandle;
+    index: number;
+    origin: SelectableShape;
+    start: Point;
+    changed: boolean;
+  } | null = null;
   let cropHoverCursor = $state("crosshair");
+  let shapeHoverCursor = $state("crosshair");
   const canvasCursor = $derived(
-    tool === null ? "default" : tool === "crop" ? cropHoverCursor : "crosshair",
+    tool === null
+      ? "default"
+      : tool === "crop"
+        ? cropHoverCursor
+        : selectedOp
+          ? shapeHoverCursor
+          : showHighlighterCursor
+            ? "none"
+            : "crosshair",
   );
+
+  function cloneShape(op: SelectableShape): SelectableShape {
+    return op.kind === "rect"
+      ? { ...op, rect: { ...op.rect } }
+      : { ...op, from: { ...op.from }, to: { ...op.to } };
+  }
 
   function cancelActivePointer() {
     if (pointerId !== null && canvasEl?.hasPointerCapture(pointerId)) {
@@ -436,6 +647,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     startPt = null;
     lastPt = null;
     cropAction = null;
+    shapeAction = null;
     eraserRemovedAny = false;
     draftOp = null;
   }
@@ -520,9 +732,32 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   function onpointerdown(e: PointerEvent) {
     if (e.button !== 0 || !bitmap || !canvasEl || tool === null) return;
     e.preventDefault();
+    const pt = clampPoint(clientToImage(e));
+
+    if (selectedOpIndex !== null && selectedOp) {
+      const hit = hitTestSelectedShape(selectedOp, pt, displayLayout.scale);
+      if (hit === null) {
+        selectedOpIndex = null;
+        shapeAction = null;
+        shapeHoverCursor = "crosshair";
+        return;
+      }
+      pointerId = e.pointerId;
+      canvasEl.setPointerCapture(e.pointerId);
+      startPt = pt;
+      lastPt = pt;
+      shapeAction = {
+        kind: hit,
+        index: selectedOpIndex,
+        origin: cloneShape(selectedOp),
+        start: pt,
+        changed: false,
+      };
+      return;
+    }
+
     pointerId = e.pointerId;
     canvasEl.setPointerCapture(e.pointerId);
-    const pt = clampPoint(clientToImage(e));
     startPt = pt;
     lastPt = pt;
 
@@ -578,12 +813,41 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   function onpointermove(e: PointerEvent) {
     if (!bitmap || tool === null) return;
     const pt = clampPoint(clientToImage(e));
+    if (tool === "highlighter" && !ocrMode && !menu) {
+      hoverPt = pt;
+    }
     if (pointerId === null) {
-      if (tool === "crop") cropHoverCursor = cursorForCrop(hitCropHandle(pt, cropDraft));
+      if (tool === "crop") {
+        cropHoverCursor = cursorForCrop(hitCropHandle(pt, cropDraft));
+      } else if (selectedOp) {
+        shapeHoverCursor = cursorForShapeHandle(hitTestSelectedShape(selectedOp, pt, displayLayout.scale));
+      }
       return;
     }
     if (e.pointerId !== pointerId) return;
     lastPt = pt;
+
+    if (shapeAction) {
+      const nextShape =
+        shapeAction.kind === "move"
+          ? moveSelectedShape(
+              shapeAction.origin,
+              { x: pt.x - shapeAction.start.x, y: pt.y - shapeAction.start.y },
+              bitmap.width,
+              bitmap.height,
+            )
+          : resizeSelectedShape(
+              shapeAction.origin,
+              shapeAction.kind,
+              pt,
+              bitmap.width,
+              bitmap.height,
+              e.shiftKey,
+            );
+      ops = ops.map((op, i) => (i === shapeAction!.index ? nextShape : op));
+      shapeAction.changed = true;
+      return;
+    }
 
     if (tool === "crop" && cropAction) {
       updateCropDraft(cropAction, pt);
@@ -661,6 +925,20 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     lastPt = null;
     cropAction = null;
 
+    if (tool === "highlighter" && canvasEl) {
+      const r = canvasEl.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) {
+        hoverPt = null;
+      }
+    }
+
+    if (shapeAction) {
+      const wasChanged = shapeAction.changed;
+      shapeAction = null;
+      if (wasChanged) pushSnapshot();
+      return;
+    }
+
     if (tool === "eraser") {
       if (eraserRemovedAny) {
         eraserRemovedAny = false;
@@ -682,6 +960,9 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
     if (valid) {
       ops = [...ops, committed];
+      if (committed.kind === "arrow" || committed.kind === "rect") {
+        selectedOpIndex = ops.length - 1;
+      }
       pushSnapshot();
     }
   }
@@ -714,9 +995,28 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     saving = true;
     try {
       const bytes = await exportPngBytes();
-      savedName = await saveEditedImage(bytes);
+      const name = await saveEditedImage(bytes);
+      savedTarget = { kind: "name", value: name };
       flashDone("save");
       showToast(t.saved, { label: t.reveal, run: revealSaved });
+    } catch (err) {
+      showError(err);
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function saveImageAs() {
+    if (!bitmap || saving || copying) return;
+    if (tool === "crop") applyCrop();
+    saving = true;
+    try {
+      const bytes = await exportPngBytes();
+      const chosenPath = await saveEditedImageAs(bytes, shot?.id);
+      if (!chosenPath) return;
+      savedTarget = { kind: "path", value: chosenPath };
+      flashDone("save");
+      showToast(t.savedAs, { label: t.reveal, run: revealSaved });
     } catch (err) {
       showError(err);
     } finally {
@@ -767,13 +1067,21 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       else if (ocrMode) {
         ocrMode = false;
         window.getSelection()?.removeAllRanges();
-      }
-      else if (tool !== null) {
+      } else if (selectedOpIndex !== null) {
+        selectedOpIndex = null;
+        shapeAction = null;
+        shapeHoverCursor = "crosshair";
+      } else if (tool !== null) {
         cancelActivePointer();
         tool = null;
       } else {
         closeWindow();
       }
+      return;
+    }
+    if ((e.key === "Delete" || e.key === "Backspace") && !ocrMode && selectedOpIndex !== null && selectedOp) {
+      e.preventDefault();
+      deleteSelectedShape();
       return;
     }
     if (e.key === "Enter" && tool === "crop") {
@@ -788,23 +1096,36 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       !e.altKey &&
       !e.metaKey &&
       pointerId !== null &&
-      startPt &&
-      lastPt &&
-      draftOp
+      lastPt
     ) {
-      if (
-        draftOp.kind === "pen" ||
-        draftOp.kind === "highlighter" ||
-        draftOp.kind === "mosaic-stroke"
-      ) {
-        draftOp = { ...draftOp, points: [startPt, lastPt] };
-      } else if (draftOp.kind === "arrow") {
-        draftOp = { ...draftOp, to: clampPoint(constrainPoint45(startPt, lastPt)) };
-      } else if (draftOp.kind === "rect" && bitmap) {
-        const end = clampPoint(constrainSquareEnd(startPt, lastPt));
-        draftOp = { ...draftOp, rect: normalizeRect(startPt, end, bitmap.width, bitmap.height) };
+      if (shapeAction && shapeAction.kind !== "move" && bitmap) {
+        const nextShape = resizeSelectedShape(
+          shapeAction.origin,
+          shapeAction.kind,
+          lastPt,
+          bitmap.width,
+          bitmap.height,
+          true,
+        );
+        ops = ops.map((op, i) => (i === shapeAction!.index ? nextShape : op));
+        shapeAction.changed = true;
+        return;
       }
-      return;
+      if (startPt && draftOp) {
+        if (
+          draftOp.kind === "pen" ||
+          draftOp.kind === "highlighter" ||
+          draftOp.kind === "mosaic-stroke"
+        ) {
+          draftOp = { ...draftOp, points: [startPt, lastPt] };
+        } else if (draftOp.kind === "arrow") {
+          draftOp = { ...draftOp, to: clampPoint(constrainPoint45(startPt, lastPt)) };
+        } else if (draftOp.kind === "rect" && bitmap) {
+          const end = clampPoint(constrainSquareEnd(startPt, lastPt));
+          draftOp = { ...draftOp, rect: normalizeRect(startPt, end, bitmap.width, bitmap.height) };
+        }
+        return;
+      }
     }
     if (e.ctrlKey && !e.altKey && !e.metaKey) {
       const k = e.key.toLowerCase();
@@ -817,7 +1138,8 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         redo();
       } else if (k === "s") {
         e.preventDefault();
-        void saveImage();
+        if (e.shiftKey) void saveImageAs();
+        else void saveImage();
       } else if (k === "c") {
         e.preventDefault();
         if (ocrMode) void copyOcrText();
@@ -833,6 +1155,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     const rawId = new URLSearchParams(location.search).get("id");
     const initialId = rawId ? Number(rawId) : NaN;
     if (Number.isFinite(initialId) && initialId > 0) {
+      initialShotId = initialId;
       void loadShot(initialId);
     } else {
       loading = false;
@@ -864,15 +1187,20 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
 <svelte:window
   {onkeydown}
+  oncontextmenu={handleWindowContextMenu}
   onpointerdown={(e) => {
     if (menu && menuEl && e.target instanceof Node && !menuEl.contains(e.target)) menu = null;
   }}
-  onblur={() => (menu = null)}
+  onblur={() => {
+    menu = null;
+    hoverPt = null;
+  }}
 />
 
       <div class="window-enter relative flex h-screen flex-col overflow-hidden rounded-[10px] border border-border bg-bg">
   <!-- 상단 툴바 + 창 제어 -->
   <header
+    bind:this={headerEl}
     class="flex h-[50px] shrink-0 items-center justify-between gap-[10px] border-b border-divider/70 bg-bg/75 pr-[10px] pl-[14px] backdrop-blur-md"
     data-tauri-drag-region
   >
@@ -1015,14 +1343,14 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         {#each STROKE_WIDTHS as w, idx (w.key)}
           <button
             type="button"
-            aria-pressed={thicknessIndex === idx}
+            aria-pressed={activeThicknessIndex === idx}
             class={[
               "rounded-[6px] px-[8px] py-[3px] transition-colors duration-100 motion-reduce:transition-none",
-              thicknessIndex === idx
+              activeThicknessIndex === idx
                 ? "bg-tomato-soft font-medium text-tomato-text"
                 : "text-text-muted hover:bg-divider hover:text-text",
             ]}
-            onclick={() => (thicknessIndex = idx as 0 | 1 | 2)}
+            onclick={() => setThickness(idx as 0 | 1 | 2)}
           >
             {t.thickness[w.key]}
           </button>
@@ -1132,6 +1460,17 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   <main
     bind:this={stageEl}
     oncontextmenu={openMenu}
+    onpointerdown={(e) => {
+      if (
+        e.button === 0 &&
+        selectedOpIndex !== null &&
+        (!canvasEl || (e.target instanceof Node && !canvasEl.contains(e.target)))
+      ) {
+        selectedOpIndex = null;
+        shapeAction = null;
+        shapeHoverCursor = "crosshair";
+      }
+    }}
     class={["relative flex min-h-0 flex-1", zoomMode === "actual" ? "overflow-auto" : "overflow-hidden"]}
   >
     <div class="m-auto shrink-0 p-[16px]">
@@ -1140,7 +1479,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       {:else if loadError}
         <p class="m-0 text-[13px] text-tomato-text" role="alert">{loadError}</p>
       {:else if bitmap}
-        <div class="relative" style="width: {displayLayout.width}px; height: {displayLayout.height}px">
+        <div class="relative overflow-hidden" style="width: {displayLayout.width}px; height: {displayLayout.height}px">
           <canvas
             bind:this={canvasEl}
             style="width: {displayLayout.width}px; height: {displayLayout.height}px; cursor: {canvasCursor}; touch-action: none;"
@@ -1148,8 +1487,46 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
             {onpointerdown}
             {onpointermove}
             {onpointerup}
+            onpointerenter={(e) => {
+              if (tool === "highlighter" && !ocrMode && !menu && bitmap) {
+                hoverPt = clampPoint(clientToImage(e));
+              }
+            }}
+            onpointerleave={() => {
+              if (pointerId === null) hoverPt = null;
+            }}
             onpointercancel={onpointerup}
           ></canvas>
+          {#if showHighlighterCursor && hoverPt}
+            {@const pad = Math.ceil(Math.max(highlighterNib.halfExtentX, highlighterNib.halfExtentY)) + 4}
+            {@const box = pad * 2}
+            {@const px = (hoverPt.x - viewRect.x) * displayLayout.scale}
+            {@const py = (hoverPt.y - viewRect.y) * displayLayout.scale}
+            <svg
+              aria-hidden="true"
+              data-highlighter-cursor="true"
+              class="pointer-events-none absolute top-0 left-0 z-10 overflow-visible"
+              style="width: {box * displayLayout.scale}px; height: {box * displayLayout.scale}px; transform: translate3d({px}px, {py}px, 0) translate(-50%, -50%);"
+              viewBox="{-pad} {-pad} {box} {box}"
+            >
+              <path
+                d={highlighterCursorPath}
+                fill="none"
+                stroke="rgba(255, 255, 255, 0.85)"
+                stroke-width="2.6"
+                vector-effect="non-scaling-stroke"
+              />
+              <path
+                d={highlighterCursorPath}
+                fill={highlighterColor}
+                fill-opacity="0.24"
+                stroke="#1D1715"
+                stroke-width="1.25"
+                vector-effect="non-scaling-stroke"
+              />
+              <circle cx="0" cy="0" r={1.25 / Math.max(displayLayout.scale, 0.25)} fill="#1D1715" />
+            </svg>
+          {/if}
           {#if ocrMode && ocrLines.length}
             {@const ocrWords = ocrLines.flatMap((line) => line.words)}
             <div class="ocr-overlay" aria-label={t.tools.ocr}>
@@ -1187,23 +1564,48 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     <div
       bind:this={menuEl}
       role="menu"
-      aria-label={t.menuLabel}
+      aria-label={menu.kind === "header" ? t.headerMenuLabel : t.menuLabel}
       style="left: {menu.x}px; top: {menu.y}px;"
-      class="fixed z-40 min-w-[180px] rounded-[10px] border border-border bg-surface p-1 shadow-md"
+      class="fixed z-40 min-w-[160px] rounded-[10px] border border-border bg-surface p-1 shadow-md"
     >
-      <button type="button" role="menuitem" class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider" onclick={() => runMenu(copyImage)}>
-        <span>{t.copy}</span>
-        <span class="text-[11px] text-text-muted">Ctrl+C</span>
-      </button>
-      <button type="button" role="menuitem" class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider" onclick={() => runMenu(saveImage)}>
-        <span>{t.save}</span>
-        <span class="text-[11px] text-text-muted">Ctrl+S</span>
-      </button>
-      {#if savedName}
-        <div class="my-1 border-t border-divider" role="separator"></div>
-        <button type="button" role="menuitem" class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider" onclick={() => runMenu(revealSaved)}>
-          <span>{t.reveal}</span>
+      {#if menu.kind === "header"}
+        <button
+          type="button"
+          role="menuitem"
+          disabled={!shot}
+          class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider disabled:pointer-events-none disabled:opacity-40"
+          onclick={() => runMenu(revealCurrentShot)}
+        >
+          <span>{t.revealPath}</span>
         </button>
+        <button
+          type="button"
+          role="menuitem"
+          disabled={!shot && initialShotId === null}
+          class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider disabled:pointer-events-none disabled:opacity-40"
+          onclick={() => runMenu(reloadCurrentShot)}
+        >
+          <span>{t.reload}</span>
+        </button>
+      {:else}
+        <button type="button" role="menuitem" class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider" onclick={() => runMenu(copyImage)}>
+          <span>{t.copy}</span>
+          <span class="text-[11px] text-text-muted">Ctrl+C</span>
+        </button>
+        <button type="button" role="menuitem" class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider" onclick={() => runMenu(saveImage)}>
+          <span>{t.save}</span>
+          <span class="text-[11px] text-text-muted">Ctrl+S</span>
+        </button>
+        <button type="button" role="menuitem" class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider" onclick={() => runMenu(saveImageAs)}>
+          <span>{t.saveAs}</span>
+          <span class="text-[11px] text-text-muted">Ctrl+Shift+S</span>
+        </button>
+        {#if savedTarget}
+          <div class="my-1 border-t border-divider" role="separator"></div>
+          <button type="button" role="menuitem" class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider" onclick={() => runMenu(revealSaved)}>
+            <span>{t.reveal}</span>
+          </button>
+        {/if}
       {/if}
     </div>
   {/if}

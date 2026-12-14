@@ -121,22 +121,49 @@ pub fn edited_stem_now() -> String {
         .to_string()
 }
 
-/// PNG 바이트가 유효한 이미지인지 확인한 뒤 기존 파일을 덮어쓰지 않고 원자적으로 저장합니다.
-pub fn save_edited_png_bytes(
-    dir: &Path,
-    base_stem: &str,
-    png_bytes: &[u8],
-) -> anyhow::Result<PathBuf> {
+/// 편집된 PNG 바이트가 유효한 이미지인지 확인합니다.
+pub fn validate_edited_png(png_bytes: &[u8]) -> anyhow::Result<()> {
     let img = image::load_from_memory_with_format(png_bytes, image::ImageFormat::Png)
         .context("유효한 PNG 이미지가 아닙니다")?;
     anyhow::ensure!(
         img.width() > 0 && img.height() > 0,
         "편집한 이미지 크기가 잘못됐어요"
     );
+    Ok(())
+}
+
+/// PNG 바이트가 유효한 이미지인지 확인한 뒤 기존 파일을 덮어쓰지 않고 원자적으로 저장합니다.
+pub fn save_edited_png_bytes(
+    dir: &Path,
+    base_stem: &str,
+    png_bytes: &[u8],
+) -> anyhow::Result<PathBuf> {
+    validate_edited_png(png_bytes)?;
     write_png_no_overwrite(dir, base_stem, |writer| {
         writer.write_all(png_bytes)?;
         Ok(())
     })
+}
+
+/// PNG 바이트가 유효한 이미지인지 확인한 뒤 사용자가 고른 `target` 경로에 원자적으로 저장합니다.
+///
+/// 다른 이름으로 저장 대화 상자에서 이미 덮어쓰기 확인을 받은 경로를 위해 쓰며, 검증이나 임시 파일 쓰기가
+/// 실패하면 기존 `target`은 건드리지 않습니다.
+pub fn save_edited_png_bytes_to_path(target: &Path, png_bytes: &[u8]) -> anyhow::Result<()> {
+    validate_edited_png(png_bytes)?;
+    let dir = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .context("저장할 폴더 경로가 올바르지 않아요")?;
+    let tmp = write_tmp_png(dir, |writer| {
+        writer.write_all(png_bytes)?;
+        Ok(())
+    })?;
+    if let Err(err) = fs::rename(&tmp, target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(anyhow::Error::new(err).context("PNG 파일을 저장하지 못했어요"));
+    }
+    Ok(())
 }
 
 /// 클립보드 RGBA 이미지를 임시 파일에 PNG로 쓴 뒤, 기존 파일을 덮어쓰지 않고 원자적으로 확정합니다.
@@ -166,10 +193,8 @@ pub fn save_png_no_overwrite(
     })
 }
 
-/// `.tmp`에 쓰고 fsync한 뒤 기존 파일을 덮어쓰지 않고 원자적으로 확정합니다.
-pub fn write_png_no_overwrite(
+fn write_tmp_png(
     dir: &Path,
-    base_stem: &str,
     write_body: impl FnOnce(&mut BufWriter<File>) -> anyhow::Result<()>,
 ) -> anyhow::Result<PathBuf> {
     fs::create_dir_all(dir).context("PNG 저장 폴더를 만들 수 없습니다")?;
@@ -193,7 +218,16 @@ pub fn write_png_no_overwrite(
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
+    Ok(tmp)
+}
 
+/// `.tmp`에 쓰고 fsync한 뒤 기존 파일을 덮어쓰지 않고 원자적으로 확정합니다.
+pub fn write_png_no_overwrite(
+    dir: &Path,
+    base_stem: &str,
+    write_body: impl FnOnce(&mut BufWriter<File>) -> anyhow::Result<()>,
+) -> anyhow::Result<PathBuf> {
+    let tmp = write_tmp_png(dir, write_body)?;
     match commit_no_overwrite(&tmp, dir, base_stem) {
         Ok(target) => Ok(target),
         Err(err) => {
@@ -814,6 +848,39 @@ mod tests {
         assert_eq!(fs::read(&p1).unwrap(), png_bytes);
         assert_eq!(fs::read(&p2).unwrap(), png_bytes);
         let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn save_edited_png_bytes_to_path_writes_overwrites_and_keeps_valid_target_on_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("nested").join("export.png");
+
+        let mut png_a = Vec::new();
+        PngEncoder::new(&mut png_a)
+            .write_image(&[214, 58, 36, 255], 1, 1, ExtendedColorType::Rgba8)
+            .unwrap();
+        let mut png_b = Vec::new();
+        PngEncoder::new(&mut png_b)
+            .write_image(&[10, 20, 30, 255], 1, 1, ExtendedColorType::Rgba8)
+            .unwrap();
+
+        save_edited_png_bytes_to_path(&target, &png_a).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), png_a);
+
+        // 유효하지 않은 입력이면 기존 파일이 손상되거나 지워지지 않습니다.
+        assert!(save_edited_png_bytes_to_path(&target, b"invalid").is_err());
+        assert_eq!(fs::read(&target).unwrap(), png_a);
+
+        // 명시적으로 선택한 경로에는 덮어씁니다.
+        save_edited_png_bytes_to_path(&target, &png_b).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), png_b);
+
+        let leftovers: Vec<_> = fs::read_dir(target.parent().unwrap())
             .unwrap()
             .filter_map(Result::ok)
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))

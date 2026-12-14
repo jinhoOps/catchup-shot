@@ -151,8 +151,10 @@ main에서 컴파일만 해서 데워 두고(의존성 변경 시·주 2회), �
 | `get_shot(id: i64)` | `ShotDto` |
 | `get_shot_image(id: i64)` | `Response` (원본 이미지 바이트) |
 | `save_edited_image(raw PNG bytes)` | `String` (연결된 기본 스크린샷 폴더 아래 `Catchup`에 새 PNG 저장) |
+| `save_edited_image_as(raw PNG bytes)` | `Option<String>` (다른 이름으로 저장 대화 상자에서 고른 경로에 PNG 저장, 취소 시 `None`) |
 | `copy_edited_image(raw PNG bytes)` | `()` (파일 저장 없이 클립보드 복사) |
 | `reveal_edited(name: String)` | `()` (`save_edited_image`가 저장한 `Catchup` 폴더 바로 아래 파일을 탐색기에서 선택) |
+| `reveal_edited_path(path: String)` | `()` (`save_edited_image_as`로 저장한 파일을 탐색기에서 선택, 세션 허용 목록만 허용) |
 | `get_settings()` / `set_settings(settings: Settings)` | `Settings` |
 | `pick_folder()` | `Option<String>` |
 | `get_watch_folders()` | `Vec<WatchFolderDto>` |

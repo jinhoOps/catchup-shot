@@ -159,6 +159,19 @@ export function installMock(params: URLSearchParams) {
         console.info("[mock] save_edited_image ->", name);
         return name;
       }
+      if (cmd === "save_edited_image_as") {
+        if (params.get("saveas") === "cancel") {
+          console.info("[mock] save_edited_image_as -> cancelled");
+          return null;
+        }
+        const path = "C:/Users/me/Desktop/Edited-custom.png";
+        console.info("[mock] save_edited_image_as ->", path);
+        return path;
+      }
+      if (cmd === "reveal_edited" || cmd === "reveal_edited_path") {
+        console.info(`[mock] ${cmd}`, args);
+        return null;
+      }
       if (cmd === "copy_edited_image") {
         console.info("[mock] copy_edited_image");
         return null;

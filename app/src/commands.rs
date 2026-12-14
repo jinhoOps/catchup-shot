@@ -757,6 +757,113 @@ pub async fn save_edited_image(
     Ok(name)
 }
 
+/// 편집한 PNG를 사용자가 고른 경로에 저장합니다. 대화 상자를 취소하면 `None`.
+///
+/// 선택 헤더 `x-shot-id`가 있으면 원본 폴더와 `<원본이름>_edited.png`를 기본값으로 제안합니다.
+#[tauri::command]
+pub async fn save_edited_image_as(
+    app: AppHandle,
+    window: WebviewWindow,
+    storage: State<'_, Storage>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Option<String>, String> {
+    let bytes = extract_raw_png(&request).map_err(readable)?;
+    clipboard_capture::validate_edited_png(&bytes).map_err(readable)?;
+
+    let shot_id = request
+        .headers()
+        .get("x-shot-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<i64>().ok());
+    let (default_dir, default_name) = save_as_defaults(&app, &storage, shot_id);
+
+    let hwnd = window_handle(&window).map_err(readable)?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("catchup-save-dialog".into())
+        .spawn(move || {
+            let _ = tx.send(catchup_platform_win::dialog::save_png(
+                hwnd,
+                default_dir.as_deref(),
+                &default_name,
+            ));
+        })
+        .map_err(|e| readable(e.into()))?;
+
+    let picked = tauri::async_runtime::spawn_blocking(move || rx.recv())
+        .await
+        .map_err(|e| readable(e.into()))?
+        .map_err(|e| readable(e.into()))?
+        .map_err(|e| readable(anyhow::Error::new(e).context("저장 창을 열 수 없어요")))?;
+
+    let Some(target) = picked else {
+        return Ok(None);
+    };
+    let normalized = normalize_path(&target);
+    let save_target = normalized.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        clipboard_capture::save_edited_png_bytes_to_path(&save_target, &bytes)
+    })
+    .await
+    .map_err(|e| readable(e.into()))?
+    .map_err(readable)?;
+
+    let saves = app.state::<EditedSaves>();
+    saves.record(&normalized);
+    saves.allow_reveal(&normalized);
+    Ok(Some(normalized.to_string_lossy().into_owned()))
+}
+
+fn save_as_defaults(
+    app: &AppHandle,
+    storage: &Storage,
+    shot_id: Option<i64>,
+) -> (Option<PathBuf>, String) {
+    let fallback_name = format!("{}.png", clipboard_capture::edited_stem_now());
+    let current_settings = settings::current(app);
+    let fallback_dir = storage::edited_output_folder(app, &current_settings).ok();
+    let Some(id) = shot_id else {
+        return (fallback_dir, fallback_name);
+    };
+    let Ok(shot) = original_shot(&storage.index, id) else {
+        return (fallback_dir, fallback_name);
+    };
+    let shot_path = Path::new(&shot.path);
+    let dir = shot_path
+        .parent()
+        .filter(|p| p.is_dir())
+        .map(Path::to_path_buf)
+        .or(fallback_dir);
+    let name = shot_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .map(|stem| format!("{stem}_edited.png"))
+        .unwrap_or(fallback_name);
+    (dir, name)
+}
+
+/// `save_edited_image_as`로 저장한 파일을 탐색기에서 선택한 채로 엽니다.
+#[tauri::command]
+pub async fn reveal_edited_path(app: AppHandle, path: String) -> Result<(), String> {
+    let target = validate_reveal_edited_path(&app.state::<EditedSaves>(), Path::new(&path))
+        .map_err(readable)?;
+    tauri::async_runtime::spawn_blocking(move || catchup_platform_win::shell::reveal(&target))
+        .await
+        .map_err(|e| readable(e.into()))?
+        .map_err(|e| readable(anyhow::Error::new(e).context("폴더를 열 수 없어요")))
+}
+
+fn validate_reveal_edited_path(saves: &EditedSaves, path: &Path) -> anyhow::Result<PathBuf> {
+    let normalized = normalize_path(path);
+    anyhow::ensure!(
+        saves.is_reveal_allowed(&normalized),
+        "저장한 파일 경로를 열 수 없어요"
+    );
+    anyhow::ensure!(normalized.is_file(), "저장한 파일을 찾을 수 없어요");
+    Ok(normalized)
+}
+
 /// 편집 창이 저장한 파일(`save_edited_image`가 돌려준 이름)을 탐색기에서 선택한 채로 엽니다.
 /// `Catchup` 저장 폴더 바로 아래 파일만 엽니다.
 #[tauri::command]
@@ -1376,5 +1483,25 @@ Thank you",
         assert!(extract_raw_png_body(&InvokeBody::Json(serde_json::json!([1, 256]))).is_err());
         assert!(extract_raw_png_body(&InvokeBody::Json(serde_json::json!([1, -1]))).is_err());
         assert!(extract_raw_png_body(&InvokeBody::Json(serde_json::json!(["1"]))).is_err());
+    }
+
+    #[test]
+    fn reveal_edited_path_rejects_unallowed_or_missing_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let existing = tmp.path().join("shot.png");
+        std::fs::write(&existing, b"png").unwrap();
+
+        let saves = EditedSaves::default();
+        assert!(validate_reveal_edited_path(&saves, &existing).is_err());
+
+        saves.allow_reveal(&existing);
+        assert_eq!(
+            validate_reveal_edited_path(&saves, &existing).unwrap(),
+            catchup_core::normalize_path(&existing)
+        );
+
+        let missing = tmp.path().join("missing.png");
+        saves.allow_reveal(&missing);
+        assert!(validate_reveal_edited_path(&saves, &missing).is_err());
     }
 }

@@ -1,4 +1,8 @@
 // 간단 스크린샷 편집기의 도형 모델, 캔버스 합성 렌더링, 지우개 적중 판정.
+import { drawHighlighterStroke } from "./highlighter";
+import { constrainPoint45, distToSegment } from "./selection";
+
+export { constrainPoint45 };
 
 export type Tool = "pen" | "highlighter" | "eraser" | "arrow" | "rect" | "mosaic" | "crop";
 export type MosaicMode = "brush" | "rect";
@@ -93,19 +97,6 @@ export function normalizeRect(a: Point, b: Point, maxW: number, maxH: number): R
   return { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
 }
 
-/** Shift를 누른 상태에서 화살표를 45도 단위로 맞춥니다. */
-export function constrainPoint45(from: Point, to: Point): Point {
-  const dx = to.x - from.x;
-  const dy = to.y - from.y;
-  const dist = Math.hypot(dx, dy);
-  if (dist < 1) return to;
-  const angle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
-  return {
-    x: from.x + Math.cos(angle) * dist,
-    y: from.y + Math.sin(angle) * dist,
-  };
-}
-
 /** Shift를 누른 상태에서 정사각형을 만듭니다. */
 export function constrainSquareEnd(from: Point, to: Point): Point {
   const dx = to.x - from.x;
@@ -148,7 +139,7 @@ function drawOp(ctx: CanvasRenderingContext2D, bitmap: ImageBitmap, op: EditorOp
       drawMosaicStroke(ctx, bitmap, op.points, op.width, op.blockSize);
       return;
     case "highlighter":
-      drawStroke(ctx, op.points, op.color, op.width, 0.38);
+      drawHighlighterStroke(ctx, op.points, op.color, op.width);
       return;
     case "pen":
       drawStroke(ctx, op.points, op.color, op.width, 1);
@@ -448,13 +439,4 @@ export function hitTestOp(op: EditorOp, pt: Point, tolerance: number): boolean {
         pt.y <= op.rect.y + op.rect.h + tolerance
       );
   }
-}
-
-function distToSegment(p: Point, a: Point, b: Point): number {
-  const vx = b.x - a.x;
-  const vy = b.y - a.y;
-  const lenSq = vx * vx + vy * vy;
-  if (lenSq === 0) return Math.hypot(p.x - a.x, p.y - a.y);
-  const t = Math.max(0, Math.min(1, ((p.x - a.x) * vx + (p.y - a.y) * vy) / lenSq));
-  return Math.hypot(p.x - (a.x + t * vx), p.y - (a.y + t * vy));
 }
