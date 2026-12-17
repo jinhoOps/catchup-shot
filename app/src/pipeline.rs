@@ -720,11 +720,14 @@ impl Pipeline {
 
         let info = imaging::probe(&path).context("이미지 정보를 읽을 수 없습니다")?;
         let hash = imaging::hash_file(&path).context("해시를 계산할 수 없습니다")?;
-        let mut new = NewShot::new(
-            path.clone(),
-            ShotSource::File,
-            modified_ms(&path).unwrap_or_else(now_ms),
-        );
+        // 실시간으로 들어온 파일은 파일 시각이 옛날이어도(복사·이동) 방금 들어온 것으로 정렬합니다.
+        // 시작 백필은 파일 시각을 그대로 씁니다. 날짜 폴더 정리와 "만든 날짜" 검색도 이 값을 따릅니다.
+        let mtime = modified_ms(&path);
+        let created_at = match origin {
+            Origin::Live => mtime.map_or_else(now_ms, |m| m.max(now_ms())),
+            Origin::Backfill => mtime.unwrap_or_else(now_ms),
+        };
+        let mut new = NewShot::new(path.clone(), ShotSource::File, created_at);
         new.folder_id = self
             .owner_folder(&path)
             .map(|(_, id)| id)
@@ -1103,6 +1106,48 @@ mod tests {
         assert_eq!(imaging::probe(&thumb).unwrap().width, 100);
         // 새 스크린샷 알림은 없고 갱신 이벤트와 OCR 깨우기만 나갑니다.
         assert_eq!(log(&rec), vec!["shot:updated o.png", "ocr:wake"]);
+    }
+
+    #[test]
+    fn live_ingest_sorts_old_mtime_files_to_the_top_but_backfill_keeps_file_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let (p, _rec) = pipeline(dir);
+        let old_time = SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
+        let set_old = |path: &Path| {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(old_time)
+                .unwrap();
+        };
+        let live = dir.join("live.png");
+        let boot = dir.join("boot.png");
+        png(&live, 8, 8);
+        png(&boot, 8, 8);
+        set_old(&live);
+        set_old(&boot);
+        let old_ms = modified_ms(&live).unwrap();
+
+        let before = now_ms();
+        p.handle(WatchEvent::Created(live.clone()));
+        p.ingest(&boot, Origin::Backfill).unwrap();
+
+        let live_row = p
+            .index
+            .find_by_path(&normalize_path(&live))
+            .unwrap()
+            .unwrap();
+        let boot_row = p
+            .index
+            .find_by_path(&normalize_path(&boot))
+            .unwrap()
+            .unwrap();
+        assert!(live_row.created_at >= before, "live uses detection time");
+        assert!(boot_row.created_at <= old_ms + 1000, "backfill keeps mtime");
+        let top = p.index.list_shots(None, 10).unwrap().items;
+        assert_eq!(top[0].id, live_row.id);
     }
 
     #[test]
