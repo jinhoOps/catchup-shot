@@ -138,9 +138,9 @@ main에서 컴파일만 해서 데워 두고(의존성 변경 시·주 2회), �
 | `search(query: String, limit: u32)` | `Vec<ShotDto>` |
 | `start_drag(id: i64)` | `()` |
 | `start_drag_many(ids: Vec<i64>)` | `()` (여러 장을 한 번에 끌기, 최대 200장, 폴더가 달라도 됨) |
-| `copy_shot_files(ids: Vec<i64>)` | `()` (여러 장을 파일(`CF_HDROP`)로 복사, 끌 때와 같은 파일) |
+| `copy_shot_files(ids: Vec<i64>)` | `()` (여러 장을 파일(`CF_HDROP`)로 복사. WebP는 끌 때와 같은 PNG 사본이고, WebP 자동 변환을 켠 상태의 PNG는 변환이 원본을 휴지통으로 보내도 붙여넣을 수 있게 `drag\clip` 사본을 올림) |
 | `copy_png(id: i64)` | `()` |
-| `copy_original(id: i64)` | `()` (원본 파일 형식 그대로 클립보드 복사) |
+| `copy_original(id: i64)` | `()` (원본 파일 형식 그대로 클립보드 복사. WebP 자동 변환을 켠 상태의 PNG는 `drag\clip` 사본) |
 | `copy_text(text: String)` | `()` (유니코드 텍스트 클립보드 복사) |
 | `copy_shot_text(id: i64)` | `()` (편집 창과 같이 다시 읽어 글자 전체를 텍스트로 복사. 언어 엔진이 같은 자리를 겹쳐 읽은 줄은 하나만 남김) |
 | `reveal(id: i64)` | `()` |

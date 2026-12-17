@@ -469,6 +469,8 @@ struct State {
     enabled: bool,
     /// OCR 기능이 꺼져 있음. OCR 대기 장도 후보로 봅니다(OCR이 끝내 주지 않으므로).
     ocr_disabled: bool,
+    /// OCR 엔진을 쓸 수 없음(언어 팩 없음 등). 꺼진 것과 같게 OCR 대기 장도 후보로 봅니다.
+    ocr_unavailable: bool,
     policy: PowerPolicy,
     stopped: bool,
     /// 깨움이 왔음. 후보를 다시 봅니다.
@@ -478,6 +480,11 @@ struct State {
 }
 
 impl State {
+    /// OCR이 대기 장을 끝내 주지 못하는 상태(기능 끔 또는 엔진 없음).
+    fn ocr_stalled(&self) -> bool {
+        self.ocr_disabled || self.ocr_unavailable
+    }
+
     fn may_run(&self) -> bool {
         self.enabled && self.policy.webp_allowed() && !self.stopped
     }
@@ -516,6 +523,17 @@ impl WebpHandle {
     pub fn set_ocr_enabled(&self, on: bool) {
         let mut st = self.shared.lock();
         st.ocr_disabled = !on;
+        st.woken = true;
+        self.shared.cv.notify_all();
+    }
+
+    /// OCR 엔진을 쓸 수 있게 되었거나 쓸 수 없게 되었습니다. 쓸 수 없는 동안은 OCR 대기 장도 변환 대상입니다.
+    pub fn set_ocr_unavailable(&self, unavailable: bool) {
+        let mut st = self.shared.lock();
+        if st.ocr_unavailable != unavailable {
+            tracing::info!(unavailable, "OCR engine availability changed for WebP");
+        }
+        st.ocr_unavailable = unavailable;
         st.woken = true;
         self.shared.cv.notify_all();
     }
@@ -609,6 +627,7 @@ pub fn spawn(converter: Converter, options: Options) -> anyhow::Result<WebpHandl
         state: Mutex::new(State {
             enabled: options.enabled,
             ocr_disabled: options.ocr_disabled,
+            ocr_unavailable: false,
             policy: options.policy,
             stopped: false,
             woken: true,
@@ -681,7 +700,7 @@ fn run(shared: &Shared, converter: &Converter, options: &Options) {
         if st.stopped {
             break;
         }
-        let include_pending_ocr = st.ocr_disabled;
+        let include_pending_ocr = st.ocr_stalled();
         if let Some(req) = st.batch.take() {
             st.batch_running = true;
             st.woken = false;

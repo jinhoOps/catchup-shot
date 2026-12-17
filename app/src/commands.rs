@@ -203,7 +203,7 @@ pub async fn copy_shot_files(
 ) -> Result<(), String> {
     let index = storage.index.clone();
     let files = shot_files(&app, &storage, ids).await?;
-    let paths: Vec<PathBuf> = files.iter().map(|(_, path)| path.clone()).collect();
+    let paths = clipboard_paths(&app, &storage, &files).await?;
     tauri::async_runtime::spawn_blocking(move || {
         let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
         catchup_platform_win::clipboard::set_file_drops(&refs).context("클립보드에 넣을 수 없어요")
@@ -247,6 +247,40 @@ async fn shot_files(
     .map_err(readable)
 }
 
+/// 클립보드(`CF_HDROP`)에 올릴 경로. WebP 자동 변환이 켜져 있으면 PNG 원본은 한 시간 뒤 휴지통으로 가
+/// 붙여넣을 때 경로가 사라지므로, 앱 데이터 폴더의 사본을 올립니다([`DragCache::clipboard_copies`]).
+/// 변환 대상이 아니거나 변환이 꺼져 있으면 원본 경로 그대로입니다.
+async fn clipboard_paths(
+    app: &AppHandle,
+    storage: &Storage,
+    files: &[(i64, PathBuf)],
+) -> Result<Vec<PathBuf>, String> {
+    let is_png = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    if !settings::current(app).webp_opt_in || !files.iter().any(|(_, p)| is_png(p)) {
+        return Ok(files.iter().map(|(_, p)| p.clone()).collect());
+    }
+    let files = files.to_vec();
+    let cache = DragCache::new(storage.drag_dir.clone());
+    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<Vec<PathBuf>> {
+        // PNG만 사본으로 바꾸고 나머지(이미 WebP·PNG 사본 등)는 그대로 둡니다.
+        let png: Vec<(i64, PathBuf)> = files.iter().filter(|(_, p)| is_png(p)).cloned().collect();
+        let mut copies = cache.clipboard_copies(&png)?.into_iter();
+        Ok(files
+            .into_iter()
+            .map(|(_, p)| {
+                if is_png(&p) {
+                    copies.next().unwrap_or(p)
+                } else {
+                    p
+                }
+            })
+            .collect())
+    })
+    .await
+    .map_err(|e| readable(e.into()))?
+    .map_err(readable)
+}
+
 /// 원본을 클립보드에 넣습니다. WebP는 설정(`copy_webp_as_png`)에 따라 PNG 변환 또는 파일 드롭으로 올립니다.
 #[tauri::command]
 pub async fn copy_png(app: AppHandle, storage: State<'_, Storage>, id: i64) -> Result<(), String> {
@@ -274,6 +308,9 @@ pub async fn copy_original(
 ) -> Result<(), String> {
     let index = storage.index.clone();
     let path = original_path(&index, id).map_err(readable)?;
+    let path = clipboard_paths(&app, &storage, &[(id, path)])
+        .await?
+        .remove(0);
     tauri::async_runtime::spawn_blocking(move || {
         catchup_platform_win::clipboard::set_file_drop(&path).context("클립보드에 넣을 수 없어요")
     })

@@ -17,6 +17,9 @@ use anyhow::Context;
 /// 실행 중에 남겨 두는 사본 수. 받는 앱이 놓은 뒤에 파일을 읽을 수 있어 바로 지우지 않습니다.
 pub const KEEP: usize = 8;
 
+/// 클립보드에 올린 파일 사본을 두는 폴더 이름(`drag\clip`). 끌기 칸과 따로 세어 [`KEEP`]에 밀려나지 않습니다.
+const CLIP_DIR: &str = "clip";
+
 /// 끌기용 PNG 사본 캐시.
 pub struct DragCache {
     dir: PathBuf,
@@ -34,6 +37,29 @@ impl DragCache {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => tracing::debug!(%err, "cannot clear the drag cache"),
         }
+    }
+
+    /// 클립보드(`CF_HDROP`)에 올릴 파일 사본을 만듭니다. 자동 WebP 변환이 원본 PNG를 휴지통으로 보내도
+    /// 클립보드의 경로가 살아 있도록, 변환 대상이 될 파일을 앱 데이터 폴더로 복사해 그 경로를 돌려줍니다.
+    /// 클립보드는 한 번에 한 묶음이라 이전 묶음의 사본은 지웁니다. 사본의 이름·수정 시각은 원본과 같습니다.
+    pub fn clipboard_copies(&self, files: &[(i64, PathBuf)]) -> anyhow::Result<Vec<PathBuf>> {
+        let root = self.dir.join(CLIP_DIR);
+        match fs::remove_dir_all(&root) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => tracing::debug!(%err, "cannot clear the previous clipboard copies"),
+        }
+        let mut out = Vec::with_capacity(files.len());
+        for (id, src) in files {
+            let name = src.file_name().context("파일 이름이 없어요")?;
+            let slot = root.join(id.to_string());
+            fs::create_dir_all(&slot).context("임시 폴더를 만들 수 없어요")?;
+            let dest = slot.join(name);
+            // 표준 복사는 Windows에서 수정 시각까지 옮깁니다.
+            fs::copy(src, &dest).context("클립보드에 올릴 사본을 만들 수 없어요")?;
+            out.push(dest);
+        }
+        Ok(out)
     }
 
     /// `src`(WebP 등)의 PNG 사본 경로. 캐시가 원본과 맞으면 그대로, 아니면 새로 만듭니다.
@@ -86,7 +112,11 @@ impl DragCache {
         };
         let mut slots: Vec<(SystemTime, PathBuf)> = entries
             .filter_map(Result::ok)
-            .filter(|e| e.path() != keep && e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter(|e| {
+                e.path() != keep
+                    && e.file_name() != CLIP_DIR
+                    && e.file_type().is_ok_and(|t| t.is_dir())
+            })
             .map(|e| {
                 let at = e
                     .metadata()
@@ -230,6 +260,48 @@ mod tests {
         cache.clear();
         assert!(!dir.exists());
         cache.clear(); // 없어도 괜찮습니다.
+    }
+
+    #[test]
+    fn clipboard_copies_survive_the_original_being_removed_and_replace_the_previous_set() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("shot.png");
+        let b = tmp.path().join("other.png");
+        fs::write(&a, b"aaa").unwrap();
+        fs::write(&b, b"bbb").unwrap();
+        let cache = DragCache::new(tmp.path().join("drag"));
+
+        let copies = cache
+            .clipboard_copies(&[(1, a.clone()), (2, b.clone())])
+            .unwrap();
+        assert_eq!(copies.len(), 2);
+        assert!(copies[0].ends_with("1/shot.png") || copies[0].ends_with(r"1\shot.png"));
+        // 원본이 사라져도(WebP 변환 뒤 휴지통) 클립보드의 경로는 남습니다.
+        fs::remove_file(&a).unwrap();
+        assert_eq!(fs::read(&copies[0]).unwrap(), b"aaa");
+        assert_eq!(fs::read(&copies[1]).unwrap(), b"bbb");
+
+        // 새 묶음이 올라가면 이전 사본은 정리됩니다. 원본은 건드리지 않습니다.
+        let next = cache.clipboard_copies(&[(2, b.clone())]).unwrap();
+        assert!(!copies[0].exists());
+        assert!(next[0].exists());
+        assert!(b.exists());
+    }
+
+    #[test]
+    fn clipboard_copies_are_not_pruned_as_drag_slots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("s.webp");
+        webp(&src, 8, 8, 2);
+        let png = tmp.path().join("p.png");
+        fs::write(&png, b"p").unwrap();
+        let cache = DragCache::new(tmp.path().join("drag"));
+        let copies = cache.clipboard_copies(&[(99, png)]).unwrap();
+        for id in 0..(KEEP as i64 + 4) {
+            cache.png_for(id, &src).unwrap();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(copies[0].exists());
     }
 
     #[test]
