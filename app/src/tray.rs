@@ -230,6 +230,9 @@ fn new_timeline() -> Vec<(Duration, Look)> {
         .collect()
 }
 
+/// 알림 대상 새 장 id를 기억하는 최대 개수.
+const MAX_TRACKED_NEW: usize = 200;
+
 // --- 상태 ------------------------------------------------------------------------------
 /// 지금 그릴 변경: (세대, 바뀐 아이콘(그대로면 `None`), 툴팁).
 type Change = (u64, Option<Look>, String);
@@ -241,10 +244,14 @@ struct Model {
     generation: u64,
     /// 마지막 acknowledge 뒤로 쌓인 새 스크린샷 수.
     pending: u32,
+    /// 알림 대상인 새 장의 id(마지막 acknowledge 뒤). 이 장을 쓰면 알림에서 빠지고, 다 빠지면 확인으로 칩니다.
+    new_ids: Vec<i64>,
     /// 새 스크린샷 상태(모션 + 30초 유지) 중인지. 이동안은 읽는 중 표시를 그리지 않습니다.
     new_active: bool,
     /// 트레이에 보여 줄 OCR 진행률. 회차가 충분히 클 때만 채웁니다.
     reading: Option<IndexProgress>,
+    /// 마지막으로 받은 OCR 진행률(문턱과 상관없이). 새로 만든 갤러리 창이 바로 보여 줍니다.
+    last_progress: Option<IndexProgress>,
     /// 전원 정책 때문에 멈췄고 읽을 스크린샷이 남았는지.
     resting: bool,
 }
@@ -258,9 +265,29 @@ impl Model {
         (self.generation, self.pending)
     }
 
+    /// 새 장 하나를 알립니다. [`Model::notify`]와 같되 알림 대상 id를 기억합니다.
+    fn notify_shot(&mut self, id: i64) -> (u64, u32) {
+        if self.new_ids.len() >= MAX_TRACKED_NEW {
+            self.new_ids.remove(0);
+        }
+        self.new_ids.push(id);
+        self.notify(1)
+    }
+
+    /// 장 `id`를 썼습니다. 알림 대상인 새 장을 다 쓴 경우에만 확인으로 치고 새 세대를 돌려줍니다.
+    fn used(&mut self, id: i64) -> Option<u64> {
+        let before = self.new_ids.len();
+        self.new_ids.retain(|&n| n != id);
+        if self.new_ids.len() == before || !self.new_ids.is_empty() {
+            return None;
+        }
+        Some(self.acknowledge())
+    }
+
     /// 사용자가 확인함. 수를 비우고 새 세대를 돌려줍니다.
     fn acknowledge(&mut self) -> u64 {
         self.pending = 0;
+        self.new_ids.clear();
         self.new_active = false;
         self.generation += 1;
         self.generation
@@ -289,6 +316,7 @@ impl Model {
     /// OCR 진행률을 반영합니다. 지금 그려야 하면 (세대, 바뀐 아이콘, 툴팁)을 돌려줍니다.
     /// 아이콘이 그대로면 `None`이라 툴팁만 바꿉니다.
     fn set_reading(&mut self, progress: IndexProgress) -> Option<Change> {
+        self.last_progress = Some(progress).filter(|p| p.done < p.total);
         let before = self.rest();
         let remaining = progress.total.saturating_sub(progress.done);
         self.reading = if remaining == 0 {
@@ -348,14 +376,11 @@ impl TrayState {
 }
 
 // --- 공개 API --------------------------------------------------------------------------
-/// 새 스크린샷 `added`개를 알립니다. 아이콘을 "새 스크린샷"으로 바꾸고 고리 퍼짐을 한 번 보여 준 뒤,
+/// 새 스크린샷(`id`)을 알립니다. 아이콘을 "새 스크린샷"으로 바꾸고 고리 퍼짐을 한 번 보여 준 뒤,
 /// 30초가 지나면 대기로 돌아갑니다. 그사이 또 알리면 모션과 30초를 처음부터 다시 셉니다.
-pub fn notify_new(app: &AppHandle, added: u32) {
-    if added == 0 {
-        return;
-    }
+pub fn notify_new(app: &AppHandle, id: i64) {
     let state = app.state::<TrayState>();
-    let (generation, pending) = state.lock().notify(added);
+    let (generation, pending) = state.lock().notify_shot(id);
     state.changed.notify_all();
 
     paint(
@@ -399,6 +424,26 @@ pub fn acknowledge(app: &AppHandle) {
     };
     state.changed.notify_all();
     paint(app, generation, Some(look), Some(tooltip));
+}
+
+/// 장 `id`를 썼습니다(끌기·복사 등). 알림 대상인 새 장을 모두 썼을 때만 알림을 확인으로 처리합니다.
+/// 오래된 장을 써도 아직 안 본 새 장의 알림은 그대로 둡니다.
+pub fn used(app: &AppHandle, id: i64) {
+    let state = app.state::<TrayState>();
+    let (generation, (look, tooltip)) = {
+        let mut model = state.lock();
+        let Some(generation) = model.used(id) else {
+            return;
+        };
+        (generation, model.rest())
+    };
+    state.changed.notify_all();
+    paint(app, generation, Some(look), Some(tooltip));
+}
+
+/// 마지막으로 알린 OCR 진행률. 읽는 중이 아니면 `None`.
+pub fn last_progress(app: &AppHandle) -> Option<IndexProgress> {
+    app.try_state::<TrayState>()?.lock().last_progress
 }
 
 /// OCR 진행률(`index:progress`)을 트레이에 반영합니다. 새 스크린샷 상태 중이면 기억만 해 두고,
@@ -756,6 +801,28 @@ mod tests {
         // 확인하면 진행 중인 모션도 무효
         m.acknowledge();
         assert!(!m.is_current(second));
+    }
+
+    #[test]
+    fn using_old_shot_keeps_new_alert_until_all_new_shots_used() {
+        let mut m = Model::default();
+        m.notify_shot(10);
+        m.notify_shot(11);
+        assert_eq!(m.used(3), None, "오래된 장은 알림을 건드리지 않음");
+        assert_eq!(m.pending, 2);
+        assert_eq!(m.used(10), None, "새 장이 아직 남음");
+        assert!(m.used(11).is_some(), "마지막 새 장을 쓰면 확인");
+        assert_eq!(m.pending, 0);
+        assert!(!m.new_active);
+    }
+
+    #[test]
+    fn last_progress_tracks_regardless_of_threshold_and_clears_when_done() {
+        let mut m = Model::default();
+        m.set_reading(IndexProgress { done: 1, total: 3 });
+        assert_eq!(m.last_progress, Some(IndexProgress { done: 1, total: 3 }));
+        m.set_reading(IndexProgress { done: 3, total: 3 });
+        assert_eq!(m.last_progress, None);
     }
 
     fn p(done: u32, total: u32) -> IndexProgress {

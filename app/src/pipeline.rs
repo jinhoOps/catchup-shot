@@ -256,7 +256,7 @@ impl EventSink for TauriSink {
             tracing::debug!(id = shot.id, "edited image saved; not notifying");
             return;
         }
-        crate::tray::notify_new(&self.app, 1);
+        crate::tray::notify_new(&self.app, shot.id);
         crate::popup::show_in_background(&self.app, shot);
     }
     fn folders_changed(&self) {

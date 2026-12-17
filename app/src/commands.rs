@@ -5,10 +5,10 @@ use std::sync::{Arc, mpsc};
 
 use anyhow::Context;
 use catchup_core::{
-    HotkeyErrorsDto, OcrInstallProgress, OcrLanguageDto, OcrLineDto, OcrStatsDto, OcrWordDto,
-    OrganizeResultDto, OrganizeStatsDto, Page, Settings, ShotDto, ShotRemoved, SystemCheckDto,
-    UpdateInfoDto, WatchFolderDto, WebpBatchResultDto, WebpStatsDto, events, normalize_path,
-    same_path,
+    HotkeyErrorsDto, IndexProgress, OcrInstallProgress, OcrLanguageDto, OcrLineDto, OcrStatsDto,
+    OcrWordDto, OrganizeResultDto, OrganizeStatsDto, Page, Settings, ShotDto, ShotRemoved,
+    SystemCheckDto, UpdateInfoDto, WatchFolderDto, WebpBatchResultDto, WebpStatsDto, events,
+    normalize_path, same_path,
 };
 use catchup_index::{ConversionStage, Cursor, Index, Shot};
 use catchup_platform_win::drag::DragOutcome;
@@ -565,7 +565,7 @@ fn drag_path(drag_dir: &Path, shot: &Shot, copy_webp_as_png: bool) -> anyhow::Re
     Ok(png)
 }
 
-/// 사용 시각을 남기고(새 항목 배지가 사라짐) UI와 트레이에 알립니다. 실패해도 사용자 동작은 성공으로 둡니다.
+/// 사용 시각을 남기고(그 장의 새 항목 배지가 사라지고, 알림 대상 새 장을 모두 쓰면 트레이 알림도 해제) UI와 트레이에 알립니다. 실패해도 사용자 동작은 성공으로 둡니다.
 fn mark_used(app: &AppHandle, index: &Index, id: i64) {
     let result = index
         .mark_used(id, now_ms())
@@ -577,7 +577,7 @@ fn mark_used(app: &AppHandle, index: &Index, id: i64) {
         Ok(None) => {}
         Err(err) => tracing::warn!(%err, "failed to mark shot used"),
     }
-    tray::acknowledge(app);
+    tray::used(app, id);
 }
 
 #[cfg(windows)]
@@ -627,6 +627,13 @@ pub async fn get_ocr_stats(storage: State<'_, Storage>) -> Result<OcrStatsDto, S
         done: clamp(stats.done),
         pending: clamp(stats.pending),
     })
+}
+
+/// 지금 진행 중인 OCR 진행률. 새로 만든 갤러리 창이 다음 `index:progress` 이벤트를 기다리지 않고
+/// 바로 "글자 읽는 중"을 보이도록 마지막 값을 돌려줍니다. 읽는 중이 아니면 `None`.
+#[tauri::command]
+pub fn get_index_progress(app: AppHandle) -> Option<IndexProgress> {
+    tray::last_progress(&app)
 }
 
 /// 갤러리 헤더의 설정 버튼.

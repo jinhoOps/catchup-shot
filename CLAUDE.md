@@ -162,6 +162,7 @@ main에서 컴파일만 해서 데워 두고(의존성 변경 시·주 2회), �
 | `get_launch_at_login()` / `set_launch_at_login(on: bool)` | `bool` / `()` |
 | `get_webp_stats()` | `WebpStatsDto { converted, savedBytes, pending }` |
 | `get_ocr_stats()` | `OcrStatsDto { total, done, pending }` |
+| `get_index_progress()` | `Option<IndexProgress { done, total }>` (진행 중인 OCR 회차의 마지막 진행률, 읽는 중이 아니면 `None`. 새로 만든 갤러리 창이 처음 그릴 때 씀) |
 | `get_app_version()` | `String` |
 | `check_update()` | `Option<UpdateInfoDto { version, notes }>` (네트워크 확인) |
 | `get_pending_update()` | `Option<UpdateInfoDto>` (네트워크 없이, 이미 찾은 업데이트) |
