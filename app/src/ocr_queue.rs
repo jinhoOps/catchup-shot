@@ -1250,7 +1250,8 @@ mod tests {
             &engine,
             &rec,
             PowerPolicy::Paused,
-            MAX_WORKERS,
+            // 워커가 둘이면 같은 순간에 집은 두 장의 호출 기록 순서가 스레드 스케줄에 달려 있어 순서를 확정할 수 없습니다.
+            1,
             Duration::ZERO,
         );
         // 멈춘 동안 남은 일이 있으면 "쉬는 중"
