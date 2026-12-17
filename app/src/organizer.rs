@@ -182,6 +182,41 @@ pub fn count_unorganized(
     Ok(u32::try_from(found.len()).unwrap_or(u32::MAX))
 }
 
+/// 한 장을 날짜 폴더로 옮기고 DB 경로를 바꿉니다. 옮겼으면 `true`, 실패하면(원본은 그대로) `false`.
+fn move_and_rename(
+    index: &Index,
+    gate: &ConversionGate,
+    shot: &Shot,
+    root: &Path,
+    format: &str,
+    on_updated: &mut impl FnMut(&Shot),
+    on_release: &dyn Fn(),
+) -> bool {
+    let dst =
+        match move_into_date_folder(&shot.path, root, shot.created_at, format, gate, on_release) {
+            Ok(dst) => dst,
+            Err(err) => {
+                tracing::warn!(
+                    id = shot.id,
+                    "failed to move screenshot to date folder: {err:#}"
+                );
+                return false;
+            }
+        };
+    match index.rename_path(&shot.path, &dst) {
+        Ok(_) => {
+            if let Ok(Some(updated)) = index.find_by_path(&dst) {
+                on_updated(&updated);
+            }
+            true
+        }
+        Err(err) => {
+            tracing::warn!(id = shot.id, %err, "failed to update organized screenshot path in db");
+            false
+        }
+    }
+}
+
 /// 폴더 맨 위에 남은 스크린샷들을 날짜 하위 폴더로 한꺼번에 옮기고 DB 경로를 갱신합니다.
 pub fn organize_existing(
     index: &Index,
@@ -202,39 +237,87 @@ pub fn organize_existing(
             failed = failed.saturating_add(1);
             continue;
         }
-        let dst = match move_into_date_folder(
-            &shot.path,
-            &root,
-            shot.created_at,
-            &canon,
+        if move_and_rename(
+            index,
             gate,
+            &shot,
+            &root,
+            &canon,
+            &mut on_updated,
             on_release,
         ) {
-            Ok(dst) => dst,
-            Err(err) => {
-                tracing::warn!(
-                    id = shot.id,
-                    "failed to move screenshot to date folder: {err:#}"
-                );
-                failed = failed.saturating_add(1);
-                continue;
-            }
-        };
-        match index.rename_path(&shot.path, &dst) {
-            Ok(_) => {
-                moved = moved.saturating_add(1);
-                if let Ok(Some(updated)) = index.find_by_path(&dst) {
-                    on_updated(&updated);
-                }
-            }
-            Err(err) => {
-                tracing::warn!(id = shot.id, %err, "failed to update organized screenshot path in db");
-                failed = failed.saturating_add(1);
-            }
+            moved = moved.saturating_add(1);
+        } else {
+            failed = failed.saturating_add(1);
         }
     }
 
     Ok(OrganizeResultDto { moved, failed })
+}
+
+/// 지연 정리 한 회차의 결과.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DueOutcome {
+    /// 옮긴 장 수.
+    pub moved: u32,
+    /// 다음에 다시 봐야 할 시각(ms). 아직 어린 장의 마감, 또는 건너뛴/실패한 장의 재시도 시각. 없으면 `None`.
+    pub next_at: Option<i64>,
+}
+
+/// 건너뛴(WebP 변환 중) 장을 다시 보는 간격.
+const HELD_RETRY_MS: i64 = 60 * 1000;
+/// 옮기기에 실패한 장을 다시 시도하는 간격.
+const FAIL_RETRY_MS: i64 = 10 * 60 * 1000;
+
+/// 폴더 맨 위에 있고 만든 지 `min_age_ms`가 지난 스크린샷만 날짜 폴더로 옮깁니다(지연 정리).
+///
+/// 숨긴 행, Catchup 암시 폴더 아래 장, 이미 하위 폴더에 있는 장은 대상이 아닙니다. WebP 변환 중인
+/// (`gate`가 잡은) 장은 건너뛰고 [`DueOutcome::next_at`]에 재시도 시각을 남깁니다.
+#[allow(clippy::too_many_arguments)]
+pub fn organize_due(
+    index: &Index,
+    gate: &ConversionGate,
+    user_folders: &[PathBuf],
+    implicit_folder: Option<&Path>,
+    format: &str,
+    min_age_ms: i64,
+    now: i64,
+    mut on_updated: impl FnMut(&Shot),
+    on_release: &dyn Fn(),
+) -> anyhow::Result<DueOutcome> {
+    let canon = catchup_core::validate_date_folder_format(format).map_err(anyhow::Error::msg)?;
+    let mut out = DueOutcome::default();
+    let mut note = |at: i64| out.next_at = Some(out.next_at.map_or(at, |cur| cur.min(at)));
+    let mut moved = 0u32;
+    for (shot, root) in find_unorganized(index, user_folders, implicit_folder)? {
+        if shot.hidden {
+            continue;
+        }
+        let due_at = shot.created_at.saturating_add(min_age_ms);
+        if due_at > now {
+            note(due_at);
+            continue;
+        }
+        if gate.is_held(&shot.path) {
+            note(now.saturating_add(HELD_RETRY_MS));
+            continue;
+        }
+        if move_and_rename(
+            index,
+            gate,
+            &shot,
+            &root,
+            &canon,
+            &mut on_updated,
+            on_release,
+        ) {
+            moved = moved.saturating_add(1);
+        } else {
+            note(now.saturating_add(FAIL_RETRY_MS));
+        }
+    }
+    out.moved = moved;
+    Ok(out)
 }
 
 #[cfg(test)]

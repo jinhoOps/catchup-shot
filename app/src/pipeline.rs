@@ -239,6 +239,12 @@ impl EventSink for TauriSink {
     }
     fn shot_indexed(&self) {
         self.ocr.wake();
+        if let Some(organize) = self
+            .app
+            .try_state::<crate::organize_queue::OrganizeHandle>()
+        {
+            organize.wake();
+        }
     }
     fn notify_new(&self, shot: &ShotDto) {
         // 편집 창에서 저장한 파일은 사용자가 방금 만든 것이라 다시 알리지 않습니다(갤러리에는 들어감).
@@ -256,6 +262,12 @@ impl EventSink for TauriSink {
     fn folders_changed(&self) {
         if let Some(webp) = self.app.try_state::<crate::webp_queue::WebpHandle>() {
             webp.wake();
+        }
+        if let Some(organize) = self
+            .app
+            .try_state::<crate::organize_queue::OrganizeHandle>()
+        {
+            organize.wake();
         }
     }
 }
@@ -670,39 +682,13 @@ impl Pipeline {
     /// 새 파일을 색인하고 썸네일을 만듭니다. 이미 처리된 파일이면 아무것도 하지 않습니다.
     pub fn ingest(&self, path: &Path, origin: Origin) -> anyhow::Result<()> {
         let started = Instant::now();
-        let mut path = normalize_path(path);
+        let path = normalize_path(path);
         let is_implicit = self.implicit_folder.as_deref().is_some_and(|implicit| {
             organizer::is_direct_child_of(&path, implicit)
                 || organizer::is_under_dir(&path, implicit)
         });
 
-        if origin == Origin::Live
-            && self.config.organize_by_date
-            && !is_implicit
-            && let Some(root) = self
-                .user_folders
-                .iter()
-                .find(|u| organizer::is_direct_child_of(&path, u))
-                .cloned()
-        {
-            let created_at = modified_ms(&path).unwrap_or_else(now_ms);
-            match organizer::move_into_date_folder(
-                &path,
-                &root,
-                created_at,
-                &self.config.date_folder_format,
-                &self.gate,
-                &|| {},
-            ) {
-                Ok(dst) => {
-                    path = dst;
-                }
-                Err(err) => {
-                    tracing::warn!(%err, "failed to move screenshot into date folder; keeping original path");
-                }
-            }
-        }
-
+        // 날짜 폴더 정리는 여기서 하지 않습니다. `organize_queue`가 만든 지 1시간이 지난 장만 옮깁니다.
         if let Some(mut shot) = self.index.find_by_path(&path)? {
             if shot.hidden {
                 return Ok(());
@@ -1374,7 +1360,7 @@ mod tests {
     }
 
     #[test]
-    fn live_ingest_organizes_root_screenshots_into_date_subfolder() {
+    fn live_ingest_keeps_root_screenshots_in_place_until_the_delay_passes() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let (mut p, _rec) = pipeline(root);
@@ -1385,7 +1371,7 @@ mod tests {
         p.config = WatchConfig {
             watch_subfolders: true,
             organize_by_date: true,
-            date_folder_format: "yyyy-MM-dd".into(),
+            date_folder_format: "yyyy-MM".into(),
         };
         p.set_folders_split(std::slice::from_ref(&shots), Some(&catchup));
 
@@ -1393,16 +1379,82 @@ mod tests {
         png(&live, 32, 32);
         p.handle(WatchEvent::Created(live.clone()));
 
-        assert!(!live.exists(), "root shot should have been moved");
-        let page = p.index.list_shots(None, 10).unwrap();
-        assert_eq!(page.items.len(), 1);
-        let moved_path = &page.items[0].path;
-        assert!(moved_path.is_file());
-        assert_ne!(moved_path.parent(), Some(shots.as_path()));
+        // (a) 수집 직후에는 원래 경로에 그대로 있고 그 경로로 색인됩니다.
+        assert!(live.is_file(), "live shot must stay in place");
+        let row = p
+            .index
+            .find_by_path(&normalize_path(&live))
+            .unwrap()
+            .unwrap();
+        p.index
+            .set_ocr(row.id, catchup_index::OcrStatus::Done, Some("남는 글자"))
+            .unwrap();
+
+        // 지연이 지나기 전에는 옮기지 않고, 마감 시각만 알려 줍니다.
+        let now = now_ms();
+        let day = 60 * 60 * 1000;
+        let early = organizer::organize_due(
+            &p.index,
+            &p.gate,
+            std::slice::from_ref(&shots),
+            Some(&catchup),
+            "yyyy-MM",
+            day,
+            now,
+            |_| {},
+            &|| {},
+        )
+        .unwrap();
+        assert_eq!(early.moved, 0);
+        assert!(early.next_at.is_some_and(|at| at > now));
+        assert!(live.is_file());
+
+        // (c) WebP 변환 등으로 gate가 잡은 장은 건너뛰고 나중에 다시 봅니다.
+        let release = || {};
+        let hold = p.gate.hold(&[&live], &release);
+        let held = organizer::organize_due(
+            &p.index,
+            &p.gate,
+            std::slice::from_ref(&shots),
+            Some(&catchup),
+            "yyyy-MM",
+            0,
+            now_ms(),
+            |_| {},
+            &|| {},
+        )
+        .unwrap();
+        assert_eq!(held.moved, 0);
+        assert!(held.next_at.is_some());
+        assert!(live.is_file());
+        drop(hold);
+
+        // (b) 지연이 지난 뒤에는 날짜 폴더로 옮기고 행(id, OCR 텍스트)이 유지됩니다.
+        let mut updated = Vec::new();
+        let due = organizer::organize_due(
+            &p.index,
+            &p.gate,
+            std::slice::from_ref(&shots),
+            Some(&catchup),
+            "yyyy-MM",
+            0,
+            now_ms(),
+            |s| updated.push(s.path.clone()),
+            &|| {},
+        )
+        .unwrap();
+        assert_eq!(due.moved, 1);
+        assert!(!live.exists());
+        let after = p.index.list_shots(None, 10).unwrap().items;
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].id, row.id);
+        assert_eq!(after[0].ocr_text.as_deref(), Some("남는 글자"));
+        assert!(after[0].path.is_file());
         assert_eq!(
-            moved_path.parent().and_then(|d| d.parent()),
+            after[0].path.parent().and_then(|d| d.parent()),
             Some(shots.as_path())
         );
+        assert_eq!(updated, vec![after[0].path.clone()]);
     }
 
     #[test]
@@ -1422,9 +1474,22 @@ mod tests {
         let live = shots.join("shot.png");
         png(&live, 32, 32);
         p.handle(WatchEvent::Created(live.clone()));
+        organizer::organize_due(
+            &p.index,
+            &p.gate,
+            std::slice::from_ref(&shots),
+            None,
+            "yyyy-MM-dd",
+            0,
+            now_ms(),
+            |_| {},
+            &|| {},
+        )
+        .unwrap();
         let first = p.index.list_shots(None, 10).unwrap().items;
         assert_eq!(first.len(), 1);
         let moved = first[0].path.clone();
+        assert_ne!(moved, normalize_path(&live));
 
         // 감시기가 방금 앱이 한 이동을 뒤늦게 rename 한 쌍으로 알려 줍니다.
         p.handle(WatchEvent::Renamed {

@@ -95,6 +95,7 @@ main에서 컴파일만 해서 데워 두고(의존성 변경 시·주 2회), �
 | `CATCHUP_REQUEUE_OCR=1` | 시작할 때 모든 행의 OCR을 다시 대기로 |
 | `CATCHUP_DATA_DIR=<폴더>` | DB·썸네일을 격리된 폴더에 둠(실데이터를 건드리지 않는 시험용) |
 | `CATCHUP_WEBP_MIN_AGE_SECS=<초>` | WebP 변환 대상의 "1시간 지남" 규칙을 줄임 |
+| `CATCHUP_ORGANIZE_MIN_AGE_SECS=<초>` | 날짜 폴더 정리(지연 이동)의 "1시간 지남" 규칙을 줄임 |
 | `CATCHUP_DRAG_SAMPLE=<파일>` | 드래그용 PNG 사본 생성 시간 측정 테스트 입력 |
 
 ### 4-2. 성능 예산
