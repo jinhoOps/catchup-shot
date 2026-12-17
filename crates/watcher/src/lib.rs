@@ -250,7 +250,11 @@ fn classify(event: &DebouncedEvent) -> Vec<Command> {
             }
             _ => Vec::new(),
         },
-        // 내용 수정 이벤트는 새 파일 판단에 쓰지 않습니다. 쓰는 중인 파일은 이미 완료 확인 중입니다.
+        // 내용 수정: 같은 경로를 덮어쓴 경우일 수 있어 완료 확인 대상으로 올립니다. 쓰는 중인 파일은 이미
+        // 대기열에 있으면 합쳐지고, 같은 내용인지는 받는 쪽이 해시로 가려냅니다.
+        EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Any) if image(first) => {
+            vec![Command::Candidate(first.clone())]
+        }
         _ => Vec::new(),
     }
 }
@@ -499,6 +503,26 @@ mod tests {
         ] {
             assert!(!is_watched_image(Path::new(no)), "{no}");
         }
+    }
+
+    fn debounced(kind: EventKind, path: &str) -> DebouncedEvent {
+        DebouncedEvent::new(
+            notify::Event::new(kind).add_path(PathBuf::from(path)),
+            Instant::now(),
+        )
+    }
+
+    #[test]
+    fn data_modify_of_an_image_is_a_candidate_but_other_modifies_are_not() {
+        use notify::event::{DataChange, MetadataKind};
+        let data = EventKind::Modify(ModifyKind::Data(DataChange::Any));
+        assert!(matches!(
+            classify(&debounced(data, "a.png")).as_slice(),
+            [Command::Candidate(_)]
+        ));
+        assert!(classify(&debounced(data, "a.tmp")).is_empty());
+        let meta = EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any));
+        assert!(classify(&debounced(meta, "a.png")).is_empty());
     }
 
     /// 시그니처, 가짜 IHDR 청크, IEND로 된 작은 PNG 모양 바이트(CRC는 판정에 쓰지 않음).

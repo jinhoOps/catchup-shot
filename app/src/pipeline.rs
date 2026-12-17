@@ -693,6 +693,12 @@ impl Pipeline {
             if shot.hidden {
                 return Ok(());
             }
+            // 실시간 이벤트로 같은 경로가 다시 들어오면 덮어쓴 것인지 해시로 확인합니다(시작 백필은 건너뜀).
+            // 앱 자신의 쓰기(WebP 변환, 날짜 폴더 이동)는 변환기·정리기가 행의 해시를 이미 맞춰 두므로
+            // 같은 내용으로 보고 여기서 아무것도 하지 않습니다.
+            if origin == Origin::Live && self.refresh_if_overwritten(&shot, &path)? {
+                return Ok(());
+            }
             // 이전 버전이 색인한 행은 색 프로필을 아직 모릅니다. 청크 머리만 읽으므로 가볍습니다.
             if shot.color_profile.is_none()
                 && let Ok(has_profile) = imaging::has_color_profile(&path)
@@ -758,6 +764,47 @@ impl Pipeline {
         // OCR은 알림·썸네일 뒤에 돌아 1초 예산에 끼어들지 않습니다.
         self.sink.shot_indexed();
         Ok(())
+    }
+
+    /// 색인된 경로의 파일 내용이 바뀌었으면(해시가 다름) 이미지 정보·해시를 갱신하고 썸네일을 다시 만들고
+    /// OCR을 다시 대기로 돌린 뒤 `shot:updated`를 보냅니다. 갱신했으면 `true`.
+    /// 같은 내용이거나 해시를 알 수 없으면(옛 행, 읽기 실패) 아무것도 하지 않고 `false`.
+    fn refresh_if_overwritten(&self, shot: &Shot, path: &Path) -> anyhow::Result<bool> {
+        let (Some(old), Ok(hash)) = (shot.hash.as_deref(), imaging::hash_file(path)) else {
+            return Ok(false);
+        };
+        if old == hash.as_slice() {
+            return Ok(false);
+        }
+        let info = imaging::probe(path).context("이미지 정보를 읽을 수 없습니다")?;
+        let mut new = NewShot::new(path.to_path_buf(), ShotSource::File, shot.created_at);
+        new.width = Some(info.width);
+        new.height = Some(info.height);
+        new.bytes = Some(info.bytes);
+        new.hash = Some(hash.to_vec());
+        new.format = Some(info.kind.as_str().to_owned());
+        new.color_profile = imaging::has_color_profile(path).ok();
+        self.index.replace_content(shot.id, &new)?;
+        let mut fresh = shot.clone();
+        fresh.width = new.width;
+        fresh.height = new.height;
+        fresh.bytes = new.bytes;
+        fresh.hash = new.hash;
+        fresh.format = new.format;
+        fresh.color_profile = new.color_profile;
+        fresh.ocr_status = catchup_index::OcrStatus::Pending;
+        fresh.ocr_text = None;
+        let fresh = match self.make_thumb(fresh.clone()) {
+            Ok(shot) => shot,
+            Err(err) => {
+                tracing::warn!("thumbnail failed: {err:#}");
+                fresh
+            }
+        };
+        tracing::debug!(id = fresh.id, "overwritten file refreshed");
+        self.sink.emit_shot(events::SHOT_UPDATED, &to_dto(&fresh));
+        self.sink.shot_indexed();
+        Ok(true)
     }
 
     fn make_thumb(&self, mut shot: Shot) -> anyhow::Result<Shot> {
@@ -1016,6 +1063,46 @@ mod tests {
             .unwrap();
         assert_eq!((row.width, row.height), (Some(640), Some(400)));
         assert!(row.thumb_path.unwrap().exists());
+    }
+
+    #[test]
+    fn overwriting_an_indexed_file_refreshes_thumbnail_hash_and_ocr() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let (p, rec) = pipeline(dir);
+        let shot = dir.join("o.png");
+        png(&shot, 64, 40);
+        p.handle(WatchEvent::Created(shot.clone()));
+        let key = normalize_path(&shot);
+        let before = p.index.find_by_path(&key).unwrap().unwrap();
+        p.index
+            .set_ocr(before.id, catchup_index::OcrStatus::Done, Some("옛 글자"))
+            .unwrap();
+        rec.0.lock().unwrap().clear();
+
+        // 같은 내용으로 다시 알려도 아무 일도 없습니다.
+        p.handle(WatchEvent::Created(shot.clone()));
+        assert!(log(&rec).is_empty(), "{:?}", log(&rec));
+        assert_eq!(
+            p.index.find_by_path(&key).unwrap().unwrap().ocr_text,
+            Some("옛 글자".to_owned())
+        );
+
+        // 같은 경로에 다른 이미지를 덮어씁니다.
+        png(&shot, 100, 80);
+        p.handle(WatchEvent::Created(shot.clone()));
+
+        let after = p.index.find_by_path(&key).unwrap().unwrap();
+        assert_eq!(after.id, before.id);
+        assert_eq!((after.width, after.height), (Some(100), Some(80)));
+        assert_ne!(after.hash, before.hash);
+        assert_eq!(after.created_at, before.created_at);
+        assert_eq!(after.ocr_status, catchup_index::OcrStatus::Pending);
+        assert_eq!(after.ocr_text, None);
+        let thumb = after.thumb_path.unwrap();
+        assert_eq!(imaging::probe(&thumb).unwrap().width, 100);
+        // 새 스크린샷 알림은 없고 갱신 이벤트와 OCR 깨우기만 나갑니다.
+        assert_eq!(log(&rec), vec!["shot:updated o.png", "ocr:wake"]);
     }
 
     #[test]
