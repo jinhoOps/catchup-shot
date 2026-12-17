@@ -47,7 +47,6 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
     pasteLatestHotkey: "",
     galleryIdleDestroySecs: 300,
     webpOptIn: params.get("webp") === "1",
-    webpOriginalPolicy: "trash",
     copyWebpAsPng: true,
     miniPopup: true,
     miniPopupThumbnail: params.get("mode") === "thumbnail" || params.get("thumbpopup") === "1",

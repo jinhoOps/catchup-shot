@@ -19,7 +19,6 @@ export interface ShotDto {
   colorProfile: boolean;
 }
 
-export type WebpOriginalPolicy = "trash" | "delete";
 
 /** Rust `catchup_core::Settings` (camelCase). */
 export interface Settings {
@@ -28,7 +27,6 @@ export interface Settings {
   pasteLatestHotkey: string;
   galleryIdleDestroySecs: number;
   webpOptIn: boolean;
-  webpOriginalPolicy: WebpOriginalPolicy;
   copyWebpAsPng: boolean;
   miniPopup: boolean;
   miniPopupThumbnail: boolean;

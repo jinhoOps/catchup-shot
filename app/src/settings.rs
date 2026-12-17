@@ -161,7 +161,6 @@ pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Setting
         || guard.battery_saver != settings.battery_saver;
     let ocr_enabled_changed = guard.ocr_enabled != settings.ocr_enabled;
     let webp_changed = guard.webp_opt_in != settings.webp_opt_in;
-    let webp_policy_changed = guard.webp_original_policy != settings.webp_original_policy;
     let pipeline_changed = guard.watch_folders != settings.watch_folders
         || guard.clipboard_capture != settings.clipboard_capture
         || guard.watch_subfolders != settings.watch_subfolders
@@ -185,9 +184,6 @@ pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Setting
     }
     if ocr_enabled_changed && let Some(webp) = app.try_state::<WebpHandle>() {
         webp.set_ocr_enabled(settings.ocr_enabled);
-    }
-    if webp_policy_changed && let Some(webp) = app.try_state::<WebpHandle>() {
-        webp.set_original_policy(settings.webp_original_policy);
     }
     drop(guard);
 

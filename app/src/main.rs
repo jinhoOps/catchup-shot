@@ -109,7 +109,6 @@ fn main() {
             let paste_latest_hotkey = settings.paste_latest_hotkey.clone();
             let ocr_enabled = settings.ocr_enabled;
             let webp_opt_in = settings.webp_opt_in;
-            let webp_original_policy = settings.webp_original_policy;
             let auto_update_check = settings.auto_update_check;
             let clipboard_capture = settings.clipboard_capture;
             let onboarding_done = settings.onboarding_done;
@@ -131,12 +130,7 @@ fn main() {
             // WebP 변환(M5): 끝나지 않은 변환을 파이프라인(백필)보다 먼저 마무리합니다. 휴지통 호출이 COM을
             // 초기화하므로 메인 스레드가 아닌 스레드에서 돌리고 끝날 때까지 기다립니다.
             let gate = std::sync::Arc::new(webp_gate::ConversionGate::default());
-            let converter = webp_queue::converter(
-                handle,
-                storage.index.clone(),
-                gate.clone(),
-                webp_original_policy,
-            );
+            let converter = webp_queue::converter(handle, storage.index.clone(), gate.clone());
             let converter = std::thread::Builder::new()
                 .name("catchup-webp-recover".into())
                 .spawn(move || {

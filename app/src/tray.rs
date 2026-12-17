@@ -591,7 +591,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             CHECK_ID => crate::updater::check_from_tray(app),
             "quit" => {
                 tracing::info!("quit from tray menu");
-                app.exit(0);
+                crate::updater::quit(app);
             }
             _ => {}
         })

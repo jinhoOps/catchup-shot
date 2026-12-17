@@ -105,7 +105,7 @@ impl Bin {
 
     fn trash_fn(&self) -> OriginalRemoveFn {
         let bin = self.clone();
-        Box::new(move |path, _policy| bin.trash(path))
+        Box::new(move |path| bin.trash(path))
     }
 
     fn trash(&self, path: &Path) -> anyhow::Result<()> {
@@ -175,7 +175,6 @@ impl Fx {
             index: self.index.clone(),
             gate: self.gate.clone(),
             sink: Box::new(self.log.clone()),
-            original_policy: Arc::new(AtomicU8::new(0)),
             remove_original,
         }
     }
@@ -434,7 +433,7 @@ fn trash_with_events(
     target: PathBuf,
 ) -> OriginalRemoveFn {
     let bin = fx.bin.clone();
-    Box::new(move |path, _policy| {
+    Box::new(move |path| {
         bin.trash(path)?;
         let p = p.lock().unwrap();
         p.handle(WatchEvent::Created(target.clone()));
@@ -483,7 +482,7 @@ fn events_reach_the_pipeline_when_the_user_removed_the_original_mid_conversion()
     let target = fx.shots.join("f.webp");
     let (src, pp) = (shot.path.clone(), p.clone());
     // 사용자가 원본을 지운 뒤라 휴지통이 실패합니다.
-    let conv = fx.converter_with(Box::new(move |path, _policy| {
+    let conv = fx.converter_with(Box::new(move |path| {
         fs::remove_file(path)?;
         pp.lock().unwrap().handle(WatchEvent::Removed(src.clone()));
         anyhow::bail!("not found")
@@ -509,7 +508,7 @@ fn failed_conversion_releases_events_that_then_apply_normally() {
     let target = fx.shots.join("g.webp");
     let pp = p.clone();
     let t = target.clone();
-    let conv = fx.converter_with(Box::new(move |_path, _policy| {
+    let conv = fx.converter_with(Box::new(move |_path| {
         // 휴지통이 거부하기 전에 감시자가 .webp 생성을 알렸습니다.
         pp.lock().unwrap().handle(WatchEvent::Created(t.clone()));
         anyhow::bail!("in use")
@@ -899,18 +898,11 @@ fn worker_ignores_shots_of_folders_that_are_no_longer_watched() {
 }
 
 #[test]
-fn original_policy_delete_permanently_deletes_without_bin_and_batch_converts_young_pngs() {
+fn batch_converts_young_pngs_and_sends_original_to_bin() {
     let fx = Fx::new();
     let p = fx.pipeline();
     let a = fx.shot(&p, "young_batch.png", 71);
-    // 실제 system_remove_original()로 Delete 정책을 확인합니다.
-    let conv = Converter {
-        index: fx.index.clone(),
-        gate: fx.gate.clone(),
-        sink: Box::new(fx.log.clone()),
-        original_policy: Arc::new(AtomicU8::new(1)),
-        remove_original: system_remove_original(),
-    };
+    let conv = fx.converter();
     // 자동 변환은 끄고 최소 나이도 1시간으로 두어도, 수동 일괄 변환은 즉시 바꿉니다.
     let h = spawn(
         conv,
@@ -933,7 +925,8 @@ fn original_policy_delete_permanently_deletes_without_bin_and_batch_converts_you
     assert!(res.saved_bytes > 0);
     assert!(fx.row(a.id).path.ends_with("young_batch.webp"));
     assert!(!fx.shots.join("young_batch.png").exists());
-    assert!(!fx.bin.holds("young_batch.png"));
+    // 원본은 영구 삭제되지 않고 휴지통(가짜 휴지통)으로 갑니다.
+    assert!(fx.bin.holds("young_batch.png"));
 }
 
 #[test]

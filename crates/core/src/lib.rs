@@ -25,17 +25,6 @@ pub enum ShotSource {
     Clipboard,
 }
 
-/// WebP 변환 후 원본 PNG를 어떻게 처리할지.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum WebpOriginalPolicy {
-    /// 휴지통으로 옮기기(기본).
-    #[default]
-    Trash,
-    /// 휴지통을 거치지 않고 바로 지우기.
-    Delete,
-}
-
 fn default_true() -> bool {
     true
 }
@@ -59,8 +48,6 @@ pub struct Settings {
     pub gallery_idle_destroy_secs: u64,
     /// 무손실 WebP 변환 옵트인.
     pub webp_opt_in: bool,
-    /// WebP 변환 뒤 원본 PNG 처리 방식.
-    pub webp_original_policy: WebpOriginalPolicy,
     /// WebP 스크린샷을 복사하거나 끌어다 놓을 때 임시 PNG로 건네줄지(기본 켜짐).
     #[serde(default = "default_true")]
     pub copy_webp_as_png: bool,
@@ -105,7 +92,6 @@ impl Default for Settings {
             paste_latest_hotkey: String::new(),
             gallery_idle_destroy_secs: 300,
             webp_opt_in: false,
-            webp_original_policy: WebpOriginalPolicy::Trash,
             copy_webp_as_png: true,
             mini_popup: true,
             mini_popup_thumbnail: false,
@@ -522,11 +508,23 @@ mod tests {
     }
 
     #[test]
+    fn removed_webp_original_policy_in_saved_settings_is_ignored() {
+        // 예전에 "바로 삭제"로 저장된 설정도 읽혀야 하고, 다른 값은 그대로 남아야 합니다.
+        let old: Settings = serde_json::from_str(
+            r#"{"webpOptIn": true, "webpOriginalPolicy": "delete", "miniPopup": false}"#,
+        )
+        .unwrap();
+        assert!(old.webp_opt_in);
+        assert!(!old.mini_popup);
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("webpOriginalPolicy"));
+    }
+
+    #[test]
     fn new_settings_and_dtos_preserve_defaults_and_camel_case() {
         let legacy: Settings = serde_json::from_str(r#"{"webpOptIn": true}"#).unwrap();
         assert!(legacy.webp_opt_in);
         assert_eq!(legacy.paste_latest_hotkey, "");
-        assert_eq!(legacy.webp_original_policy, WebpOriginalPolicy::Trash);
         assert!(legacy.copy_webp_as_png);
         assert!(!legacy.mini_popup_thumbnail);
         assert!(!legacy.organize_by_date);

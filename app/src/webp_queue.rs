@@ -32,15 +32,12 @@
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
 use anyhow::Context;
-use catchup_core::{
-    PowerPolicy, WebpBatchProgress, WebpBatchResultDto, WebpOriginalPolicy, events,
-};
+use catchup_core::{PowerPolicy, WebpBatchProgress, WebpBatchResultDto, events};
 use catchup_imaging::{self as imaging, ConvertOutcome, ImagingError, SkipReason};
 use catchup_index::{Conversion, ConversionStage, Index, Shot};
 use tauri::{AppHandle, Emitter, Manager};
@@ -61,30 +58,12 @@ const RETRY_MAX: Duration = Duration::from_secs(24 * 60 * 60);
 /// 같은 파일에서 일시적 실패가 이만큼 쌓이면 파일이 바뀔 때까지 더 시도하지 않습니다.
 const MAX_ATTEMPTS: u32 = 8;
 
-/// 원본 PNG 처리 함수. 테스트는 가짜를 넣고 앱은 휴지통/직접 삭제를 씁니다.
-pub type OriginalRemoveFn =
-    Box<dyn Fn(&Path, WebpOriginalPolicy) -> anyhow::Result<()> + Send + Sync>;
+/// 원본 PNG 처리 함수. 테스트는 가짜를 넣고 앱은 휴지통을 씁니다.
+pub type OriginalRemoveFn = Box<dyn Fn(&Path) -> anyhow::Result<()> + Send + Sync>;
 
-/// 실제 원본 처리: 휴지통으로 옮기거나(`Trash`), 바로 지웁니다(`Delete`).
+/// 실제 원본 처리: 항상 휴지통으로 옮깁니다(사용자 원본은 영구 삭제하지 않습니다, CLAUDE.md §4-1).
 pub fn system_remove_original() -> OriginalRemoveFn {
-    Box::new(|path, policy| match policy {
-        WebpOriginalPolicy::Trash => trash::delete(path).map_err(anyhow::Error::new),
-        WebpOriginalPolicy::Delete => fs::remove_file(path).map_err(anyhow::Error::new),
-    })
-}
-
-fn policy_to_u8(policy: WebpOriginalPolicy) -> u8 {
-    match policy {
-        WebpOriginalPolicy::Trash => 0,
-        WebpOriginalPolicy::Delete => 1,
-    }
-}
-
-fn policy_from_u8(raw: u8) -> WebpOriginalPolicy {
-    match raw {
-        1 => WebpOriginalPolicy::Delete,
-        _ => WebpOriginalPolicy::Trash,
-    }
+    Box::new(|path| trash::delete(path).map_err(anyhow::Error::new))
 }
 
 /// 변환기가 밖으로 알리는 일. 테스트에서는 Tauri 없이 기록만 합니다.
@@ -136,7 +115,6 @@ pub struct Converter {
     pub index: Arc<Index>,
     pub gate: Arc<ConversionGate>,
     pub sink: Box<dyn ConvertSink>,
-    pub original_policy: Arc<AtomicU8>,
     pub remove_original: OriginalRemoveFn,
 }
 
@@ -221,21 +199,12 @@ impl Converter {
         self.index
             .mark_conversion_committed(journal, before, after, now_ms())?;
 
-        let policy = policy_from_u8(self.original_policy.load(Ordering::Acquire));
-        if let Err(err) = (self.remove_original)(src, policy) {
+        if let Err(err) = (self.remove_original)(src) {
             // 원본은 그대로 있습니다. 우리가 만든 .webp만 지우고 나중에 다시 시도합니다.
-            tracing::warn!(
-                id = shot.id,
-                ?policy,
-                "cannot remove the original PNG: {err:#}"
-            );
+            tracing::warn!(id = shot.id, "cannot remove the original PNG: {err:#}");
             if exists(src) {
                 self.remove_our_target(target);
-                let reason = match policy {
-                    WebpOriginalPolicy::Trash => "Trash",
-                    WebpOriginalPolicy::Delete => "Delete",
-                };
-                return self.fail(journal, shot, reason, true);
+                return self.fail(journal, shot, "Trash", true);
             }
             // 호출은 실패했다는데 원본이 없습니다(이미 옮겨졌거나 누가 치움). .webp가 유일한 사본이므로
             // 지우지 않고 DB를 마저 바꿉니다.
@@ -366,20 +335,14 @@ impl Converter {
                                 now_ms(),
                             )?;
                         }
-                        let policy = policy_from_u8(self.original_policy.load(Ordering::Acquire));
-                        if let Err(err) = (self.remove_original)(src, policy) {
+                        if let Err(err) = (self.remove_original)(src) {
                             tracing::warn!(
                                 journal = row.id,
-                                ?policy,
                                 "recovery cannot remove the original: {err:#}"
                             );
                             if exists(src) {
                                 self.remove_our_target(target);
-                                let reason = match policy {
-                                    WebpOriginalPolicy::Trash => "Trash",
-                                    WebpOriginalPolicy::Delete => "Delete",
-                                };
-                                self.fail(row.id, &probe, reason, true)?;
+                                self.fail(row.id, &probe, "Trash", true)?;
                                 return Ok(());
                             }
                         }
@@ -521,7 +484,6 @@ impl State {
 }
 
 struct Shared {
-    original_policy: Arc<AtomicU8>,
     state: Mutex<State>,
     cv: Condvar,
 }
@@ -556,13 +518,6 @@ impl WebpHandle {
         st.ocr_disabled = !on;
         st.woken = true;
         self.shared.cv.notify_all();
-    }
-
-    /// 원본 PNG 처리 방식(휴지통 vs 바로 지우기)이 바뀌었습니다.
-    pub fn set_original_policy(&self, policy: WebpOriginalPolicy) {
-        self.shared
-            .original_policy
-            .store(policy_to_u8(policy), Ordering::Release);
     }
 
     /// 이미 있는 PNG를 지금 한꺼번에 WebP로 바꿉니다(1시간 조건과 자동 옵트인을 우회).
@@ -623,17 +578,11 @@ pub struct Options {
 }
 
 /// 진짜 앱의 변환기(Tauri 이벤트, 설정에 따른 원본 처리).
-pub fn converter(
-    app: &AppHandle,
-    index: Arc<Index>,
-    gate: Arc<ConversionGate>,
-    original_policy: WebpOriginalPolicy,
-) -> Converter {
+pub fn converter(app: &AppHandle, index: Arc<Index>, gate: Arc<ConversionGate>) -> Converter {
     Converter {
         index,
         gate,
         sink: Box::new(TauriSink(app.clone())),
-        original_policy: Arc::new(AtomicU8::new(policy_to_u8(original_policy))),
         remove_original: system_remove_original(),
     }
 }
@@ -657,7 +606,6 @@ pub fn min_age_from_env() -> Duration {
 /// 워커 스레드를 띄웁니다.
 pub fn spawn(converter: Converter, options: Options) -> anyhow::Result<WebpHandle> {
     let shared = Arc::new(Shared {
-        original_policy: converter.original_policy.clone(),
         state: Mutex::new(State {
             enabled: options.enabled,
             ocr_disabled: options.ocr_disabled,

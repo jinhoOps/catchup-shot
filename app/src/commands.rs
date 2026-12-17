@@ -1005,6 +1005,7 @@ async fn run_ocr_language_pack(
     tag: String,
 ) -> Result<(), String> {
     let _guard = lock.try_acquire().map_err(readable)?;
+    let _job = crate::updater::job();
     match action {
         PackAction::Remove => {
             let check_tag = tag.clone();
@@ -1120,6 +1121,7 @@ pub async fn organize_existing_shots(
     storage: State<'_, Storage>,
     gate: State<'_, Arc<ConversionGate>>,
 ) -> Result<OrganizeResultDto, String> {
+    let _job = crate::updater::job();
     let mut current = settings::current(&app);
     // 하위 폴더 감시가 꺼져 있으면 옮긴 스크린샷이 갤러리에서 빠지지 않게 먼저 켭니다.
     if !current.watch_subfolders && !current.organize_by_date {
@@ -1162,6 +1164,7 @@ pub async fn convert_existing_webp(
     app: AppHandle,
     webp: State<'_, WebpHandle>,
 ) -> Result<WebpBatchResultDto, String> {
+    let _job = crate::updater::job();
     let include_pending_ocr = !settings::current(&app).ocr_enabled;
     let handle = webp.inner().clone();
     tauri::async_runtime::spawn_blocking(move || handle.convert_existing(include_pending_ocr))
