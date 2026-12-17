@@ -44,7 +44,6 @@
     type Settings,
     type WatchFolder,
     type WebpBatchProgress,
-    type WebpOriginalPolicy,
     type WebpStats,
   } from "./lib/types";
 
@@ -92,7 +91,6 @@
   let launchBusy = false;
   let webpBusy = false;
   let copyAsPngBusy = false;
-  let policyBusy = false;
   let organizeSubBusy = false;
 
   /** 날짜 폴더 형식 입력 값 */
@@ -523,26 +521,6 @@
   function cancelWebp() {
     webpConfirming = false;
     document.getElementById("webp")?.focus();
-  }
-
-  async function setOriginalPolicy(e: Event) {
-    if (!settings || policyBusy) return;
-    const select = e.currentTarget as HTMLSelectElement;
-    const next = select.value as WebpOriginalPolicy;
-    const prev = settings.webpOriginalPolicy;
-    if (next === prev) return;
-    policyBusy = true;
-    imageMessage = null;
-    settings.webpOriginalPolicy = next;
-    try {
-      await save({ webpOriginalPolicy: next });
-    } catch (err) {
-      if (settings) settings.webpOriginalPolicy = prev;
-      select.value = prev;
-      imageMessage = error(err, t.saveFailed);
-    } finally {
-      policyBusy = false;
-    }
   }
 
   async function setCopyWebpAsPng(on: boolean) {
@@ -1031,7 +1009,7 @@
           {#if webpConfirming}
             <div class="flex flex-col gap-[10px] px-[16px] pb-[14px]" role="group" aria-labelledby="webp-confirm-text">
               <p id="webp-confirm-text" class="m-0 text-[13px]" aria-live="polite">
-                {t.webpConfirm(webpStats?.pending ?? 0, settings?.webpOriginalPolicy ?? "trash")}
+                {t.webpConfirm(webpStats?.pending ?? 0)}
               </p>
               <div class="flex justify-end gap-[8px]">
                 <button
@@ -1052,21 +1030,6 @@
               </div>
             </div>
           {/if}
-
-          <div class="mx-[16px] border-t border-divider"></div>
-          <div class="flex items-center justify-between gap-[16px] px-[16px] py-[12px]">
-            <label for="webp-original-policy" class="text-[14px]">{t.webpOriginalPolicyLabel}</label>
-            <select
-              id="webp-original-policy"
-              value={settings?.webpOriginalPolicy ?? "trash"}
-              disabled={settings === null}
-              onchange={setOriginalPolicy}
-              class="h-[30px] rounded-[7px] border border-border bg-bg px-[10px] text-[13px] text-text outline-none focus:border-tomato disabled:opacity-50"
-            >
-              <option value="trash">{t.webpOriginalTrash}</option>
-              <option value="delete">{t.webpOriginalDelete}</option>
-            </select>
-          </div>
 
           <div class="mx-[16px] border-t border-divider"></div>
           <ToggleRow
@@ -1110,7 +1073,7 @@
             {#if batchConfirming}
               <div class="mt-[10px] flex flex-col gap-[8px]" role="group" aria-labelledby="webp-batch-confirm-text">
                 <p id="webp-batch-confirm-text" class="m-0 text-[13px]" aria-live="polite">
-                  {t.webpConvertNowConfirm(webpStats?.pending ?? 0, settings?.webpOriginalPolicy ?? "trash")}
+                  {t.webpConvertNowConfirm(webpStats?.pending ?? 0)}
                 </p>
                 <div class="flex justify-end gap-[8px]">
                   <button
@@ -1155,7 +1118,7 @@
           </div>
         </Section>
         <p class="m-0 px-[4px] text-[12px] leading-[17px] text-text-muted">
-          {settings?.webpOriginalPolicy === "delete" ? t.webpNoteDelete : t.webpNoteTrash}
+          {t.webpNote}
         </p>
       </div>
 

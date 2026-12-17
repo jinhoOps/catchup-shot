@@ -186,17 +186,12 @@ export const ko = {
     batterySaverCaption: "배터리로 쓸 때는 글자 읽기를 천천히, 절전 모드나 배터리 20% 미만이면 멈춰요",
     webp: "WebP로 저장 공간 줄이기",
     webpCaption: "무손실이라 화질은 그대로고 파일 크기가 줄어들어요. 전원이 연결돼 있을 때만 바꿔요",
-    webpConfirm: (n: number, originalPolicy: "trash" | "delete") => {
-      const clean = originalPolicy === "delete" ? "바로 지워요" : "휴지통으로 보내요";
-      return n > 0
-        ? `기존 PNG 스크린샷 ${n}장을 WebP로 바꾸고 원본은 ${clean}`
-        : `앞으로 찍는 PNG 스크린샷을 WebP로 바꾸고 원본은 ${clean}`;
-    },
+    webpConfirm: (n: number) =>
+      n > 0
+        ? `기존 PNG 스크린샷 ${n}장을 WebP로 바꾸고 원본은 휴지통으로 보내요`
+        : "앞으로 찍는 PNG 스크린샷을 WebP로 바꾸고 원본은 휴지통으로 보내요",
     webpConfirmButton: "바꾸기",
     webpCancel: "취소",
-    webpOriginalPolicyLabel: "원본 PNG 이미지",
-    webpOriginalTrash: "휴지통으로 옮기기",
-    webpOriginalDelete: "바로 지우기",
     copyWebpAsPng: "PNG로 복사하기",
     copyWebpAsPngCaption: "WebP를 못 받는 앱을 위해 복사하거나 끌어다 놓을 때 임시 PNG를 대신 건네줘요",
     webpConvertedLabel: "변환 완료",
@@ -204,10 +199,8 @@ export const ko = {
     webpPendingLabel: "이미 있는 PNG",
     webpPendingValue: (count: number) => `${count}장`,
     webpConvertNowButton: "이미 있는 PNG 변환…",
-    webpConvertNowConfirm: (n: number, originalPolicy: "trash" | "delete") => {
-      const clean = originalPolicy === "delete" ? "바로 지워요" : "휴지통으로 보내요";
-      return `이미 있는 PNG ${n}장을 화질 손실 없이 WebP로 바꾸고 원본은 ${clean}`;
-    },
+    webpConvertNowConfirm: (n: number) =>
+      `이미 있는 PNG ${n}장을 화질 손실 없이 WebP로 바꾸고 원본은 휴지통으로 보내요`,
     webpConvertNowRunning: "이미 있는 PNG를 바꾸는 중…",
     webpConvertNowProgress: (done: number, total: number) => `변환 중 ${done}/${total}`,
     webpConvertNowDone: (converted: number, skipped: number, failed: number, saved: string) => {
@@ -217,8 +210,7 @@ export const ko = {
       return parts.join(" · ");
     },
     noneValue: "없음",
-    webpNoteTrash: "전원이 연결돼 있을 때만 화질 손실 없이 WebP로 바꾸고, 픽셀 검증 뒤 원본 PNG를 휴지통으로 옮겨요.",
-    webpNoteDelete: "전원이 연결돼 있을 때만 화질 손실 없이 WebP로 바꾸고, 픽셀 검증 뒤 원본 PNG를 바로 지워요.",
+    webpNote: "전원이 연결돼 있을 때만 화질 손실 없이 WebP로 바꾸고, 픽셀 검증 뒤 원본 PNG를 휴지통으로 옮겨요.",
     /** "12장 변환 · 3.4MB 절약 · 변환 대기 3장" */
     webpStats: (converted: number, saved: string, pending: number | null) =>
       [converted > 0 && `${converted}장 변환 · ${saved} 절약`, pending && `변환 대기 ${pending}장`]
