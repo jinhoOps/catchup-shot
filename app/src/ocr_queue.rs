@@ -202,8 +202,19 @@ impl Shared {
         }
         let counted = match outcome {
             Outcome::Read(status, text) => {
-                match self.index.set_ocr(shot.id, status, text.as_deref()) {
-                    Ok(_) => {
+                match self.index.set_ocr_if_hash(
+                    shot.id,
+                    shot.hash.as_deref(),
+                    status,
+                    text.as_deref(),
+                ) {
+                    // 읽는 동안 파일이 덮어써졌습니다. 옛 내용의 결과는 버리고 대기로 남겨 다시 읽습니다.
+                    Ok(false) => {
+                        tracing::debug!(id = shot.id, "OCR result discarded; content changed");
+                        st.has_work = true;
+                        return;
+                    }
+                    Ok(true) => {
                         tracing::debug!(id = shot.id, ?status, "OCR recorded");
                         true
                     }
@@ -920,6 +931,36 @@ mod tests {
         assert!(
             events.windows(2).all(|w| w[1].0 == 0 || w[0].0 <= w[1].0),
             "{events:?}"
+        );
+    }
+
+    #[test]
+    fn result_read_before_an_overwrite_is_discarded_and_the_shot_is_read_again() {
+        let fx = Fixture::new();
+        let path = fx.dir.join("o.png");
+        std::fs::write(&path, b"fake").unwrap();
+        let mut new = NewShot::new(path, ShotSource::File, 1);
+        new.hash = Some(vec![1; 32]);
+        let shot = fx.index.insert_shot(&new).unwrap();
+        let engine = FakeEngine::with_delay(300);
+        let rec = Recorder::default();
+
+        let h = fx.spawn_one(&engine, &rec);
+        eventually(|| !engine.calls().is_empty());
+        // 읽는 동안 파일이 덮어써져 행의 해시가 바뀌고 OCR이 다시 대기가 됩니다.
+        new.hash = Some(vec![2; 32]);
+        fx.index.replace_content(shot.id, &new).unwrap();
+        // 옛 내용 읽기가 끝나도 결과를 저장하지 않고, 새 내용을 한 번 더 읽습니다.
+        eventually(|| engine.calls().len() == 2 && fx.pending() == 0);
+        h.stop();
+
+        assert_eq!(
+            fx.status(&shot),
+            (OcrStatus::Done, Some("text of o.png".to_owned()))
+        );
+        assert_eq!(
+            fx.index.get_shot(shot.id).unwrap().unwrap().hash,
+            Some(vec![2; 32])
         );
     }
 

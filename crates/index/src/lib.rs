@@ -260,6 +260,26 @@ impl Index {
         Ok(n > 0)
     }
 
+    /// [`Index::set_ocr`]와 같되, 행의 해시가 `hash`(읽기 시작 시점)와 같을 때만 기록합니다. 읽는 동안 파일이
+    /// 덮어써져 해시가 바뀌었으면 옛 내용의 결과이므로 버리고 `false`를 돌려줍니다(행은 대기로 남음).
+    /// `hash`가 `None`이면(해시를 모르는 옛 행) 비교하지 않고 기록합니다.
+    pub fn set_ocr_if_hash(
+        &self,
+        id: i64,
+        hash: Option<&[u8]>,
+        status: OcrStatus,
+        text: Option<&str>,
+    ) -> Result<bool> {
+        let n = self
+            .conn()
+            .prepare_cached(
+                "UPDATE shots SET ocr_status = ?2, ocr_text = ?3
+                 WHERE id = ?1 AND (?4 IS NULL OR hash IS ?4)",
+            )?
+            .execute(params![id, status, text, hash])?;
+        Ok(n > 0)
+    }
+
     /// 마지막 사용 시각(unix ms)을 기록합니다. 행이 있으면 `true`.
     pub fn mark_used(&self, id: i64, ts_ms: i64) -> Result<bool> {
         let n = self
