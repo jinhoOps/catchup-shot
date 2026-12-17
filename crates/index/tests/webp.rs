@@ -49,7 +49,7 @@ impl Db {
 
     fn candidates(&self) -> Vec<String> {
         self.index
-            .webp_candidates(NOW, CUTOFF, &self.folders(), 100)
+            .webp_candidates(NOW, CUTOFF, &self.folders(), 100, false)
             .unwrap()
             .iter()
             .map(|s| s.path.file_name().unwrap().to_string_lossy().into_owned())
@@ -88,7 +88,7 @@ fn candidates_are_old_unused_ocr_finished_pngs_oldest_first() {
     );
     assert_eq!(
         db.index
-            .webp_candidates(NOW, CUTOFF, &db.folders(), 2)
+            .webp_candidates(NOW, CUTOFF, &db.folders(), 2, false)
             .unwrap()
             .len(),
         2,
@@ -134,18 +134,18 @@ fn retry_at_blocks_only_until_then() {
     assert!(db.candidates().is_empty());
     assert_eq!(
         db.index
-            .next_webp_candidate_at(NOW, HOUR, &db.folders())
+            .next_webp_candidate_at(NOW, HOUR, &db.folders(), false)
             .unwrap(),
         Some(NOW + 500)
     );
     let later = db
         .index
-        .webp_candidates(NOW + 499, CUTOFF, &db.folders(), 10)
+        .webp_candidates(NOW + 499, CUTOFF, &db.folders(), 10, false)
         .unwrap();
     assert!(later.is_empty(), "blocked until retry_at");
     let later = db
         .index
-        .webp_candidates(NOW + 500, CUTOFF, &db.folders(), 10)
+        .webp_candidates(NOW + 500, CUTOFF, &db.folders(), 10, false)
         .unwrap();
     assert_eq!(later.len(), 1);
     // 다시 시도할 장은 대기 수에 들어갑니다.
@@ -157,7 +157,7 @@ fn next_candidate_time_follows_age_and_use() {
     let db = Db::new();
     assert_eq!(
         db.index
-            .next_webp_candidate_at(NOW, HOUR, &db.folders())
+            .next_webp_candidate_at(NOW, HOUR, &db.folders(), false)
             .unwrap(),
         None
     );
@@ -165,7 +165,7 @@ fn next_candidate_time_follows_age_and_use() {
     db.png("b.png", NOW - 50);
     assert_eq!(
         db.index
-            .next_webp_candidate_at(NOW, HOUR, &db.folders())
+            .next_webp_candidate_at(NOW, HOUR, &db.folders(), false)
             .unwrap(),
         Some(NOW - 100 + HOUR)
     );
@@ -173,7 +173,7 @@ fn next_candidate_time_follows_age_and_use() {
     db.index.mark_used(a.id, NOW - 10).unwrap();
     assert_eq!(
         db.index
-            .next_webp_candidate_at(NOW, HOUR, &db.folders())
+            .next_webp_candidate_at(NOW, HOUR, &db.folders(), false)
             .unwrap(),
         Some(NOW - 50 + HOUR)
     );
@@ -181,7 +181,7 @@ fn next_candidate_time_follows_age_and_use() {
     db.add("c.png", NOW - 90, "png", OcrStatus::Pending);
     assert_eq!(
         db.index
-            .next_webp_candidate_at(NOW, HOUR, &db.folders())
+            .next_webp_candidate_at(NOW, HOUR, &db.folders(), false)
             .unwrap(),
         Some(NOW - 50 + HOUR)
     );
@@ -189,7 +189,7 @@ fn next_candidate_time_follows_age_and_use() {
     db.png("old.png", 1);
     assert_eq!(
         db.index
-            .next_webp_candidate_at(NOW, HOUR, &db.folders())
+            .next_webp_candidate_at(NOW, HOUR, &db.folders(), false)
             .unwrap(),
         Some(NOW - 50 + HOUR)
     );
@@ -372,7 +372,7 @@ fn only_currently_watched_folders_are_candidates() {
     assert_eq!(db.candidates(), vec!["watched.png"]);
     assert!(
         db.index
-            .webp_candidates(NOW, CUTOFF, &[], 10)
+            .webp_candidates(NOW, CUTOFF, &[], 10, false)
             .unwrap()
             .is_empty()
     );
@@ -386,7 +386,7 @@ fn only_currently_watched_folders_are_candidates() {
     db.index.set_ocr(young.id, OcrStatus::Done, None).unwrap();
     assert_eq!(
         db.index
-            .next_webp_candidate_at(NOW, HOUR, &db.folders())
+            .next_webp_candidate_at(NOW, HOUR, &db.folders(), false)
             .unwrap(),
         None
     );
@@ -442,4 +442,26 @@ fn batch_candidates_ignore_age_and_retry_backoff_but_respect_ocr_flag() {
         .map(|s| s.path.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
     assert_eq!(all, vec!["transient.png", "pending.png", "recent.png"]);
+}
+
+#[test]
+fn pending_ocr_counts_as_candidate_only_when_ocr_is_off() {
+    let db = Db::new();
+    db.add("pending.png", 1, "png", OcrStatus::Pending);
+    // OCR이 켜져 있으면 읽기가 끝날 때까지 기다립니다.
+    assert!(db.candidates().is_empty());
+    // OCR이 꺼져 있으면 영영 끝나지 않으므로 기다리지 않습니다.
+    let off = db
+        .index
+        .webp_candidates(NOW, CUTOFF, &db.folders(), 10, true)
+        .unwrap();
+    assert_eq!(off.len(), 1);
+    // 아직 한 시간이 안 된 장은 다음 후보 시각에 잡힙니다.
+    db.add("young.png", NOW - 100, "png", OcrStatus::Pending);
+    assert_eq!(
+        db.index
+            .next_webp_candidate_at(NOW, HOUR, &db.folders(), true)
+            .unwrap(),
+        Some(NOW - 100 + HOUR)
+    );
 }

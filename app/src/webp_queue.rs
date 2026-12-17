@@ -504,6 +504,8 @@ struct BatchRequest {
 
 struct State {
     enabled: bool,
+    /// OCR 기능이 꺼져 있음. OCR 대기 장도 후보로 봅니다(OCR이 끝내 주지 않으므로).
+    ocr_disabled: bool,
     policy: PowerPolicy,
     stopped: bool,
     /// 깨움이 왔음. 후보를 다시 봅니다.
@@ -544,6 +546,14 @@ impl WebpHandle {
             tracing::info!(on, "WebP conversion setting changed");
         }
         st.enabled = on;
+        st.woken = true;
+        self.shared.cv.notify_all();
+    }
+
+    /// 설정의 OCR 기능이 켜지거나 꺼졌습니다. 꺼지면 OCR이 안 끝난 장도 변환 대상이 됩니다.
+    pub fn set_ocr_enabled(&self, on: bool) {
+        let mut st = self.shared.lock();
+        st.ocr_disabled = !on;
         st.woken = true;
         self.shared.cv.notify_all();
     }
@@ -605,6 +615,8 @@ impl WebpHandle {
 /// 워커 설정.
 pub struct Options {
     pub enabled: bool,
+    /// 설정에서 OCR 기능이 꺼져 있는지.
+    pub ocr_disabled: bool,
     pub policy: PowerPolicy,
     pub min_age: Duration,
     pub pause_between: Duration,
@@ -648,6 +660,7 @@ pub fn spawn(converter: Converter, options: Options) -> anyhow::Result<WebpHandl
         original_policy: converter.original_policy.clone(),
         state: Mutex::new(State {
             enabled: options.enabled,
+            ocr_disabled: options.ocr_disabled,
             policy: options.policy,
             stopped: false,
             woken: true,
@@ -720,6 +733,7 @@ fn run(shared: &Shared, converter: &Converter, options: &Options) {
         if st.stopped {
             break;
         }
+        let include_pending_ocr = st.ocr_disabled;
         if let Some(req) = st.batch.take() {
             st.batch_running = true;
             st.woken = false;
@@ -744,7 +758,13 @@ fn run(shared: &Shared, converter: &Converter, options: &Options) {
         let folders = converter.gate.watched_folders();
         let picked = converter
             .index
-            .webp_candidates(now, now.saturating_sub(min_age), &folders, 1)
+            .webp_candidates(
+                now,
+                now.saturating_sub(min_age),
+                &folders,
+                1,
+                include_pending_ocr,
+            )
             .map(|mut v| v.pop());
         let mut wait: Option<Duration> = None;
         let mut sleep_until_woken = false;
@@ -759,10 +779,12 @@ fn run(shared: &Shared, converter: &Converter, options: &Options) {
                     }
                 }
             }
-            Ok(None) => match converter
-                .index
-                .next_webp_candidate_at(now, min_age, &folders)
-            {
+            Ok(None) => match converter.index.next_webp_candidate_at(
+                now,
+                min_age,
+                &folders,
+                include_pending_ocr,
+            ) {
                 Ok(Some(at)) => {
                     let ms = u64::try_from(at.saturating_sub(now_ms())).unwrap_or(0);
                     // 시계가 크게 바뀌어도 너무 오래 잠들지 않게 한 시간으로 자릅니다.

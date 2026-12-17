@@ -170,12 +170,15 @@
     tabButtons[target.id]?.focus();
   }
 
-  // 저장은 한 번에 하나씩 보내고, 각 저장은 바로 앞 저장 결과 위에 바뀐 값만 얹습니다.
+  // 저장은 한 번에 하나씩 보내고, 각 저장은 백엔드의 지금 설정 위에 바뀐 값만 얹습니다.
+  // 창을 연 뒤 다른 창(첫 실행 안내 등)이나 앱이 바꾼 값을 옛 사본으로 되돌리지 않도록,
+  // 저장할 때마다 백엔드에서 최신 설정을 다시 읽습니다.
   let saving: Promise<unknown> = Promise.resolve();
   function save(patch: Partial<Settings>): Promise<Settings> {
     const run = saving.then(async () => {
       if (!settings) throw t.loadFailed;
-      const saved = await setSettings({ ...$state.snapshot(settings), ...patch });
+      const latest = await getSettings().catch(() => $state.snapshot(settings));
+      const saved = await setSettings({ ...(latest as Settings), ...patch });
       settings = saved;
       return saved;
     });

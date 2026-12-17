@@ -183,6 +183,9 @@ pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Setting
     if webp_changed && let Some(webp) = app.try_state::<WebpHandle>() {
         webp.set_enabled(settings.webp_opt_in);
     }
+    if ocr_enabled_changed && let Some(webp) = app.try_state::<WebpHandle>() {
+        webp.set_ocr_enabled(settings.ocr_enabled);
+    }
     if webp_policy_changed && let Some(webp) = app.try_state::<WebpHandle>() {
         webp.set_original_policy(settings.webp_original_policy);
     }
