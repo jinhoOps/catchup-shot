@@ -181,6 +181,7 @@ export function installMock(params: URLSearchParams) {
         console.info("[mock] copy_text", text);
         return null;
       }
+      if (cmd === "get_index_progress") return null;
       if (cmd === "copy_shot_text") {
         console.info("[mock] copy_shot_text", args);
         return null;

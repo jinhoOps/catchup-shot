@@ -1,8 +1,11 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import type { HotkeyErrors, OcrLine, Page, Settings, ShotDto, WatchFolder, WebpStats } from "./types";
+import type { HotkeyErrors, IndexProgress, OcrLine, Page, Settings, ShotDto, WatchFolder, WebpStats } from "./types";
 
 export const listShots = (cursor: number | null, limit: number) =>
   invoke<Page<ShotDto>>("list_shots", { cursor, limit });
+
+/** 진행 중인 OCR 진행률(읽는 중이 아니면 null). 창을 새로 만들었을 때 첫 표시용. */
+export const getIndexProgress = () => invoke<IndexProgress | null>("get_index_progress");
 
 export const hideGallery = () => invoke<void>("hide_gallery");
 

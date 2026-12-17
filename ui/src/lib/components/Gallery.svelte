@@ -6,6 +6,7 @@
     copyPng,
     copyShotFiles,
     copyShotText,
+    getIndexProgress,
     hideGallery,
     listShots,
     openEditor,
@@ -547,6 +548,19 @@
         finder.refresh();
       }),
     ];
+    // 숨긴 지 5분 뒤 destroy된 창을 다시 열면 다음 이벤트가 올 때까지 진행률이 비어 있으므로 지금 값을 받아 옵니다.
+    // 그사이 이벤트가 먼저 왔다면(progress가 이미 채워졌거나 끝났다면) 덮어쓰지 않습니다.
+    let progressEventSeen = false;
+    unlisten.push(
+      listen<IndexProgress>(EVENTS.indexProgress, () => {
+        progressEventSeen = true;
+      }),
+    );
+    getIndexProgress()
+      .then((p) => {
+        if (!progressEventSeen && p && p.done < p.total) progress = p;
+      })
+      .catch((err) => console.error(err));
     loadMore();
     focusSearch();
     // 갤러리는 숨겼다가 다시 보여 줍니다. 다시 열 때마다 검색창으로 돌아옵니다 (DESIGN.md §6-1 자동 포커스).

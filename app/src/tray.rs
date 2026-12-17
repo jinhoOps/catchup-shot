@@ -250,6 +250,8 @@ struct Model {
     new_active: bool,
     /// 트레이에 보여 줄 OCR 진행률. 회차가 충분히 클 때만 채웁니다.
     reading: Option<IndexProgress>,
+    /// 마지막으로 받은 OCR 진행률(문턱과 상관없이). 새로 만든 갤러리 창이 바로 보여 줍니다.
+    last_progress: Option<IndexProgress>,
     /// 전원 정책 때문에 멈췄고 읽을 스크린샷이 남았는지.
     resting: bool,
 }
@@ -314,6 +316,7 @@ impl Model {
     /// OCR 진행률을 반영합니다. 지금 그려야 하면 (세대, 바뀐 아이콘, 툴팁)을 돌려줍니다.
     /// 아이콘이 그대로면 `None`이라 툴팁만 바꿉니다.
     fn set_reading(&mut self, progress: IndexProgress) -> Option<Change> {
+        self.last_progress = Some(progress).filter(|p| p.done < p.total);
         let before = self.rest();
         let remaining = progress.total.saturating_sub(progress.done);
         self.reading = if remaining == 0 {
@@ -436,6 +439,11 @@ pub fn used(app: &AppHandle, id: i64) {
     };
     state.changed.notify_all();
     paint(app, generation, Some(look), Some(tooltip));
+}
+
+/// 마지막으로 알린 OCR 진행률. 읽는 중이 아니면 `None`.
+pub fn last_progress(app: &AppHandle) -> Option<IndexProgress> {
+    app.try_state::<TrayState>()?.lock().last_progress
 }
 
 /// OCR 진행률(`index:progress`)을 트레이에 반영합니다. 새 스크린샷 상태 중이면 기억만 해 두고,
@@ -806,6 +814,15 @@ mod tests {
         assert!(m.used(11).is_some(), "마지막 새 장을 쓰면 확인");
         assert_eq!(m.pending, 0);
         assert!(!m.new_active);
+    }
+
+    #[test]
+    fn last_progress_tracks_regardless_of_threshold_and_clears_when_done() {
+        let mut m = Model::default();
+        m.set_reading(IndexProgress { done: 1, total: 3 });
+        assert_eq!(m.last_progress, Some(IndexProgress { done: 1, total: 3 }));
+        m.set_reading(IndexProgress { done: 3, total: 3 });
+        assert_eq!(m.last_progress, None);
     }
 
     fn p(done: u32, total: u32) -> IndexProgress {

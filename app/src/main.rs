@@ -85,6 +85,7 @@ fn main() {
             commands::get_app_version,
             commands::get_webp_stats,
             commands::get_ocr_stats,
+            commands::get_index_progress,
             commands::check_update,
             commands::get_pending_update,
             commands::install_update
