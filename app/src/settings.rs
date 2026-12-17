@@ -17,6 +17,7 @@ use tauri::{AppHandle, Manager};
 use crate::clipboard_capture::ClipboardCapture;
 use crate::hotkey::HotkeyManager;
 use crate::ocr_queue::OcrHandle;
+use crate::organize_queue::{OrganizeConfig, OrganizeHandle};
 use crate::pipeline::{PipelineHandle, WatchConfig};
 use crate::scheduler::Scheduler;
 use crate::storage::{self, Storage};
@@ -47,6 +48,20 @@ pub fn watch_config(settings: &Settings) -> WatchConfig {
         watch_subfolders: settings.watch_subfolders || settings.organize_by_date,
         organize_by_date: settings.organize_by_date,
         date_folder_format: settings.date_folder_format.clone(),
+    }
+}
+
+/// 지연 정리 워커용 설정.
+pub fn organize_config(
+    config: &WatchConfig,
+    folders: &[PathBuf],
+    implicit: Option<&Path>,
+) -> OrganizeConfig {
+    OrganizeConfig {
+        enabled: config.organize_by_date,
+        user_folders: folders.to_vec(),
+        implicit_folder: implicit.map(Path::to_path_buf),
+        date_folder_format: config.date_folder_format.clone(),
     }
 }
 
@@ -176,8 +191,12 @@ pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Setting
     if pipeline_changed {
         let folders = storage::watch_folders(app, &settings)?;
         let implicit = storage::implicit_watch_folder(app, &settings)?;
+        let config = watch_config(&settings);
+        if let Some(organize) = app.try_state::<OrganizeHandle>() {
+            organize.set_config(organize_config(&config, &folders, implicit.as_deref()));
+        }
         app.state::<PipelineHandle>()
-            .reconfigure(folders, implicit, watch_config(&settings));
+            .reconfigure(folders, implicit, config);
     }
     if clipboard_changed && let Some(clip) = app.try_state::<ClipboardCapture>() {
         clip.set_enabled(settings.clipboard_capture);

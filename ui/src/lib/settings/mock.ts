@@ -52,7 +52,7 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
     miniPopup: true,
     miniPopupThumbnail: params.get("mode") === "thumbnail" || params.get("thumbpopup") === "1",
     organizeByDate: false,
-    dateFolderFormat: "yyyy-MM-dd",
+    dateFolderFormat: "yyyy-MM",
     watchSubfolders: false,
     ocrEnabled: true,
     batterySaver: true,

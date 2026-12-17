@@ -11,6 +11,7 @@ mod logging;
 mod ocr_languages;
 mod ocr_queue;
 mod onboarding_window;
+mod organize_queue;
 mod organizer;
 mod pipeline;
 mod popup;
@@ -159,6 +160,14 @@ fn main() {
             app.manage(scheduler);
             app.manage(ocr.clone());
             let recent = std::sync::Arc::new(pipeline::RecentIngests::default());
+            let organize = organize_queue::spawn(
+                handle.clone(),
+                storage.index.clone(),
+                gate.clone(),
+                settings::organize_config(&watch_config, &folders, implicit_folder.as_deref()),
+                organize_queue::min_age_from_env(),
+            )?;
+            app.manage(organize);
             let pipeline = pipeline::spawn(
                 handle.clone(),
                 ocr,

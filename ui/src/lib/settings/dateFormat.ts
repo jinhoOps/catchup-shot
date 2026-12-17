@@ -1,6 +1,6 @@
 // 날짜 폴더 형식 검증과 미리보기. Rust `catchup_core::date_folder`와 같은 규칙을 따릅니다.
 
-export const DEFAULT_DATE_FOLDER_FORMAT = "yyyy-MM-dd";
+export const DEFAULT_DATE_FOLDER_FORMAT = "yyyy-MM";
 
 const MAX_FORMAT_CHARS = 64;
 const FORBIDDEN_RE = /[<>:"|?*\x00-\x1f]/; // eslint-disable-line no-control-regex

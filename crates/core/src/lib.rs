@@ -70,7 +70,7 @@ pub struct Settings {
     pub mini_popup_thumbnail: bool,
     /// 새 스크린샷을 날짜 하위 폴더로 자동 정리할지.
     pub organize_by_date: bool,
-    /// 날짜 폴더 정리 서식(예: `yyyy-MM-dd`).
+    /// 날짜 폴더 정리 서식(예: `yyyy-MM`).
     #[serde(default = "default_date_folder_format")]
     pub date_folder_format: String,
     /// 연결된 폴더의 하위 폴더까지 감시할지(날짜 정리를 켜면 함께 켜집니다).
@@ -507,7 +507,7 @@ mod tests {
         assert!(legacy.copy_webp_as_png);
         assert!(!legacy.mini_popup_thumbnail);
         assert!(!legacy.organize_by_date);
-        assert_eq!(legacy.date_folder_format, "yyyy-MM-dd");
+        assert_eq!(legacy.date_folder_format, "yyyy-MM");
         assert!(!legacy.watch_subfolders);
         assert!(legacy.ocr_enabled);
         assert!(legacy.ocr_throttle_on_battery);
