@@ -954,3 +954,28 @@ fn worker_converts_unread_shots_when_ocr_is_disabled() {
     eventually(|| fx.row(a.id).path.ends_with("o1.webp"));
     h.stop();
 }
+
+#[test]
+fn worker_converts_unread_shots_while_ocr_engine_is_unavailable() {
+    let fx = Fx::new();
+    let p = fx.pipeline();
+    let a = fx.shot(&p, "u1.png", 30);
+    fx.index.set_ocr(a.id, OcrStatus::Pending, None).unwrap();
+    let h = spawn(
+        fx.converter(),
+        Options {
+            enabled: true,
+            ocr_disabled: false,
+            policy: PowerPolicy::Normal,
+            min_age: Duration::ZERO,
+            pause_between: Duration::ZERO,
+        },
+    )
+    .unwrap();
+    thread::sleep(Duration::from_millis(150));
+    assert!(fx.row(a.id).path.ends_with("u1.png"), "engine ok: waits");
+
+    h.set_ocr_unavailable(true);
+    eventually(|| fx.row(a.id).path.ends_with("u1.webp"));
+    h.stop();
+}

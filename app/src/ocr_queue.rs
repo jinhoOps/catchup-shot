@@ -47,6 +47,8 @@ pub trait OcrSink: Send + Sync {
     fn resting(&self, resting: bool);
     /// 회차가 끝났습니다. OCR이 끝난 장이 생겼으니 WebP 변환기를 깨웁니다.
     fn run_finished(&self) {}
+    /// 엔진을 쓸 수 있는지가 바뀌었습니다. 쓸 수 없으면 OCR 대기 장이 끝나지 않으므로 WebP 변환기가 알아야 합니다.
+    fn engine_unavailable(&self, _unavailable: bool) {}
 }
 
 struct TauriSink(AppHandle);
@@ -64,6 +66,12 @@ impl OcrSink for TauriSink {
     fn run_finished(&self) {
         if let Some(webp) = self.0.try_state::<crate::webp_queue::WebpHandle>() {
             webp.wake();
+        }
+    }
+
+    fn engine_unavailable(&self, unavailable: bool) {
+        if let Some(webp) = self.0.try_state::<crate::webp_queue::WebpHandle>() {
+            webp.set_ocr_unavailable(unavailable);
         }
     }
 }
@@ -210,6 +218,7 @@ impl Shared {
             Outcome::EngineGone => {
                 tracing::info!("OCR engine became unavailable; leaving the rest pending");
                 st.engine = Engine::Gone;
+                self.sink.engine_unavailable(true);
                 self.cv.notify_all();
                 false
             }
@@ -417,6 +426,7 @@ fn spawn_workers(shared: Arc<Shared>) -> anyhow::Result<()> {
                     log_unavailable(&err);
                     let mut st = shared.lock();
                     st.engine = Engine::Gone;
+                    shared.sink.engine_unavailable(true);
                     shared.settle(&mut st);
                     return;
                 }
@@ -425,6 +435,7 @@ fn spawn_workers(shared: Arc<Shared>) -> anyhow::Result<()> {
             {
                 let mut st = shared.lock();
                 st.engine = Engine::Ready;
+                shared.sink.engine_unavailable(false);
                 if st.engine_gen == start_gen {
                     st.slot = Some(engine);
                 }
@@ -767,6 +778,7 @@ mod tests {
         progress: Arc<Mutex<Vec<IndexProgress>>>,
         resting: Arc<Mutex<Vec<bool>>>,
         finished_runs: Arc<AtomicUsize>,
+        unavailable: Arc<Mutex<Vec<bool>>>,
     }
 
     impl OcrSink for Recorder {
@@ -778,6 +790,9 @@ mod tests {
         }
         fn run_finished(&self) {
             self.finished_runs.fetch_add(1, Ordering::SeqCst);
+        }
+        fn engine_unavailable(&self, unavailable: bool) {
+            self.unavailable.lock().unwrap().push(unavailable);
         }
     }
 
@@ -970,6 +985,22 @@ mod tests {
     }
 
     #[test]
+    fn engine_gone_mid_run_reports_unavailable() {
+        let fx = Fixture::new();
+        fx.add("a.png", 2);
+        fx.add("b.png", 1);
+        let engine = FakeEngine {
+            gone_after: Some(1),
+            ..FakeEngine::default()
+        };
+        let rec = Recorder::default();
+        fx.spawn_one(&engine, &rec);
+        eventually(|| rec.unavailable.lock().unwrap().contains(&true));
+        // 처음엔 살아 있다가(false) 도중에 사라집니다(true).
+        assert_eq!(rec.unavailable.lock().unwrap().first(), Some(&false));
+    }
+
+    #[test]
     fn missing_or_broken_file_is_failed_and_the_run_goes_on() {
         let fx = Fixture::new();
         let ok = fx.add("ok.png", 1);
@@ -1062,6 +1093,8 @@ mod tests {
         assert!(rec.events().is_empty());
         // 엔진이 없으면 "쉬는 중"이 아닙니다(쉬어도 읽을 수 없으니까).
         assert!(rec.resting().is_empty());
+        // WebP 변환기가 OCR 대기 장을 기다리지 않도록 엔진 없음을 알립니다.
+        eventually(|| rec.unavailable.lock().unwrap().contains(&true));
     }
 
     #[test]
