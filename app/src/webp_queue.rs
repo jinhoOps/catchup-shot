@@ -779,10 +779,12 @@ fn run(shared: &Shared, converter: &Converter, options: &Options) {
                     }
                 }
             }
-            Ok(None) => match converter
-                .index
-                .next_webp_candidate_at(now, min_age, &folders, include_pending_ocr)
-            {
+            Ok(None) => match converter.index.next_webp_candidate_at(
+                now,
+                min_age,
+                &folders,
+                include_pending_ocr,
+            ) {
                 Ok(Some(at)) => {
                     let ms = u64::try_from(at.saturating_sub(now_ms())).unwrap_or(0);
                     // 시계가 크게 바뀌어도 너무 오래 잠들지 않게 한 시간으로 자릅니다.
