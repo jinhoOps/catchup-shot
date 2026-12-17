@@ -6,8 +6,9 @@ use std::sync::{Arc, mpsc};
 use anyhow::Context;
 use catchup_core::{
     HotkeyErrorsDto, OcrInstallProgress, OcrLanguageDto, OcrLineDto, OcrStatsDto, OcrWordDto,
-    OrganizeResultDto, OrganizeStatsDto, Page, Settings, ShotDto, ShotRemoved, UpdateInfoDto,
-    WatchFolderDto, WebpBatchResultDto, WebpStatsDto, events, normalize_path, same_path,
+    OrganizeResultDto, OrganizeStatsDto, Page, Settings, ShotDto, ShotRemoved, SystemCheckDto,
+    UpdateInfoDto, WatchFolderDto, WebpBatchResultDto, WebpStatsDto, events, normalize_path,
+    same_path,
 };
 use catchup_index::{ConversionStage, Cursor, Index, Shot};
 use catchup_platform_win::drag::DragOutcome;
@@ -966,6 +967,25 @@ pub async fn open_url(url: String) -> Result<(), String> {
         .await
         .map_err(|e| readable(e.into()))?
         .map_err(|e| readable(anyhow::Error::new(e).context("링크를 열지 못했어요")))
+}
+
+/// Windows 시스템 옵션 점검(PrtSc 캡처 도구, 알림). 읽기 전용이고 못 읽으면 `unknown`입니다.
+#[tauri::command]
+pub async fn get_system_checks() -> Result<SystemCheckDto, String> {
+    tauri::async_runtime::spawn_blocking(catchup_platform_win::system_check::run)
+        .await
+        .map_err(|e| readable(e.into()))
+}
+
+/// 허용 목록에 있는 `ms-settings:` 화면 하나를 Windows 설정 앱에서 엽니다.
+#[tauri::command]
+pub async fn open_system_settings(page: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        catchup_platform_win::system_check::open_settings(&page)
+    })
+    .await
+    .map_err(|e| readable(e.into()))?
+    .map_err(|e| readable(anyhow::Error::new(e).context("Windows 설정을 열지 못했어요")))
 }
 
 /// 설정 창 고급 섹션에 보여 줄 OCR 언어 설치 여부.

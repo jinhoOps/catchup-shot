@@ -65,6 +65,8 @@ fn main() {
             commands::reveal_edited,
             commands::reveal_edited_path,
             commands::open_url,
+            commands::get_system_checks,
+            commands::open_system_settings,
             commands::get_settings,
             commands::set_settings,
             commands::get_hotkey_errors,

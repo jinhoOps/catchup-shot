@@ -33,6 +33,7 @@
   import FolderList from "./lib/settings/FolderList.svelte";
   import { errorText, folderDisplayName, withFolder, withoutFolder } from "./lib/settings/folders";
   import HotkeyRow from "./lib/settings/HotkeyRow.svelte";
+  import SystemChecks from "./lib/settings/SystemChecks.svelte";
   import OcrLanguagesSection from "./lib/settings/OcrLanguagesSection.svelte";
   import Section, { type SectionMessage } from "./lib/settings/Section.svelte";
   import ToggleRow from "./lib/settings/ToggleRow.svelte";
@@ -796,6 +797,10 @@
           disabled={settings === null || trayIconBusy}
           onchange={setTrayIconVisible}
         />
+      </Section>
+
+      <Section id="system-check" title={t.systemCheckTitle}>
+        <SystemChecks />
       </Section>
 
       <div class="flex flex-col gap-[8px]">
