@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 /// 기본 날짜 폴더 형식 (`2026-12-08`).
-pub const DEFAULT_DATE_FOLDER_FORMAT: &str = "yyyy-MM-dd";
+pub const DEFAULT_DATE_FOLDER_FORMAT: &str = "yyyy-MM";
 
 const MAX_FORMAT_CHARS: usize = 64;
 
