@@ -528,7 +528,7 @@ fn drag_path(drag_dir: &Path, shot: &Shot, copy_webp_as_png: bool) -> anyhow::Re
     Ok(png)
 }
 
-/// 사용 시각을 남기고(새 항목 배지가 사라짐) UI와 트레이에 알립니다. 실패해도 사용자 동작은 성공으로 둡니다.
+/// 사용 시각을 남기고(그 장의 새 항목 배지가 사라지고, 알림 대상 새 장을 모두 쓰면 트레이 알림도 해제) UI와 트레이에 알립니다. 실패해도 사용자 동작은 성공으로 둡니다.
 fn mark_used(app: &AppHandle, index: &Index, id: i64) {
     let result = index
         .mark_used(id, now_ms())
@@ -540,7 +540,7 @@ fn mark_used(app: &AppHandle, index: &Index, id: i64) {
         Ok(None) => {}
         Err(err) => tracing::warn!(%err, "failed to mark shot used"),
     }
-    tray::acknowledge(app);
+    tray::used(app, id);
 }
 
 #[cfg(windows)]
