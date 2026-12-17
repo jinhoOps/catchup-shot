@@ -308,13 +308,13 @@ fn trash_failure_removes_only_our_webp_and_retries_later() {
     assert!(retry_at >= now + duration_ms(RETRY_BASE) - 5_000);
     assert!(
         fx.index
-            .webp_candidates(now, now, &fx.gate.watched_folders(), 10)
+            .webp_candidates(now, now, &fx.gate.watched_folders(), 10, false)
             .unwrap()
             .is_empty()
     );
     assert_eq!(
         fx.index
-            .webp_candidates(retry_at, retry_at, &fx.gate.watched_folders(), 10)
+            .webp_candidates(retry_at, retry_at, &fx.gate.watched_folders(), 10, false)
             .unwrap()
             .len(),
         1
@@ -374,7 +374,7 @@ fn reverification_mismatch_keeps_the_original_and_never_retries() {
     let now = now_ms() + 10 * duration_ms(RETRY_MAX);
     assert!(
         fx.index
-            .webp_candidates(now, now, &fx.gate.watched_folders(), 10)
+            .webp_candidates(now, now, &fx.gate.watched_folders(), 10, false)
             .unwrap()
             .is_empty()
     );
@@ -411,7 +411,7 @@ fn existing_webp_is_never_touched_and_the_skip_is_remembered() {
     let now = now_ms() + 10 * duration_ms(RETRY_MAX);
     assert!(
         fx.index
-            .webp_candidates(now, now, &fx.gate.watched_folders(), 10)
+            .webp_candidates(now, now, &fx.gate.watched_folders(), 10, false)
             .unwrap()
             .is_empty()
     );
@@ -720,6 +720,7 @@ fn spawn_worker(fx: &Fx, enabled: bool, policy: PowerPolicy, min_age: Duration) 
         fx.converter(),
         Options {
             enabled,
+            ocr_disabled: false,
             policy,
             min_age,
             pause_between: Duration::ZERO,
@@ -915,6 +916,7 @@ fn original_policy_delete_permanently_deletes_without_bin_and_batch_converts_you
         conv,
         Options {
             enabled: false,
+            ocr_disabled: false,
             policy: PowerPolicy::Paused,
             min_age: Duration::from_secs(3600),
             pause_between: Duration::ZERO,
@@ -932,4 +934,30 @@ fn original_policy_delete_permanently_deletes_without_bin_and_batch_converts_you
     assert!(fx.row(a.id).path.ends_with("young_batch.webp"));
     assert!(!fx.shots.join("young_batch.png").exists());
     assert!(!fx.bin.holds("young_batch.png"));
+}
+
+#[test]
+fn worker_converts_unread_shots_when_ocr_is_disabled() {
+    let fx = Fx::new();
+    let p = fx.pipeline();
+    let a = fx.shot(&p, "o1.png", 30);
+    // OCR을 끈 설정에서는 읽기 대기 상태로 영영 남습니다.
+    fx.index.set_ocr(a.id, OcrStatus::Pending, None).unwrap();
+    let h = spawn(
+        fx.converter(),
+        Options {
+            enabled: true,
+            ocr_disabled: false,
+            policy: PowerPolicy::Normal,
+            min_age: Duration::ZERO,
+            pause_between: Duration::ZERO,
+        },
+    )
+    .unwrap();
+    thread::sleep(Duration::from_millis(150));
+    assert!(fx.row(a.id).path.ends_with("o1.png"), "OCR on: waits");
+
+    h.set_ocr_enabled(false);
+    eventually(|| fx.row(a.id).path.ends_with("o1.webp"));
+    h.stop();
 }

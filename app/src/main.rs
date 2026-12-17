@@ -146,6 +146,7 @@ fn main() {
                 converter,
                 webp_queue::Options {
                     enabled: webp_opt_in,
+                    ocr_disabled: !ocr_enabled,
                     policy: scheduler.policy(),
                     min_age: webp_queue::min_age_from_env(),
                     pause_between: webp_queue::PAUSE_BETWEEN,

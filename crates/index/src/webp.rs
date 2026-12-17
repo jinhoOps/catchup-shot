@@ -114,6 +114,15 @@ fn png_file(folders_param: &str) -> String {
     )
 }
 
+/// OCR이 끝난 장만 고르는 조건. `include_pending_ocr`면 OCR 상태를 따지지 않습니다.
+fn ocr_filter(include_pending_ocr: bool) -> &'static str {
+    if include_pending_ocr {
+        ""
+    } else {
+        " AND ocr_status IN (1, 2)"
+    }
+}
+
 /// 폴더 id 목록을 `json_each`에 넘길 JSON 배열로.
 fn folder_list(folders: &[i64]) -> String {
     let ids: Vec<String> = folders.iter().map(i64::to_string).collect();
@@ -286,20 +295,24 @@ impl Index {
     ///
     /// `folders`(지금 감시 중인 폴더 id)에 있는 파일 PNG이고, OCR이 끝났고(완료 또는 실패), `cutoff_ms`(보통 지금 − 1시간) 전에
     /// 만들어졌고 그 뒤로 쓰지(끌기·복사) 않았으며, 막는 기록이 없는 장입니다.
+    ///
+    /// `include_pending_ocr`는 OCR 기능이 꺼져 있을 때 켭니다. 꺼진 OCR은 대기 장을 영영 끝내지 않으므로
+    /// 기다리면 자동 변환이 영원히 돌지 않습니다.
     pub fn webp_candidates(
         &self,
         now_ms: i64,
         cutoff_ms: i64,
         folders: &[i64],
         limit: u32,
+        include_pending_ocr: bool,
     ) -> Result<Vec<Shot>> {
         let blocked = blocked_by_journal("?1", false);
         let png = png_file("?4");
+        let ocr_filter = ocr_filter(include_pending_ocr);
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(&format!(
             "SELECT {SHOT_COLUMNS} FROM shots
-             WHERE {png}
-               AND ocr_status IN (1, 2)
+             WHERE {png}{ocr_filter}
                AND created_at <= ?2 AND (used_at IS NULL OR used_at <= ?2)
                AND NOT {blocked}
              ORDER BY created_at ASC, id ASC
@@ -322,11 +335,7 @@ impl Index {
     ) -> Result<Vec<Shot>> {
         let blocked = blocked_by_journal("NULL", true);
         let png = png_file("?2");
-        let ocr_filter = if include_pending_ocr {
-            ""
-        } else {
-            " AND ocr_status IN (1, 2)"
-        };
+        let ocr_filter = ocr_filter(include_pending_ocr);
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(&format!(
             "SELECT {SHOT_COLUMNS} FROM shots
@@ -348,14 +357,16 @@ impl Index {
         now_ms: i64,
         min_age_ms: i64,
         folders: &[i64],
+        include_pending_ocr: bool,
     ) -> Result<Option<i64>> {
         let blocked = blocked_by_journal("?1", false);
         let png = png_file("?3");
+        let ocr_filter = ocr_filter(include_pending_ocr);
         let conn = self.conn();
         let aging: Option<i64> = conn
             .prepare_cached(&format!(
                 "SELECT MIN(MAX(created_at, COALESCE(used_at, created_at)) + ?2) FROM shots
-                 WHERE {png} AND ocr_status IN (1, 2)
+                 WHERE {png}{ocr_filter}
                    AND MAX(created_at, COALESCE(used_at, created_at)) + ?2 > ?1
                    AND NOT {blocked}"
             ))?
