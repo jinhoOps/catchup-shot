@@ -10,7 +10,8 @@ export interface HighlighterNib {
 }
 
 const MAX_MASK_DIM = 4096;
-const HIGHLIGHTER_ALPHA = 0.38;
+// 곱하기 합성이라 글씨를 덮지 않으므로 바탕색은 또렷하게 보이도록 조금 진하게 칠합니다.
+const HIGHLIGHTER_ALPHA = 0.6;
 
 let highlighterMaskCanvas: HTMLCanvasElement | null = null;
 
@@ -245,6 +246,8 @@ export function drawHighlighterStroke(
   }
 
   ctx.save();
+  // 실제 형광펜처럼 곱하기로 섞습니다. 밝은 바탕만 물들고 어두운 글씨는 거의 그대로 남아 읽기 쉽습니다.
+  ctx.globalCompositeOperation = "multiply";
   ctx.globalAlpha = HIGHLIGHTER_ALPHA;
   ctx.drawImage(highlighterMaskCanvas, 0, 0, maskPxW, maskPxH, sx, sy, sw, sh);
   ctx.restore();
