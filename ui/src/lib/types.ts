@@ -56,6 +56,20 @@ export interface HotkeyErrors {
   pasteLatest: string | null;
 }
 
+/** Windows 설정 하나의 점검 결과. `on`/`off`는 그 Windows 설정의 켜짐 여부입니다. */
+export type SystemCheckState = "on" | "off" | "unknown";
+
+/** Windows 시스템 옵션 점검(`get_system_checks`). */
+export interface SystemChecks {
+  /** "PrtSc 키로 캡처 도구 열기". 켜져 있으면 PrtSc 한 번에 캡처 도구가 뜹니다. */
+  printScreenSnipping: SystemCheckState;
+  /** Windows 전역 알림. */
+  notifications: SystemCheckState;
+}
+
+/** `open_system_settings`가 여는 Windows 설정 화면(허용 목록). */
+export type SystemSettingsPage = "ms-settings:easeofaccess-keyboard" | "ms-settings:notifications";
+
 /** 폴더 루트에 정리되지 않고 남은 스크린샷 수(`get_organize_stats`). */
 export interface OrganizeStats {
   unorganized: number;

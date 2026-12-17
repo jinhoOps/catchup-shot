@@ -267,6 +267,29 @@ pub struct HotkeyErrorsDto {
     pub paste_latest: Option<String>,
 }
 
+/// Windows 설정 하나의 점검 결과. 못 읽으면 `Unknown`이고 UI는 막지 않습니다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SystemCheckState {
+    /// 그 Windows 설정이 켜져 있음.
+    On,
+    /// 그 Windows 설정이 꺼져 있음.
+    Off,
+    /// 읽지 못했거나 이 OS에서는 점검하지 않음.
+    #[default]
+    Unknown,
+}
+
+/// Windows 시스템 옵션 점검 결과(`get_system_checks`). 각 값은 "그 Windows 설정이 켜져 있는가"입니다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemCheckDto {
+    /// "PrtSc 키로 캡처 도구 열기". 켜져 있으면 PrtSc 한 번에 캡처 도구가 뜹니다.
+    pub print_screen_snipping: SystemCheckState,
+    /// Windows 전역 알림(토스트). 꺼져 있으면 새 스크린샷 알림이 보이지 않습니다.
+    pub notifications: SystemCheckState,
+}
+
 /// 폴더 루트에 정리되지 않고 남은 스크린샷 수(`get_organize_stats`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -521,6 +544,16 @@ mod tests {
         assert_eq!(
             hk,
             serde_json::json!({ "gallery": "err", "pasteLatest": null })
+        );
+
+        let sys = serde_json::to_value(SystemCheckDto {
+            print_screen_snipping: SystemCheckState::On,
+            notifications: SystemCheckState::Unknown,
+        })
+        .unwrap();
+        assert_eq!(
+            sys,
+            serde_json::json!({ "printScreenSnipping": "on", "notifications": "unknown" })
         );
 
         let org = serde_json::to_value(OrganizeStatsDto { unorganized: 4 }).unwrap();

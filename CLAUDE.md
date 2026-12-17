@@ -170,6 +170,8 @@ main에서 컴파일만 해서 데워 두고(의존성 변경 시·주 2회), �
 | `get_ocr_languages()` | `Vec<OcrLanguageDto { tag, installed, primary }>` |
 | `install_ocr_language(tag: String)` | `()` (`ko`, `en`, `ja`, `zh-Hans`, `zh-Hant`. UAC 한 번 + `ocr-install:progress` 이벤트, 취소하면 조용히 `Ok`. 성공하면 OCR 다시 읽기) |
 | `remove_ocr_language(tag: String)` | `()` (설치된 OCR 언어 팩 삭제. Windows 표시 언어(주 언어)와 마지막 남은 언어는 거부. UAC 한 번 + `ocr-install:progress` 이벤트, 취소하면 조용히 `Ok`. 성공하면 엔진을 다시 불러와 OCR 다시 읽기) |
+| `get_system_checks()` | `SystemCheckDto { printScreenSnipping, notifications }` (각 값 `"on"\|"off"\|"unknown"`, 읽기 전용 Windows 설정 점검. 못 읽으면 `unknown`) |
+| `open_system_settings(page: String)` | `()` (허용 목록의 `ms-settings:easeofaccess-keyboard`, `ms-settings:notifications`만 열고 그 외는 거부) |
 | `get_hotkey_errors()` | `HotkeyErrorsDto { gallery, pasteLatest }` (단축키별 등록 실패 문구) |
 | `set_hotkey_suspended(suspended: bool)` | `()` (설정 창에서 단축키를 녹화하는 동안 잠시 해제) |
 | `get_organize_stats()` | `OrganizeStatsDto { unorganized }` (정리되지 않고 폴더 맨 위에 남은 장 수) |

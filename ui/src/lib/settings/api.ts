@@ -1,6 +1,15 @@
 // 설정 창에서만 쓰는 IPC. 공용 커맨드는 ../api.ts에 있습니다.
 import { invoke } from "@tauri-apps/api/core";
-import type { OcrLanguage, OcrStats, OrganizeResult, OrganizeStats, UpdateInfo, WebpBatchResult } from "../types";
+import type {
+  OcrLanguage,
+  OcrStats,
+  OrganizeResult,
+  OrganizeStats,
+  SystemChecks,
+  SystemSettingsPage,
+  UpdateInfo,
+  WebpBatchResult,
+} from "../types";
 
 /** 앱 버전(Cargo 패키지 버전). 설정 창 맨 아래와 업데이트 줄에 표시합니다. */
 export const appVersion = () => invoke<string>("get_app_version");
@@ -34,3 +43,9 @@ export const organizeExistingShots = () => invoke<OrganizeResult>("organize_exis
 
 /** 이미 있는 PNG를 지금 한꺼번에 무손실 WebP로 바꿉니다. */
 export const convertExistingWebp = () => invoke<WebpBatchResult>("convert_existing_webp");
+
+/** Windows 시스템 옵션(PrtSc 캡처 도구, 알림)을 읽기 전용으로 점검합니다. */
+export const getSystemChecks = () => invoke<SystemChecks>("get_system_checks");
+
+/** Windows 설정 앱의 해당 화면을 엽니다(허용 목록의 주소만). */
+export const openSystemSettings = (page: SystemSettingsPage) => invoke<void>("open_system_settings", { page });

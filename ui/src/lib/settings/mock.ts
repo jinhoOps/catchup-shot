@@ -200,6 +200,14 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
       await sleep(60);
       return { ...ocrStats };
     },
+    get_system_checks: async () => {
+      await sleep(80);
+      return { printScreenSnipping: "on", notifications: "unknown" };
+    },
+    open_system_settings: async () => {
+      await sleep(40);
+      failIfAsked();
+    },
     get_organize_stats: async () => {
       await sleep(60);
       return { ...organizeStats };

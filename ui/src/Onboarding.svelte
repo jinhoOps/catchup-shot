@@ -8,10 +8,11 @@
   import { ko } from "./lib/i18n/ko";
   import { errorText } from "./lib/settings/folders";
   import { splitHotkey } from "./lib/settings/hotkey";
+  import SystemChecks from "./lib/settings/SystemChecks.svelte";
   import ToggleRow from "./lib/settings/ToggleRow.svelte";
   import type { Settings, WatchFolder } from "./lib/types";
 
-  const TOTAL_STEPS = 4;
+  const TOTAL_STEPS = 5;
   const REPO_URL = "https://github.com/jinhoOps/catchup-shot";
   const t = ko.onboarding;
 
@@ -178,6 +179,15 @@
       </div>
     {:else if step === 1}
       <div class="flex flex-1 flex-col">
+        <h1 class="m-0 text-[20px] leading-[1.35] font-bold">{t.systemTitle}</h1>
+        <p class="m-0 mt-[8px] text-[14px] leading-[1.55] text-text-muted">{t.systemBody}</p>
+
+        <div class="mt-[18px] min-h-0 overflow-y-auto rounded-[10px] border border-border bg-surface">
+          <SystemChecks />
+        </div>
+      </div>
+    {:else if step === 2}
+      <div class="flex flex-1 flex-col">
         <h1 class="m-0 text-[20px] leading-[1.35] font-bold">{t.featuresTitle}</h1>
         <p class="m-0 mt-[8px] text-[14px] leading-[1.55] text-text-muted">{t.featuresBody}</p>
 
@@ -201,7 +211,7 @@
           />
         </div>
       </div>
-    {:else if step === 2}
+    {:else if step === 3}
       <div class="flex flex-1 flex-col">
         <h1 class="m-0 text-[20px] leading-[1.35] font-bold">{t.usageTitle}</h1>
 
@@ -261,7 +271,7 @@
 
   <footer class="flex h-[58px] shrink-0 items-center justify-between border-t border-divider px-[20px]">
     <div class="flex items-center gap-[6px]" aria-label={t.stepProgress(step + 1, TOTAL_STEPS)}>
-      {#each [0, 1, 2, 3] as idx (idx)}
+      {#each [0, 1, 2, 3, 4] as idx (idx)}
         <span
           class={[
             "size-[7px] rounded-full transition-colors duration-100",

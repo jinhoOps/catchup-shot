@@ -24,6 +24,11 @@ pub fn open_url(url: &str) -> Result<()> {
     imp::open_url(url)
 }
 
+/// 이미 검증을 마친 셸 URI(`ms-settings:` 등)를 엽니다. 호출자가 허용 목록으로 걸러야 합니다.
+pub(crate) fn open_checked_uri(uri: &str) -> Result<()> {
+    imp::open_url(uri)
+}
+
 /// [`open_url`]이 받는 링크인지 확인합니다.
 fn check_https_url(url: &str) -> Result<()> {
     const SCHEME: &str = "https://";
