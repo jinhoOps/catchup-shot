@@ -35,7 +35,7 @@
   /** 상대 시간("방금 전")을 갱신하기 위한 현재 시각. */
   let now = $state(Date.now());
 
-  const src = $derived(shot?.thumbPath ? thumbUrl(shot.thumbPath) : null);
+  const src = $derived(shot?.thumbPath ? thumbUrl(shot.thumbPath, shot.contentRev) : null);
   const meta = $derived(
     shot
       ? [relativeTime(shot.createdAt, now), resolution(shot), ko.popup.dragHint].filter(Boolean).join(" · ")

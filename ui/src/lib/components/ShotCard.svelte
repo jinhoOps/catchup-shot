@@ -55,7 +55,7 @@
     oncontextmenu?: (id: number, e: MouseEvent) => void;
   } = $props();
 
-  const src = $derived(shot.thumbPath ? thumbUrl(shot.thumbPath) : null);
+  const src = $derived(shot.thumbPath ? thumbUrl(shot.thumbPath, shot.contentRev) : null);
   const time = $derived(query === null ? timeLabel(shot.createdAt) : dayTimeLabel(shot.createdAt));
   const size = $derived(resolution(shot));
   const segments = $derived(query !== null && shot.snippet ? highlight(shot.snippet, query) : []);

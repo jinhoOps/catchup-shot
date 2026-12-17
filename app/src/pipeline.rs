@@ -962,7 +962,14 @@ pub fn to_dto(shot: &Shot) -> ShotDto {
             .map(|p| p.to_string_lossy().into_owned()),
         used_at: shot.used_at,
         color_profile: shot.color_profile == Some(true),
+        content_rev: content_rev(shot.hash.as_deref()),
     }
+}
+
+/// 파일 해시 앞 8바이트로 만든 내용 판 값. 해시가 없으면 0.
+fn content_rev(hash: Option<&[u8]>) -> i64 {
+    hash.and_then(|h| h.first_chunk::<8>())
+        .map_or(0, |b| i64::from_le_bytes(*b))
 }
 
 fn modified_ms(path: &Path) -> Option<i64> {
@@ -1099,6 +1106,7 @@ mod tests {
         assert_eq!(after.id, before.id);
         assert_eq!((after.width, after.height), (Some(100), Some(80)));
         assert_ne!(after.hash, before.hash);
+        assert_ne!(to_dto(&after).content_rev, to_dto(&before).content_rev);
         assert_eq!(after.created_at, before.created_at);
         assert_eq!(after.ocr_status, catchup_index::OcrStatus::Pending);
         assert_eq!(after.ocr_text, None);

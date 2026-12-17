@@ -10,7 +10,8 @@ export const getIndexProgress = () => invoke<IndexProgress | null>("get_index_pr
 export const hideGallery = () => invoke<void>("hide_gallery");
 
 /** 썸네일 파일 경로를 asset 프로토콜 URL로 바꿉니다(scope는 썸네일 폴더로 제한됨). */
-export const thumbUrl = (path: string) => convertFileSrc(path);
+/** `rev`(ShotDto.contentRev)를 쿼리로 붙여, 같은 경로의 썸네일이 새로 만들어지면 WebView가 다시 읽게 합니다. */
+export const thumbUrl = (path: string, rev = 0) => `${convertFileSrc(path)}?v=${rev}`;
 
 /** 카드를 끌기 시작할 때(버튼이 눌린 채로) 호출합니다. 놓거나 취소하면 돌아옵니다. */
 export const startDrag = (id: number) => invoke<void>("start_drag", { id });
