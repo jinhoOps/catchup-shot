@@ -141,6 +141,9 @@ pub struct ShotDto {
     pub snippet: Option<String>,
     /// WebP로 옮기면 잃는 색 정보(ICC 프로필, HDR 등)가 있는 PNG. 카드에 색 프로필 표시를 답니다.
     pub color_profile: bool,
+    /// 내용이 바뀌면 달라지는 값(파일 해시 앞 8바이트, 해시를 모르면 0). 같은 경로를 덮어쓴 뒤
+    /// 썸네일 URL에 붙여 WebView 캐시를 피합니다.
+    pub content_rev: i64,
 }
 
 /// 새 항목으로 보는 기간. 이보다 오래된 스크린샷에는 배지를 달지 않습니다.
@@ -467,6 +470,7 @@ mod tests {
                 is_new: true,
                 snippet: None,
                 color_profile: true,
+                content_rev: 7,
             }],
             next_cursor: Some(1),
         };

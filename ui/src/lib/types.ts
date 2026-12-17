@@ -17,6 +17,8 @@ export interface ShotDto {
   snippet: string | null;
   /** WebP로 옮기면 잃는 색 정보(ICC 프로필, HDR 등)가 있는 PNG. 카드에 "ICC" 표시를 답니다. */
   colorProfile: boolean;
+  /** 내용이 바뀌면 달라지는 값. 같은 경로 썸네일을 덮어쓴 뒤 캐시를 피하는 쿼리로 씁니다. */
+  contentRev: number;
 }
 
 

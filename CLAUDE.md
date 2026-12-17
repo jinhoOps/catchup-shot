@@ -189,6 +189,7 @@ main에서 컴파일만 해서 데워 두고(의존성 변경 시·주 2회), �
 | `editor:open` | `EditorOpenPayload { id: i64 }` |
 | `index:progress` | `{ done: u32, total: u32 }` (OCR 진행률, 트레이·검색 결과 줄의 "글자 읽는 중") |
 
+- `ShotDto.contentRev`는 파일 해시에서 만든 값으로, 같은 경로의 썸네일을 덮어쓴 뒤 UI가 썸네일 URL 쿼리(`?v=`)에 붙여 WebView 캐시를 피합니다(asset 프로토콜은 쿼리를 무시하고 경로만 봅니다).
 - DTO는 `core`에 정의하고 `serde(rename_all = "camelCase")`를 붙입니다. TS 타입은 `ui/src/lib/types.ts`에 같은 모양으로 유지합니다.
 - asset 프로토콜 scope는 썸네일 폴더 하나로만 제한합니다.
 
