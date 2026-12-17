@@ -701,7 +701,7 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<div class="window-enter flex h-screen flex-col overflow-hidden rounded-[10px] border border-border bg-bg">
+<div class="window-enter flex h-screen flex-col overflow-hidden rounded-[8px] border border-border bg-bg">
   <header
     class="grid h-[58px] shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-[8px] border-b border-divider pr-[14px] pl-[18px]"
     data-tauri-drag-region
@@ -894,7 +894,7 @@
                 }
               }}
               class={[
-                "h-[30px] w-[240px] rounded-[7px] border bg-bg px-[10px] text-[13px] outline-none",
+                "h-[30px] w-[240px] rounded-[6px] border bg-bg px-[10px] text-[13px] outline-none",
                 dateFormatError ? "border-tomato" : "border-border focus:border-tomato",
               ]}
             />
@@ -918,7 +918,7 @@
             <button
               type="button"
               disabled={!dateFormatDirty || dateFormatError !== null || dateFormatBusy}
-              class="inline-flex h-[28px] items-center rounded-[7px] border border-border bg-bg px-[10px] text-[12px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border disabled:cursor-default disabled:opacity-40 motion-reduce:transition-none"
+              class="inline-flex h-[28px] items-center rounded-[6px] border border-border bg-bg px-[10px] text-[12px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border disabled:cursor-default disabled:opacity-40 motion-reduce:transition-none"
               onclick={() => void saveDateFormat()}
             >
               {t.dateFolderSave}
@@ -926,7 +926,7 @@
             <button
               type="button"
               disabled={!dateFormatDirty || dateFormatBusy}
-              class="inline-flex h-[28px] items-center rounded-[7px] border border-border bg-bg px-[10px] text-[12px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border disabled:cursor-default disabled:opacity-40 motion-reduce:transition-none"
+              class="inline-flex h-[28px] items-center rounded-[6px] border border-border bg-bg px-[10px] text-[12px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border disabled:cursor-default disabled:opacity-40 motion-reduce:transition-none"
               onclick={revertDateFormat}
             >
               {t.dateFolderRevert}
@@ -960,14 +960,14 @@
               <div class="flex justify-end gap-[8px]">
                 <button
                   type="button"
-                  class="h-[30px] rounded-lg border border-border px-3 text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
+                  class="h-[30px] rounded-[6px] border border-border px-3 text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
                   onclick={() => (organizeConfirming = false)}
                 >
                   {t.webpCancel}
                 </button>
                 <button
                   type="button"
-                  class="h-[30px] rounded-lg bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80"
+                  class="h-[30px] rounded-[6px] bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80"
                   onclick={() => void runOrganizeExisting()}
                 >
                   {t.organizeConfirmButton}
@@ -983,7 +983,7 @@
                   !organizeStats ||
                   organizeStats.unorganized === 0 ||
                   dateFormatError !== null}
-                class="inline-flex h-[30px] items-center rounded-[8px] border border-border bg-bg px-[10px] text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border disabled:cursor-default disabled:opacity-45 motion-reduce:transition-none"
+                class="inline-flex h-[30px] items-center rounded-[6px] border border-border bg-bg px-[10px] text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border disabled:cursor-default disabled:opacity-45 motion-reduce:transition-none"
                 onclick={() => (organizeConfirming = true)}
               >
                 {organizeRunning ? t.organizeRunning : t.organizeNowButton(organizeStats?.unorganized ?? 0)}
@@ -1021,14 +1021,14 @@
                 <button
                   bind:this={webpCancelButton}
                   type="button"
-                  class="h-[30px] rounded-lg border border-border px-3 text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
+                  class="h-[30px] rounded-[6px] border border-border px-3 text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
                   onclick={cancelWebp}
                 >
                   {t.webpCancel}
                 </button>
                 <button
                   type="button"
-                  class="h-[30px] rounded-lg bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80"
+                  class="h-[30px] rounded-[6px] bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80"
                   onclick={confirmWebp}
                 >
                   {t.webpConfirmButton}
@@ -1084,14 +1084,14 @@
                 <div class="flex justify-end gap-[8px]">
                   <button
                     type="button"
-                    class="h-[30px] rounded-lg border border-border px-3 text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
+                    class="h-[30px] rounded-[6px] border border-border px-3 text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
                     onclick={() => (batchConfirming = false)}
                   >
                     {t.webpCancel}
                   </button>
                   <button
                     type="button"
-                    class="h-[30px] rounded-lg bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80"
+                    class="h-[30px] rounded-[6px] bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80"
                     onclick={() => void runBatchConvert()}
                   >
                     {t.webpConfirmButton}
@@ -1103,7 +1103,7 @@
                 <button
                   type="button"
                   disabled={settings === null || batchRunning || !webpStats || webpStats.pending === 0}
-                  class="inline-flex h-[30px] items-center rounded-[8px] border border-border bg-bg px-[10px] text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border disabled:cursor-default disabled:opacity-45 motion-reduce:transition-none"
+                  class="inline-flex h-[30px] items-center rounded-[6px] border border-border bg-bg px-[10px] text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border disabled:cursor-default disabled:opacity-45 motion-reduce:transition-none"
                   onclick={() => void startBatchConvert()}
                 >
                   {#if batchRunning}

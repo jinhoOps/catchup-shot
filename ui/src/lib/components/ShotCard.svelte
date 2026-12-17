@@ -163,7 +163,7 @@
   <!-- 선택 링: 타일 바깥 2px 간격에 2px Tomato (DESIGN.md §6-1). 일정 영역 안에 원본 비율을 그대로 담습니다. -->
   <div
     class={[
-      "relative grid aspect-[16/10] place-items-center overflow-hidden rounded-lg border border-border bg-divider/55 p-1",
+      "relative grid aspect-[16/10] place-items-center overflow-hidden rounded-[6px] border border-border bg-divider/55 p-1",
       "outline-2 outline-offset-2",
       selected || picked ? "outline-tomato" : "outline-transparent",
     ]}
@@ -256,7 +256,7 @@
       aria-hidden="true"
       title={ko.copyButton}
       class={[
-        "absolute top-1.5 right-1.5 grid size-7 place-items-center rounded-md border transition-[opacity,background-color,color] duration-100",
+        "absolute top-1.5 right-1.5 grid size-7 place-items-center rounded-[4px] border transition-[opacity,background-color,color] duration-100",
         copied
           ? "border-tomato bg-tomato-soft text-tomato-text"
           : "border-border bg-surface text-text hover:bg-divider active:bg-border",

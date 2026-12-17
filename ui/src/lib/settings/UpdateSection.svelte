@@ -114,7 +114,7 @@
     {#if status === "found" || status === "installing"}
       <button
         type="button"
-        class="h-[30px] shrink-0 rounded-lg bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80 disabled:opacity-50"
+        class="h-[30px] shrink-0 rounded-[6px] bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80 disabled:opacity-50"
         disabled={status === "installing"}
         onclick={install}
       >
@@ -123,7 +123,7 @@
     {:else}
       <button
         type="button"
-        class="h-[30px] shrink-0 rounded-lg border border-border px-3 text-[13px] font-medium whitespace-nowrap transition-colors duration-100 hover:bg-divider active:bg-border disabled:opacity-50 motion-reduce:transition-none"
+        class="h-[30px] shrink-0 rounded-[6px] border border-border px-3 text-[13px] font-medium whitespace-nowrap transition-colors duration-100 hover:bg-divider active:bg-border disabled:opacity-50 motion-reduce:transition-none"
         disabled={status === "checking"}
         onclick={check}
       >

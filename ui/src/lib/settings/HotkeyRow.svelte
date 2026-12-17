@@ -122,7 +122,7 @@
         <button
           type="button"
           disabled={disabled || busy}
-          class="inline-flex h-[28px] items-center rounded-[7px] border border-border bg-bg px-[10px] text-[12px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border disabled:cursor-default disabled:opacity-50 motion-reduce:transition-none"
+          class="inline-flex h-[28px] items-center rounded-[6px] border border-border bg-bg px-[10px] text-[12px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border disabled:cursor-default disabled:opacity-50 motion-reduce:transition-none"
           onmousedown={(e) => {
             // 녹화 중 마우스 클릭으로 포커스가 먼저 빠져나가 취소되는 일을 막습니다.
             e.preventDefault();
@@ -134,7 +134,7 @@
         <button
           type="button"
           disabled={disabled || busy || !value}
-          class="inline-flex h-[28px] items-center rounded-[7px] border border-border bg-bg px-[10px] text-[12px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border disabled:cursor-default disabled:opacity-40 motion-reduce:transition-none"
+          class="inline-flex h-[28px] items-center rounded-[6px] border border-border bg-bg px-[10px] text-[12px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border disabled:cursor-default disabled:opacity-40 motion-reduce:transition-none"
           onmousedown={(e) => e.preventDefault()}
           onclick={() => void applyCombo("")}
         >
@@ -150,14 +150,14 @@
             aria-label={conflictWarning}
             aria-describedby="{id}-conflict-tooltip"
             title={conflictWarning}
-            class="inline-flex size-[24px] cursor-help items-center justify-center rounded-[6px] text-tomato-text transition-colors duration-100 hover:bg-tomato-soft focus-visible:bg-tomato-soft motion-reduce:transition-none"
+            class="inline-flex size-[24px] cursor-help items-center justify-center rounded-[4px] text-tomato-text transition-colors duration-100 hover:bg-tomato-soft focus-visible:bg-tomato-soft motion-reduce:transition-none"
           >
             <Icon name="alert-triangle" size={16} />
           </button>
           <span
             id="{id}-conflict-tooltip"
             role="tooltip"
-            class="pointer-events-none absolute right-0 bottom-full z-20 mb-[6px] w-max max-w-[260px] rounded-[8px] border border-border bg-toast-bg px-[10px] py-[6px] text-[12px] leading-[16px] text-toast-text opacity-0 shadow-sm transition-opacity duration-100 group-hover/warn:opacity-100 group-focus-within/warn:opacity-100 motion-reduce:transition-none"
+            class="pointer-events-none absolute right-0 bottom-full z-20 mb-[6px] w-max max-w-[260px] rounded-[6px] border border-border bg-toast-bg px-[10px] py-[6px] text-[12px] leading-[16px] text-toast-text opacity-0 shadow-sm transition-opacity duration-100 group-hover/warn:opacity-100 group-focus-within/warn:opacity-100 motion-reduce:transition-none"
           >
             {conflictWarning}
           </span>
@@ -171,7 +171,7 @@
         aria-pressed={recording}
         disabled={disabled || busy}
         class={[
-          "inline-flex min-h-[38px] shrink-0 items-center gap-[5px] rounded-[9px] border px-[12px] py-[6px]",
+          "inline-flex min-h-[38px] shrink-0 items-center gap-[5px] rounded-[6px] border px-[12px] py-[6px]",
           "text-[13px] transition-colors duration-100 motion-reduce:transition-none",
           "disabled:cursor-default disabled:opacity-50",
           recording
@@ -208,7 +208,7 @@
     height: 24px;
     padding: 0 8px;
     border: 1px solid var(--border);
-    border-radius: 5px;
+    border-radius: 4px;
     background: var(--surface);
     box-shadow: 0 1px 0 var(--border);
     color: var(--text);

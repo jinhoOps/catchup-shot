@@ -130,7 +130,7 @@
 
 <svelte:window {onkeydown} />
 
-<div class="window-enter flex h-screen flex-col overflow-hidden rounded-[10px] border border-border bg-bg">
+<div class="window-enter flex h-screen flex-col overflow-hidden rounded-[8px] border border-border bg-bg">
   <header
     class="flex h-[56px] shrink-0 items-center gap-[6px] border-b border-divider pr-[14px] pl-[20px]"
     data-tauri-drag-region
@@ -152,7 +152,7 @@
         <h1 class="m-0 text-[20px] leading-[1.35] font-bold">{t.welcomeTitle}</h1>
         <p class="m-0 mt-[8px] text-[14px] leading-[1.55] text-text-muted">{t.welcomeBody}</p>
 
-        <div class="mt-[24px] rounded-[10px] border border-border bg-surface p-[16px]">
+        <div class="mt-[24px] rounded-[6px] border border-border bg-surface p-[16px]">
           <p class="m-0 text-[12px] font-medium text-text-muted">{t.watchFolderLabel}</p>
           <ul class="m-0 mt-[10px] flex list-none flex-col gap-[8px] p-0">
             {#each folders as folder (folder.path)}
@@ -169,7 +169,7 @@
             <button
               type="button"
               disabled={busy || settings === null}
-              class="h-[32px] rounded-lg border border-border px-[12px] text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border disabled:opacity-50 motion-reduce:transition-none"
+              class="h-[32px] rounded-[6px] border border-border px-[12px] text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border disabled:opacity-50 motion-reduce:transition-none"
               onclick={changeFolder}
             >
               {t.changeFolder}
@@ -182,7 +182,7 @@
         <h1 class="m-0 text-[20px] leading-[1.35] font-bold">{t.systemTitle}</h1>
         <p class="m-0 mt-[8px] text-[14px] leading-[1.55] text-text-muted">{t.systemBody}</p>
 
-        <div class="mt-[18px] min-h-0 overflow-y-auto rounded-[10px] border border-border bg-surface">
+        <div class="mt-[18px] min-h-0 overflow-y-auto rounded-[6px] border border-border bg-surface">
           <SystemChecks />
         </div>
       </div>
@@ -191,7 +191,7 @@
         <h1 class="m-0 text-[20px] leading-[1.35] font-bold">{t.featuresTitle}</h1>
         <p class="m-0 mt-[8px] text-[14px] leading-[1.55] text-text-muted">{t.featuresBody}</p>
 
-        <div class="mt-[22px] rounded-[10px] border border-border bg-surface">
+        <div class="mt-[22px] rounded-[6px] border border-border bg-surface">
           <ToggleRow
             id="ob-show-tray-icon"
             label={ko.settings.showTrayIcon}
@@ -215,7 +215,7 @@
       <div class="flex flex-1 flex-col">
         <h1 class="m-0 text-[20px] leading-[1.35] font-bold">{t.usageTitle}</h1>
 
-        <ul class="m-0 mt-[22px] flex list-none flex-col rounded-[10px] border border-border bg-surface p-0">
+        <ul class="m-0 mt-[22px] flex list-none flex-col rounded-[6px] border border-border bg-surface p-0">
           <li class="flex items-center justify-between gap-[12px] border-b border-divider px-[16px] py-[16px]">
             <span class="text-[14px] font-medium">{t.usageHotkey}</span>
             <span class="inline-flex shrink-0 items-center gap-[4px]">
@@ -248,14 +248,14 @@
           <button
             type="button"
             disabled={busy}
-            class="h-[38px] rounded-lg bg-tomato px-[16px] text-[14px] font-bold text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80 disabled:opacity-50"
+            class="h-[38px] rounded-[6px] bg-tomato px-[16px] text-[14px] font-bold text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80 disabled:opacity-50"
             onclick={finish}
           >
             {t.start}
           </button>
           <button
             type="button"
-            class="inline-flex h-[36px] items-center justify-center rounded-lg border border-border bg-surface px-[14px] text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
+            class="inline-flex h-[36px] items-center justify-center rounded-[6px] border border-border bg-surface px-[14px] text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
             onclick={starRepo}
           >
             {t.githubStar}
@@ -285,7 +285,7 @@
       {#if step > 0}
         <button
           type="button"
-          class="h-[32px] rounded-lg border border-border px-[14px] text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
+          class="h-[32px] rounded-[6px] border border-border px-[14px] text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
           onclick={() => (step -= 1)}
         >
           {t.prev}
@@ -294,7 +294,7 @@
       {#if step < TOTAL_STEPS - 1}
         <button
           type="button"
-          class="h-[32px] rounded-lg bg-tomato px-[16px] text-[13px] font-bold text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80"
+          class="h-[32px] rounded-[6px] bg-tomato px-[16px] text-[13px] font-bold text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80"
           onclick={() => (step += 1)}
         >
           {t.next}

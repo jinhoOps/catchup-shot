@@ -815,7 +815,7 @@
       role={confirmingTrash ? "alertdialog" : "menu"}
       aria-label={confirmingTrash ? ko.menu.trashConfirmLabel : ko.menu.label}
       style="left: {contextMenu.x}px; top: {contextMenu.y}px;"
-      class="fixed z-40 min-w-[180px] rounded-[10px] border border-border bg-surface p-1 shadow-md"
+      class="fixed z-40 min-w-[180px] rounded-[6px] border border-border bg-surface p-1 shadow-md"
     >
       {#if confirmingTrash}
         <div class="flex w-[236px] flex-col gap-[10px] p-2">
@@ -827,14 +827,14 @@
             <button
               bind:this={trashCancelButton}
               type="button"
-              class="h-[28px] rounded-lg border border-border px-3 text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
+              class="h-[28px] rounded-[6px] border border-border px-3 text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
               onclick={closeContextMenu}
             >
               {ko.menu.trashCancel}
             </button>
             <button
               type="button"
-              class="h-[28px] rounded-lg bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80"
+              class="h-[28px] rounded-[6px] bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80"
               onclick={confirmTrash}
             >
               {ko.menu.trashConfirmButton}
@@ -846,7 +846,7 @@
         <button
           type="button"
           role="menuitem"
-          class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] font-semibold text-text transition-colors duration-75 hover:bg-divider"
+          class="flex w-full items-center justify-between gap-3 rounded-[4px] px-2.5 py-1.5 text-left text-[13px] font-semibold text-text transition-colors duration-75 hover:bg-divider"
           onclick={() => {
             closeContextMenu();
             void copyPicked();
@@ -860,7 +860,7 @@
       <button
         type="button"
         role="menuitem"
-        class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider"
+        class="flex w-full items-center justify-between gap-3 rounded-[4px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider"
         onclick={() => runMenuAction(editShot)}
       >
         <span>{ko.menu.edit}</span>
@@ -869,7 +869,7 @@
       <button
         type="button"
         role="menuitem"
-        class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider"
+        class="flex w-full items-center justify-between gap-3 rounded-[4px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider"
         onclick={() => runMenuAction(copy)}
       >
         <span>{ko.menu.copyPng}</span>
@@ -878,7 +878,7 @@
       <button
         type="button"
         role="menuitem"
-        class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider"
+        class="flex w-full items-center justify-between gap-3 rounded-[4px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider"
         onclick={() => runMenuAction(copyOriginalShot)}
       >
         <span>{ko.menu.copyOriginal}</span>
@@ -887,7 +887,7 @@
       <button
         type="button"
         role="menuitem"
-        class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider"
+        class="flex w-full items-center justify-between gap-3 rounded-[4px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider"
         onclick={() => runMenuAction(copyShotTextItem)}
       >
         <span>{ko.menu.copyText}</span>
@@ -895,7 +895,7 @@
       <button
         type="button"
         role="menuitem"
-        class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider"
+        class="flex w-full items-center justify-between gap-3 rounded-[4px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider"
         onclick={() => runMenuAction(revealShot)}
       >
         <span>{ko.menu.reveal}</span>
@@ -905,7 +905,7 @@
       <button
         type="button"
         role="menuitem"
-        class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text-muted transition-colors duration-75 hover:bg-divider hover:text-text"
+        class="flex w-full items-center justify-between gap-3 rounded-[4px] px-2.5 py-1.5 text-left text-[13px] text-text-muted transition-colors duration-75 hover:bg-divider hover:text-text"
         onclick={askTrash}
       >
         <span>{picking ? ko.menu.trashPicked(pickedVisible.length) : ko.menu.trash}</span>

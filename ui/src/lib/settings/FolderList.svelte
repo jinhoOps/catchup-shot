@@ -75,7 +75,7 @@
         type="button"
         aria-busy={busy}
         class={[
-          "inline-flex h-[30px] items-center gap-[5px] rounded-[8px] border border-border bg-bg px-[10px] text-[13px] font-medium text-tomato-text",
+          "inline-flex h-[30px] items-center gap-[5px] rounded-[6px] border border-border bg-bg px-[10px] text-[13px] font-medium text-tomato-text",
           "transition-colors duration-100 hover:bg-tomato-soft active:bg-border motion-reduce:transition-none",
           "disabled:cursor-default disabled:opacity-50",
           busy && "opacity-60",

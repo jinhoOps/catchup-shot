@@ -25,7 +25,7 @@
 
 <section aria-labelledby={id}>
   <h2 {id} class="m-0 mb-[8px] px-[4px] text-[13px] font-bold">{title}</h2>
-  <div class="rounded-[10px] border border-border bg-surface">
+  <div class="rounded-[6px] border border-border bg-surface">
     {@render children()}
   </div>
   <div aria-live="polite">

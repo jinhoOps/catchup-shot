@@ -178,7 +178,7 @@
                     type="button"
                     disabled={busy !== null || confirmingRemoveTag === lang.tag}
                     aria-label={t.ocrRemoveAria(name)}
-                    class="rounded-[6px] px-[6px] py-[2px] text-[12px] font-medium text-text-muted transition-colors duration-100 hover:bg-tomato-soft hover:text-tomato-text disabled:cursor-default disabled:opacity-40 motion-reduce:transition-none"
+                    class="rounded-[4px] px-[6px] py-[2px] text-[12px] font-medium text-text-muted transition-colors duration-100 hover:bg-tomato-soft hover:text-tomato-text disabled:cursor-default disabled:opacity-40 motion-reduce:transition-none"
                     onclick={() => void requestRemove(lang.tag)}
                   >
                     {t.ocrRemove}
@@ -203,7 +203,7 @@
                   type="button"
                   disabled={busy !== null}
                   aria-label={t.ocrAddAria(name)}
-                  class="rounded-[6px] px-[6px] py-[2px] text-[12px] font-medium text-tomato-text hover:bg-tomato-soft disabled:cursor-default disabled:opacity-40"
+                  class="rounded-[4px] px-[6px] py-[2px] text-[12px] font-medium text-tomato-text hover:bg-tomato-soft disabled:cursor-default disabled:opacity-40"
                   onclick={() => void addLanguage(lang.tag)}
                 >
                   {t.ocrAdd}
@@ -228,14 +228,14 @@
                 <button
                   bind:this={cancelButton}
                   type="button"
-                  class="h-[30px] rounded-lg border border-border px-3 text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
+                  class="h-[30px] rounded-[6px] border border-border px-3 text-[13px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
                   onclick={() => cancelConfirm(true)}
                 >
                   {t.ocrRemoveCancel}
                 </button>
                 <button
                   type="button"
-                  class="h-[30px] rounded-lg bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80"
+                  class="h-[30px] rounded-[6px] bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80"
                   onclick={() => void removeLanguage(lang.tag)}
                 >
                   {t.ocrRemoveConfirmButton}

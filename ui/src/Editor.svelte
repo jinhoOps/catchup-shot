@@ -1197,7 +1197,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   }}
 />
 
-      <div class="window-enter relative flex h-screen flex-col overflow-hidden rounded-[10px] border border-border bg-bg">
+      <div class="window-enter relative flex h-screen flex-col overflow-hidden rounded-[8px] border border-border bg-bg">
   <!-- 상단 툴바 + 창 제어 -->
   <header
     bind:this={headerEl}
@@ -1213,7 +1213,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
     <!-- 그리기 도구 + Undo/Redo -->
     <div
-      class="flex items-center gap-[2px] rounded-[8px] border border-border/50 bg-surface/35 p-[3px] backdrop-blur-sm"
+      class="flex items-center gap-[2px] rounded-[6px] border border-border/50 bg-surface/35 p-[3px] backdrop-blur-sm"
       role="toolbar"
       aria-label={t.title}
     >
@@ -1225,7 +1225,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
           aria-pressed={tool === item.id}
           disabled={!bitmap}
           class={[
-            "grid size-[28px] place-items-center rounded-[6px] transition-colors duration-100 motion-reduce:transition-none",
+            "grid size-[28px] place-items-center rounded-[4px] transition-colors duration-100 motion-reduce:transition-none",
             "disabled:pointer-events-none disabled:opacity-40",
             tool === item.id
               ? "bg-tomato-soft text-tomato-text"
@@ -1248,7 +1248,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         aria-pressed={ocrMode}
         disabled={!bitmap}
         class={[
-          "grid size-[28px] place-items-center rounded-[6px] transition-colors duration-100 motion-reduce:transition-none disabled:pointer-events-none disabled:opacity-40",
+          "grid size-[28px] place-items-center rounded-[4px] transition-colors duration-100 motion-reduce:transition-none disabled:pointer-events-none disabled:opacity-40",
           ocrMode ? "bg-tomato-soft text-tomato-text" : "text-text-muted hover:bg-divider/65 hover:text-text",
         ]}
         onclick={() => void enterOcrMode()}
@@ -1261,7 +1261,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         title={t.undo}
         aria-label={t.undo}
         disabled={!canUndo}
-        class="grid size-[28px] place-items-center rounded-[6px] text-text-muted transition-colors duration-100 hover:bg-divider/65 hover:text-text disabled:pointer-events-none disabled:opacity-35 motion-reduce:transition-none"
+        class="grid size-[28px] place-items-center rounded-[4px] text-text-muted transition-colors duration-100 hover:bg-divider/65 hover:text-text disabled:pointer-events-none disabled:opacity-35 motion-reduce:transition-none"
         onclick={undo}
       >
         <Icon name="undo" size={16} />
@@ -1271,7 +1271,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         title={t.redo}
         aria-label={t.redo}
         disabled={!canRedo}
-        class="grid size-[28px] place-items-center rounded-[6px] text-text-muted transition-colors duration-100 hover:bg-divider/65 hover:text-text disabled:pointer-events-none disabled:opacity-35 motion-reduce:transition-none"
+        class="grid size-[28px] place-items-center rounded-[4px] text-text-muted transition-colors duration-100 hover:bg-divider/65 hover:text-text disabled:pointer-events-none disabled:opacity-35 motion-reduce:transition-none"
         onclick={redo}
       >
         <Icon name="redo" size={16} />
@@ -1286,7 +1286,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         title={`${t.copy} (Ctrl+C)`}
         aria-label={doneAction === "copy" ? t.copied : t.copy}
         class={[
-          "grid size-[30px] place-items-center rounded-[8px] border transition-colors duration-100 disabled:opacity-45 motion-reduce:transition-none",
+          "grid size-[30px] place-items-center rounded-[6px] border transition-colors duration-100 disabled:opacity-45 motion-reduce:transition-none",
           doneAction === "copy"
             ? "border-tomato bg-tomato-soft text-tomato-text"
             : "border-border/60 bg-surface/45 hover:bg-divider/70 active:bg-border/70",
@@ -1301,7 +1301,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         title={`${t.save} (Ctrl+S)`}
         aria-label={saving ? t.saving : doneAction === "save" ? t.saved : t.save}
         aria-busy={saving}
-        class="grid size-[30px] place-items-center rounded-[8px] bg-tomato text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80 disabled:opacity-45"
+        class="grid size-[30px] place-items-center rounded-[6px] bg-tomato text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80 disabled:opacity-45"
         onclick={() => void saveImage()}
       >
         <Icon name={doneAction === "save" ? "check" : "save"} size={15} />
@@ -1345,7 +1345,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
             type="button"
             aria-pressed={activeThicknessIndex === idx}
             class={[
-              "rounded-[6px] px-[8px] py-[3px] transition-colors duration-100 motion-reduce:transition-none",
+              "rounded-[4px] px-[8px] py-[3px] transition-colors duration-100 motion-reduce:transition-none",
               activeThicknessIndex === idx
                 ? "bg-tomato-soft font-medium text-tomato-text"
                 : "text-text-muted hover:bg-divider hover:text-text",
@@ -1364,7 +1364,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
           aria-label={t.mosaicMode.brush}
           aria-pressed={mosaicMode === "brush"}
           class={[
-            "grid size-[26px] place-items-center rounded-[6px] transition-colors duration-100 motion-reduce:transition-none",
+            "grid size-[26px] place-items-center rounded-[4px] transition-colors duration-100 motion-reduce:transition-none",
             mosaicMode === "brush"
               ? "bg-tomato-soft text-tomato-text"
               : "text-text-muted hover:bg-divider/65 hover:text-text",
@@ -1382,7 +1382,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
           aria-label={t.mosaicMode.rect}
           aria-pressed={mosaicMode === "rect"}
           class={[
-            "grid size-[26px] place-items-center rounded-[6px] transition-colors duration-100 motion-reduce:transition-none",
+            "grid size-[26px] place-items-center rounded-[4px] transition-colors duration-100 motion-reduce:transition-none",
             mosaicMode === "rect"
               ? "bg-tomato-soft text-tomato-text"
               : "text-text-muted hover:bg-divider/65 hover:text-text",
@@ -1402,7 +1402,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
             type="button"
             aria-pressed={mosaicIndex === idx}
             class={[
-              "rounded-[6px] px-[8px] py-[3px] transition-colors duration-100 motion-reduce:transition-none",
+              "rounded-[4px] px-[8px] py-[3px] transition-colors duration-100 motion-reduce:transition-none",
               mosaicIndex === idx
                 ? "bg-tomato-soft font-medium text-tomato-text"
                 : "text-text-muted hover:bg-divider hover:text-text",
@@ -1419,21 +1419,21 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       <span class="text-text-muted tabular-nums">{Math.round(cropDraft.w)} × {Math.round(cropDraft.h)}</span>
       <button
         type="button"
-        class="rounded-[6px] border border-border/60 bg-surface/45 px-[8px] py-[3px] text-text transition-colors duration-100 hover:bg-divider/70"
+        class="rounded-[4px] border border-border/60 bg-surface/45 px-[8px] py-[3px] text-text transition-colors duration-100 hover:bg-divider/70"
         onclick={resetCrop}
       >
         {t.cropReset}
       </button>
       <button
         type="button"
-        class="rounded-[6px] border border-border/60 bg-surface/45 px-[8px] py-[3px] text-text transition-colors duration-100 hover:bg-divider/70"
+        class="rounded-[4px] border border-border/60 bg-surface/45 px-[8px] py-[3px] text-text transition-colors duration-100 hover:bg-divider/70"
         onclick={cancelCrop}
       >
         {t.cropCancel}
       </button>
       <button
         type="button"
-        class="inline-flex items-center gap-[4px] rounded-[6px] bg-tomato px-[10px] py-[3px] font-bold text-on-tomato transition-opacity duration-100 hover:opacity-90"
+        class="inline-flex items-center gap-[4px] rounded-[4px] bg-tomato px-[10px] py-[3px] font-bold text-on-tomato transition-opacity duration-100 hover:opacity-90"
         onclick={applyCrop}
       >
         <Icon name="check" size={13} />
@@ -1444,12 +1444,12 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       <button
         type="button"
         disabled={ocrLoading || !ocrLines.length}
-        class="rounded-[6px] border border-border/60 bg-surface/45 px-[9px] py-[3px] text-text transition-colors hover:bg-divider/70 disabled:opacity-45"
+        class="rounded-[4px] border border-border/60 bg-surface/45 px-[9px] py-[3px] text-text transition-colors hover:bg-divider/70 disabled:opacity-45"
         onclick={() => void copyOcrText()}
       >{t.ocrCopySelected}</button>
       <button
         type="button"
-        class="rounded-[6px] px-[8px] py-[3px] text-text-muted transition-colors hover:bg-divider/70 hover:text-text"
+        class="rounded-[4px] px-[8px] py-[3px] text-text-muted transition-colors hover:bg-divider/70 hover:text-text"
         onclick={() => { ocrMode = false; window.getSelection()?.removeAllRanges(); }}
       >{t.ocrClear}</button>
     {/if}
@@ -1555,7 +1555,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       title={zoomMode === "actual" ? t.zoomFit : t.zoomActual}
       aria-label={`${headerSizeLabel}, ${zoomPercent}%`}
       aria-pressed={zoomMode === "actual"}
-      class="absolute right-[14px] bottom-[12px] z-10 rounded-[6px] border border-border/70 bg-bg/85 px-[7px] py-[4px] text-[10px] text-text-muted shadow-sm backdrop-blur-sm transition-colors hover:text-text"
+      class="absolute right-[14px] bottom-[12px] z-10 rounded-[4px] border border-border/70 bg-bg/85 px-[7px] py-[4px] text-[10px] text-text-muted shadow-sm backdrop-blur-sm transition-colors hover:text-text"
       onclick={toggleActualSize}
     >{headerSizeLabel} ({zoomPercent}%)</button>
   {/if}
@@ -1566,14 +1566,14 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       role="menu"
       aria-label={menu.kind === "header" ? t.headerMenuLabel : t.menuLabel}
       style="left: {menu.x}px; top: {menu.y}px;"
-      class="fixed z-40 min-w-[160px] rounded-[10px] border border-border bg-surface p-1 shadow-md"
+      class="fixed z-40 min-w-[160px] rounded-[6px] border border-border bg-surface p-1 shadow-md"
     >
       {#if menu.kind === "header"}
         <button
           type="button"
           role="menuitem"
           disabled={!shot}
-          class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider disabled:pointer-events-none disabled:opacity-40"
+          class="flex w-full items-center justify-between gap-3 rounded-[4px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider disabled:pointer-events-none disabled:opacity-40"
           onclick={() => runMenu(revealCurrentShot)}
         >
           <span>{t.revealPath}</span>
@@ -1582,27 +1582,27 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
           type="button"
           role="menuitem"
           disabled={!shot && initialShotId === null}
-          class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider disabled:pointer-events-none disabled:opacity-40"
+          class="flex w-full items-center justify-between gap-3 rounded-[4px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider disabled:pointer-events-none disabled:opacity-40"
           onclick={() => runMenu(reloadCurrentShot)}
         >
           <span>{t.reload}</span>
         </button>
       {:else}
-        <button type="button" role="menuitem" class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider" onclick={() => runMenu(copyImage)}>
+        <button type="button" role="menuitem" class="flex w-full items-center justify-between gap-3 rounded-[4px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider" onclick={() => runMenu(copyImage)}>
           <span>{t.copy}</span>
           <span class="text-[11px] text-text-muted">Ctrl+C</span>
         </button>
-        <button type="button" role="menuitem" class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider" onclick={() => runMenu(saveImage)}>
+        <button type="button" role="menuitem" class="flex w-full items-center justify-between gap-3 rounded-[4px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider" onclick={() => runMenu(saveImage)}>
           <span>{t.save}</span>
           <span class="text-[11px] text-text-muted">Ctrl+S</span>
         </button>
-        <button type="button" role="menuitem" class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider" onclick={() => runMenu(saveImageAs)}>
+        <button type="button" role="menuitem" class="flex w-full items-center justify-between gap-3 rounded-[4px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider" onclick={() => runMenu(saveImageAs)}>
           <span>{t.saveAs}</span>
           <span class="text-[11px] text-text-muted">Ctrl+Shift+S</span>
         </button>
         {#if savedTarget}
           <div class="my-1 border-t border-divider" role="separator"></div>
-          <button type="button" role="menuitem" class="flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider" onclick={() => runMenu(revealSaved)}>
+          <button type="button" role="menuitem" class="flex w-full items-center justify-between gap-3 rounded-[4px] px-2.5 py-1.5 text-left text-[13px] text-text transition-colors duration-75 hover:bg-divider" onclick={() => runMenu(revealSaved)}>
             <span>{t.reveal}</span>
           </button>
         {/if}

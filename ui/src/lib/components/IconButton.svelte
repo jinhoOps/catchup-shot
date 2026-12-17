@@ -24,7 +24,7 @@
   title={label}
   {disabled}
   class={[
-    "grid size-[32px] shrink-0 place-items-center rounded-[8px] text-text-muted",
+    "grid size-[32px] shrink-0 place-items-center rounded-[6px] text-text-muted",
     "transition-colors duration-100 hover:bg-divider hover:text-text active:bg-border",
     "motion-reduce:transition-none disabled:pointer-events-none disabled:opacity-50",
   ]}

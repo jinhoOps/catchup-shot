@@ -205,7 +205,7 @@
   <div
     bind:this={pressTarget}
     class={[
-      "window-enter group flex h-screen cursor-grab items-center gap-2 overflow-hidden rounded-[10px] border border-border bg-bg px-2.5",
+      "window-enter group flex h-screen cursor-grab items-center gap-2 overflow-hidden rounded-[8px] border border-border bg-bg px-2.5",
       "transition-opacity duration-[120ms] select-none",
       closing && "opacity-0",
       dragging && "opacity-70",
@@ -239,7 +239,7 @@
       type="button"
       title={ko.popup.copy}
       aria-label={ko.popup.copy}
-      class="grid size-[28px] shrink-0 place-items-center rounded-[7px] bg-tomato text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80 disabled:cursor-default disabled:opacity-50"
+      class="grid size-[28px] shrink-0 place-items-center rounded-[6px] bg-tomato text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80 disabled:cursor-default disabled:opacity-50"
       disabled={!shot || copyState !== "idle"}
       onpointerdown={(e) => e.stopPropagation()}
       onclick={copy}
@@ -250,7 +250,7 @@
 {:else}
   <div
     class={[
-      "window-enter flex h-screen flex-col gap-2 overflow-hidden rounded-[10px] border border-border bg-bg p-2.5",
+      "window-enter flex h-screen flex-col gap-2 overflow-hidden rounded-[8px] border border-border bg-bg p-2.5",
       "transition-opacity duration-[120ms]",
       closing && "opacity-0",
     ]}
@@ -268,7 +268,7 @@
       tabindex="-1"
       aria-label={ko.popup.thumbLabel}
       title={shot?.fileName}
-      class="group relative grid aspect-[16/10] w-full shrink-0 cursor-grab place-items-center overflow-hidden rounded-[7px] border border-border bg-divider/55 p-1"
+      class="group relative grid aspect-[16/10] w-full shrink-0 cursor-grab place-items-center overflow-hidden rounded-[6px] border border-border bg-divider/55 p-1"
       class:opacity-50={dragging}
       {onpointerdown}
       {onpointermove}
@@ -307,7 +307,7 @@
       <button
         type="button"
         class={[
-          "h-[30px] min-w-14 shrink-0 rounded-lg bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato",
+          "h-[30px] min-w-14 shrink-0 rounded-[6px] bg-tomato px-3 text-[13px] font-bold whitespace-nowrap text-on-tomato",
           "transition-opacity duration-100 hover:opacity-90 active:opacity-80 disabled:cursor-default",
         ]}
         disabled={!shot || copyState !== "idle"}

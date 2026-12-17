@@ -83,7 +83,7 @@
       </div>
       <button
         type="button"
-        class="h-[28px] shrink-0 rounded-lg border border-border px-[10px] text-[12px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
+        class="h-[28px] shrink-0 rounded-[6px] border border-border px-[10px] text-[12px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
         onclick={() => open(row.page)}
       >
         {t.systemOpen}
@@ -106,7 +106,7 @@
     <span class="min-w-0 text-[12px] text-tomato-text" role={error ? "alert" : undefined}>{error ?? ""}</span>
     <button
       type="button"
-      class="h-[28px] shrink-0 rounded-lg border border-border px-[10px] text-[12px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
+      class="h-[28px] shrink-0 rounded-[6px] border border-border px-[10px] text-[12px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
       onclick={refresh}
     >
       {t.systemRecheck}
