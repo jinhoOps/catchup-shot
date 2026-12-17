@@ -155,6 +155,28 @@ impl Index {
         Ok(n > 0)
     }
 
+    /// 같은 경로에 새 내용이 덮어써졌을 때 이미지 정보와 해시를 갈아 끼우고 OCR을 다시 대기로 돌립니다.
+    /// `created_at`, `used_at`, 경로는 그대로 둡니다. 행이 있으면 `true`.
+    pub fn replace_content(&self, id: i64, new: &NewShot) -> Result<bool> {
+        let n = self
+            .conn()
+            .prepare_cached(
+                "UPDATE shots SET width = ?2, height = ?3, bytes = ?4, hash = ?5, format = ?6,
+                    color_profile = ?7, ocr_status = 0, ocr_text = NULL
+                 WHERE id = ?1",
+            )?
+            .execute(params![
+                id,
+                new.width,
+                new.height,
+                new.bytes,
+                new.hash,
+                new.format,
+                new.color_profile,
+            ])?;
+        Ok(n > 0)
+    }
+
     /// id로 스크린샷 하나를 찾습니다.
     pub fn get_shot(&self, id: i64) -> Result<Option<Shot>> {
         let conn = self.conn();
