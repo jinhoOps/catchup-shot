@@ -116,7 +116,6 @@ export const ko = {
     alreadyWatching: "이미 연결된 폴더예요",
     removeFolder: (path: string) => `${path} 연결 해제`,
     startupTitle: "Windows 시스템",
-    systemCheckTitle: "Windows 설정 점검",
     hotkeyTitle: "단축키",
     hotkey: "갤러리 열기 단축키",
     hotkeyCaption: "어디서든 눌러 갤러리를 열거나 닫아요",

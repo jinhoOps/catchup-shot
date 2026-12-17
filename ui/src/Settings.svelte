@@ -778,10 +778,8 @@
           disabled={settings === null || trayIconBusy}
           onchange={setTrayIconVisible}
         />
-      </Section>
-
-      <Section id="system-check" title={t.systemCheckTitle}>
-        <SystemChecks />
+        <div class="mx-[16px] border-t border-divider"></div>
+        <SystemChecks notificationsOnly />
       </Section>
 
       <div class="flex flex-col gap-[8px]">

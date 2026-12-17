@@ -1,11 +1,14 @@
 <script lang="ts">
-  // Windows 시스템 옵션 점검 행 묶음(온보딩·설정 창 공용). 읽기 전용이며 못 읽어도(알 수 없음) 아무것도 막지 않습니다.
+  // Windows 시스템 옵션 점검 행 묶음. 온보딩은 전체를, 설정 창은 알림 한 줄만 씁니다. 읽기 전용이며 못 읽어도(알 수 없음) 아무것도 막지 않습니다.
   // 창이 다시 포커스를 받으면(Windows 설정을 고치고 돌아온 때) 자동으로 다시 확인합니다.
   import { onMount } from "svelte";
   import { ko } from "../i18n/ko";
   import type { SystemCheckState, SystemChecks, SystemSettingsPage } from "../types";
   import { errorText } from "./folders";
   import { getSystemChecks, openSystemSettings } from "./api";
+
+  /** `notificationsOnly`면 설정 창 "Windows 시스템" 묶음에 끼우는 알림 한 줄만 그립니다. */
+  let { notificationsOnly = false }: { notificationsOnly?: boolean } = $props();
 
   const t = ko.onboarding;
 
@@ -32,7 +35,7 @@
   const label = (state: SystemCheckState) =>
     state === "on" ? t.systemOn : state === "off" ? t.systemOff : t.systemUnknown;
 
-  const rows = $derived([
+  const allRows = $derived([
     {
       id: "print-screen",
       title: t.printScreenTitle,
@@ -51,6 +54,7 @@
       page: "ms-settings:notifications" as SystemSettingsPage,
     },
   ]);
+  const rows = $derived(notificationsOnly ? allRows.filter((row) => row.id === "notifications") : allRows);
 
   onMount(() => {
     void refresh();
@@ -62,7 +66,7 @@
 
 <ul class="m-0 flex list-none flex-col p-0">
   {#each rows as row (row.id)}
-    <li class="flex items-start gap-[12px] border-b border-divider px-[16px] py-[14px]">
+    <li class={["flex items-start gap-[12px] px-[16px] py-[14px]", !notificationsOnly && "border-b border-divider"]}>
       <div class="min-w-0 flex-1">
         <p class="m-0 flex items-center gap-[8px] text-[14px] font-medium">
           <span>{row.title}</span>
@@ -86,18 +90,26 @@
       </button>
     </li>
   {/each}
-  <li class="px-[16px] py-[14px]">
-    <p class="m-0 text-[14px] font-medium">{t.snipSaveTitle}</p>
-    <p class="m-0 mt-[3px] text-[12px] leading-[1.5] text-text-muted">{t.snipSaveCaption}</p>
-  </li>
+  {#if !notificationsOnly}
+    <li class="px-[16px] py-[14px]">
+      <p class="m-0 text-[14px] font-medium">{t.snipSaveTitle}</p>
+      <p class="m-0 mt-[3px] text-[12px] leading-[1.5] text-text-muted">{t.snipSaveCaption}</p>
+    </li>
+  {/if}
 </ul>
-<div class="flex items-center justify-between gap-[12px] border-t border-divider px-[16px] py-[10px]">
-  <span class="min-w-0 text-[12px] text-tomato-text" role={error ? "alert" : undefined}>{error ?? ""}</span>
-  <button
-    type="button"
-    class="h-[28px] shrink-0 rounded-lg border border-border px-[10px] text-[12px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
-    onclick={refresh}
-  >
-    {t.systemRecheck}
-  </button>
-</div>
+{#if notificationsOnly}
+  {#if error}
+    <p class="m-0 px-[16px] pb-[10px] text-[12px] text-tomato-text" role="alert">{error}</p>
+  {/if}
+{:else}
+  <div class="flex items-center justify-between gap-[12px] border-t border-divider px-[16px] py-[10px]">
+    <span class="min-w-0 text-[12px] text-tomato-text" role={error ? "alert" : undefined}>{error ?? ""}</span>
+    <button
+      type="button"
+      class="h-[28px] shrink-0 rounded-lg border border-border px-[10px] text-[12px] font-medium transition-colors duration-100 hover:bg-divider active:bg-border motion-reduce:transition-none"
+      onclick={refresh}
+    >
+      {t.systemRecheck}
+    </button>
+  </div>
+{/if}
