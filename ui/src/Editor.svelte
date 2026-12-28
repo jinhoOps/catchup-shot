@@ -69,17 +69,34 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
   const t = ko.editor;
 
-  const TOOLS: readonly { id: Tool; icon: IconName; label: string }[] = [
-    { id: "pen", icon: "pen", label: t.tools.pen },
-    { id: "highlighter", icon: "highlighter", label: t.tools.highlighter },
-    { id: "eraser", icon: "eraser", label: t.tools.eraser },
-    { id: "arrow", icon: "arrow-up-right", label: t.tools.arrow },
-    { id: "rect", icon: "square", label: t.tools.rect },
-    { id: "stamp", icon: "number-stamp", label: t.tools.stamp },
-    { id: "mosaic", icon: "mosaic", label: t.tools.mosaic },
-    { id: "crop", icon: "crop", label: t.tools.crop },
-    { id: "cut", icon: "cut-middle", label: t.tools.cut },
+  type ToolItem = { id: Tool; icon: IconName; label: string };
+  /** 상단 버튼 하나. 도구가 둘이면 묶음이고, 옵션 줄 맨 왼쪽에서 서로 바꿉니다(첫 도구가 기본). */
+  type ToolSlot = { id: string; tools: readonly [ToolItem, ...ToolItem[]] };
+
+  const DRAW_SLOTS: readonly ToolSlot[] = [
+    { id: "pen", tools: [{ id: "pen", icon: "pen", label: t.tools.pen }] },
+    { id: "highlighter", tools: [{ id: "highlighter", icon: "highlighter", label: t.tools.highlighter }] },
+    { id: "mosaic", tools: [{ id: "mosaic", icon: "mosaic", label: t.tools.mosaic }] },
+    { id: "eraser", tools: [{ id: "eraser", icon: "eraser", label: t.tools.eraser }] },
+    { id: "rect", tools: [{ id: "rect", icon: "square", label: t.tools.rect }] },
+    {
+      id: "marks",
+      tools: [
+        { id: "stamp", icon: "number-stamp", label: t.tools.stamp },
+        { id: "arrow", icon: "arrow-up-right", label: t.tools.arrow },
+      ],
+    },
   ];
+  const IMAGE_SLOTS: readonly ToolSlot[] = [
+    {
+      id: "trim",
+      tools: [
+        { id: "crop", icon: "crop", label: t.tools.crop },
+        { id: "cut", icon: "cut-middle", label: t.tools.cut },
+      ],
+    },
+  ];
+  const GROUPS = [...DRAW_SLOTS, ...IMAGE_SLOTS].filter((slot) => slot.tools.length > 1);
 
   type CropHandle = "move" | "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "new";
 
@@ -190,6 +207,9 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
   let tool = $state<Tool | null>(null);
   let toolBeforeCrop = $state<Tool | null>(null);
+  /** 묶음마다 마지막에 쓴 도구. 묶음 버튼은 이 도구의 아이콘으로 보이고, 누르면 바로 이 도구를 켭니다. */
+  let lastInGroup = $state<Record<string, Tool>>({});
+  const activeGroup = $derived(GROUPS.find((slot) => slot.tools.some((item) => item.id === tool)));
   let penColor = $state<string>(DEFAULT_PEN_COLOR);
   let highlighterColor = $state<string>(DEFAULT_HIGHLIGHTER_COLOR);
   let thicknessIndex = $state<0 | 1 | 2>(1);
@@ -403,11 +423,14 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       return;
     }
     if (next === "crop") {
-      toolBeforeCrop = tool;
+      // 같은 묶음의 중간 잘라내기에서 넘어왔으면 자르기를 끝낸 뒤 그리로 되돌아가지 않습니다.
+      toolBeforeCrop = tool === "cut" ? null : tool;
       cropDraft = { ...crop };
       cropHoverCursor = "crosshair";
     }
     tool = next;
+    const group = GROUPS.find((slot) => slot.tools.some((item) => item.id === next));
+    if (group) lastInGroup[group.id] = next;
   }
 
   async function enterOcrMode() {
@@ -1405,6 +1428,36 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   }}
 />
 
+{#snippet toolButton(slot: ToolSlot)}
+  {@const item = slot.tools.find((entry) => entry.id === lastInGroup[slot.id]) ?? slot.tools[0]}
+  {@const label = slot.tools.map((entry) => entry.label).join(" · ")}
+  {@const active = tool === item.id}
+  <button
+    type="button"
+    title={label}
+    aria-label={label}
+    aria-pressed={active}
+    disabled={!bitmap}
+    class={[
+      "relative grid size-[28px] place-items-center rounded-[4px] transition-colors duration-100 motion-reduce:transition-none",
+      "disabled:pointer-events-none disabled:opacity-40",
+      active ? "bg-tomato-soft text-tomato-text" : "text-text-muted hover:bg-divider/65 hover:text-text",
+    ]}
+    onclick={() => selectTool(item.id)}
+  >
+    <Icon
+      name={item.icon}
+      size={16}
+      accent={item.id === "pen" ? penColor : item.id === "highlighter" ? highlighterColor : undefined}
+    />
+    {#if slot.tools.length > 1}
+      <svg class="absolute right-[2px] bottom-[2px]" width="4" height="4" viewBox="0 0 4 4" aria-hidden="true">
+        <path d="M4 0v4H0z" fill="currentColor" />
+      </svg>
+    {/if}
+  </button>
+{/snippet}
+
       <div class="window-enter relative flex h-screen flex-col overflow-hidden rounded-[8px] border border-border bg-bg">
   <!-- 상단 툴바 + 창 제어 -->
   <header
@@ -1425,29 +1478,11 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       role="toolbar"
       aria-label={t.title}
     >
-      {#each TOOLS as item (item.id)}
-        <button
-          type="button"
-          title={item.label}
-          aria-label={item.label}
-          aria-pressed={tool === item.id}
-          disabled={!bitmap}
-          class={[
-            "grid size-[28px] place-items-center rounded-[4px] transition-colors duration-100 motion-reduce:transition-none",
-            "disabled:pointer-events-none disabled:opacity-40",
-            tool === item.id
-              ? "bg-tomato-soft text-tomato-text"
-              : "text-text-muted hover:bg-divider/65 hover:text-text",
-          ]}
-          onclick={() => selectTool(item.id)}
-        >
-          <Icon
-            name={item.icon}
-            size={16}
-            accent={item.id === "pen" ? penColor : item.id === "highlighter" ? highlighterColor : undefined}
-          />
-        </button>
-      {/each}
+      {#each DRAW_SLOTS as slot (slot.id)}{@render toolButton(slot)}{/each}
+
+      <div class="mx-[4px] h-[16px] w-px bg-divider/70" aria-hidden="true"></div>
+
+      {#each IMAGE_SLOTS as slot (slot.id)}{@render toolButton(slot)}{/each}
 
       <button
         type="button"
@@ -1523,11 +1558,41 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     </div>
   </header>
 
-  <!-- 도구 옵션 줄 (도구가 선택된 편집 모드에서만 표시) -->
+  <!-- 도구 옵션 줄 (도구가 선택된 편집 모드에서만 표시). 지우개는 옵션이 없지만, 줄을 숨기면 이미지가 움직여 빈 채로 둡니다. -->
   {#if tool !== null || ocrMode}
     <div
       class="flex h-[38px] shrink-0 items-center justify-center gap-[12px] border-b border-divider/65 bg-surface/35 px-[16px] text-[12px] backdrop-blur-sm"
     >
+    {#if activeGroup}
+      <div
+        class="flex items-center gap-[2px]"
+        role="group"
+        aria-label={activeGroup.tools.map((item) => item.label).join(" · ")}
+      >
+        {#each activeGroup.tools as item (item.id)}
+          <button
+            type="button"
+            title={item.label}
+            aria-label={item.label}
+            aria-pressed={tool === item.id}
+            class={[
+              "grid size-[26px] place-items-center rounded-[4px] transition-colors duration-100 motion-reduce:transition-none",
+              tool === item.id
+                ? "bg-tomato-soft text-tomato-text"
+                : "text-text-muted hover:bg-divider/65 hover:text-text",
+            ]}
+            onclick={() => {
+              if (tool !== item.id) selectTool(item.id);
+            }}
+          >
+            <Icon name={item.icon} size={16} />
+          </button>
+        {/each}
+      </div>
+      {#if tool !== "cut" || cutBand}
+        <div class="h-[14px] w-px bg-divider/70" aria-hidden="true"></div>
+      {/if}
+    {/if}
     {#if usesColor}
       {@const palette = tool === "highlighter" ? HIGHLIGHTER_COLORS : PEN_COLORS}
       <div class="flex items-center gap-[6px]">
@@ -1564,9 +1629,6 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
           </button>
         {/each}
       </div>
-      {#if tool === "stamp"}
-        <span class="text-text-muted">{t.stampHint}</span>
-      {/if}
     {:else if tool === "mosaic"}
       <div class="flex items-center gap-[2px]" role="group" aria-label={t.tools.mosaic}>
         <button
@@ -1624,8 +1686,6 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
           </button>
         {/each}
       </div>
-    {:else if tool === "eraser"}
-      <span class="text-text-muted">{t.eraserHint}</span>
     {:else if tool === "crop"}
       <span class="text-text-muted tabular-nums">{Math.round(cropDraft.w)} × {Math.round(cropDraft.h)}</span>
       <button
@@ -1668,11 +1728,11 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
           <Icon name="check" size={13} />
           {t.cutApply}
         </button>
-      {:else}
-        <span class="text-text-muted">{t.cutHint}</span>
       {/if}
     {:else if ocrMode}
-      <span class="text-text-muted">{ocrLoading ? t.ocrLoading : ocrError ?? (ocrLines.length ? t.ocrHint : t.ocrEmpty)}</span>
+      {#if ocrLoading || ocrError || !ocrLines.length}
+        <span class="text-text-muted">{ocrLoading ? t.ocrLoading : (ocrError ?? t.ocrEmpty)}</span>
+      {/if}
       <button
         type="button"
         disabled={ocrLoading || !ocrLines.length}

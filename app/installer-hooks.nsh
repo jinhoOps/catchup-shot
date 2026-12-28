@@ -7,6 +7,25 @@
 ; 사용자의 스크린샷은 감시 폴더(사진\Screenshots 등)에 있고 여기서는 절대 건드리지 않습니다.
 ; 폴더 통째로 지우지(RMDir /r) 않고 이름을 아는 항목만 지운 뒤, 비었을 때만 폴더를 치웁니다.
 
+; 로그인할 때 실행: 새로 설치할 때만 기본으로 켭니다. 앱이 이미 있으면(업데이트, 덮어 설치) 사용자가 설정에서
+; 꺼 둔 값을 되살리지 않도록 건드리지 않습니다. 값의 모양은 platform-win의 autostart와 같아야 합니다.
+; 지우는 일은 Tauri 기본 제거 과정이 합니다(업데이트가 아닐 때 Run 값 삭제).
+Var CatchupFreshInstall
+
+!macro NSIS_HOOK_PREINSTALL
+  StrCpy $CatchupFreshInstall 1
+  ${If} $UpdateMode = 1
+  ${OrIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    StrCpy $CatchupFreshInstall 0
+  ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_POSTINSTALL
+  ${If} $CatchupFreshInstall = 1
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_POSTUNINSTALL
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1
