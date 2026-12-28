@@ -4,6 +4,7 @@ import {
   cursorForShapeHandle,
   hitTestSelectedShape,
   moveSelectedShape,
+  pickObject,
   resizeSelectedShape,
 } from "../src/lib/editor/selection.ts";
 
@@ -67,4 +68,32 @@ test("cursorForShapeHandle maps handles to CSS cursors", () => {
   assert.equal(cursorForShapeHandle("to"), "grab");
   assert.equal(cursorForShapeHandle("move"), "move");
   assert.equal(cursorForShapeHandle(null), "crosshair");
+});
+
+const box = (x, y, w, h) => ({ kind: "rect", rect: { x, y, w, h }, color: "#D63A24", width: 4 });
+const pen = { kind: "pen", points: [{ x: 50, y: 50 }, { x: 90, y: 50 }], color: "#D63A24", width: 5 };
+
+test("pickObject prefers drawn objects, then the smallest enclosing rect", () => {
+  const ops = [box(20, 20, 60, 60), pen, box(0, 0, 200, 200)];
+  assert.deepEqual(pickObject(ops, null, { x: 60, y: 51 }, 1), { index: 1, handle: "move" });
+  assert.deepEqual(pickObject(ops, 2, { x: 60, y: 51 }, 1), { index: 1, handle: "move" });
+  assert.deepEqual(pickObject(ops, null, { x: 40, y: 68 }, 1), { index: 0, handle: "move" });
+  assert.deepEqual(pickObject(ops, null, { x: 150, y: 150 }, 1), { index: 2, handle: "move" });
+  assert.equal(pickObject(ops, null, { x: 300, y: 300 }, 1), null);
+});
+
+test("pickObject keeps the selected object's resize handle on top", () => {
+  const ops = [box(50, 50, 100, 100), pen];
+  assert.deepEqual(pickObject(ops, null, { x: 50, y: 50 }, 1), { index: 1, handle: "move" });
+  assert.deepEqual(pickObject(ops, 0, { x: 50, y: 50 }, 1), { index: 0, handle: "nw" });
+});
+
+test("strokes move as a whole within bounds and mosaic areas resize", () => {
+  const moved = moveSelectedShape(pen, { x: 500, y: -10 }, 200, 100);
+  assert.deepEqual(moved.points, [{ x: 160, y: 40 }, { x: 200, y: 40 }]);
+  assert.equal(resizeSelectedShape(pen, "se", { x: 1, y: 1 }, 200, 100, false), pen);
+
+  const mosaic = { kind: "mosaic", rect: { x: 10, y: 10, w: 40, h: 40 }, blockSize: 10 };
+  const resized = resizeSelectedShape(mosaic, "se", { x: 80, y: 60 }, 200, 100, false);
+  assert.deepEqual(resized.rect, { x: 10, y: 10, w: 70, h: 50 });
 });

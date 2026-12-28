@@ -61,11 +61,10 @@ const SHOTS = {
         })()`);
         // 캔버스 안 비율 좌표(데모 영수증 장면 기준)
         const at = (fx, fy) => ({ x: box.x + box.w * fx, y: box.y + box.h * fy });
-        await page.eval(`document.querySelector('[aria-label="사각형"]').click()`);
-        await drag(page, at(0.226, 0.61), at(0.775, 0.686));
-        // 화살표는 숫자 스탬프와 한 묶음이라, 묶음을 켠 뒤 옵션 줄에서 고릅니다.
-        await page.eval(`document.querySelector('[aria-label="숫자 스탬프 · 화살표"]').click()`);
+        // 사각형은 화살표와 한 묶음의 기본값이라, 묶음을 누르면 바로 켜지고 화살표는 옵션 줄에서 고릅니다.
+        await page.eval(`document.querySelector('[aria-label="사각형 · 숫자 스탬프 · 화살표 · 객체 선택"]').click()`);
         await sleep(100);
+        await drag(page, at(0.226, 0.61), at(0.775, 0.686));
         await page.eval(`document.querySelector('[aria-label="화살표"]').click()`);
         await drag(page, at(0.93, 0.9), at(0.79, 0.705));
       },

@@ -363,6 +363,7 @@ export const ko = {
     zoomActual: "100% 원본 크기로 보기",
     zoomFit: "창 크기에 맞추기",
     tools: {
+      select: "객체 선택",
       pen: "펜",
       highlighter: "형광펜",
       eraser: "지우개",

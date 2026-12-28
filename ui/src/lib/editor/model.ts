@@ -1,12 +1,22 @@
 // 간단 스크린샷 편집기의 도형 모델, 캔버스 합성 렌더링, 지우개 적중 판정.
 import type { Kept } from "./cut";
 import { drawHighlighterStroke } from "./highlighter";
-import { constrainPoint45, distToSegment } from "./selection";
-import { drawStamp, hitTestStamp } from "./stamp";
+import { constrainPoint45 } from "./selection";
+import { drawStamp } from "./stamp";
 
 export { constrainPoint45 };
 
-export type Tool = "pen" | "highlighter" | "eraser" | "arrow" | "rect" | "stamp" | "mosaic" | "crop" | "cut";
+export type Tool =
+  | "select"
+  | "pen"
+  | "highlighter"
+  | "eraser"
+  | "arrow"
+  | "rect"
+  | "stamp"
+  | "mosaic"
+  | "crop"
+  | "cut";
 export type MosaicMode = "brush" | "rect";
 
 export interface Point {
@@ -406,50 +416,4 @@ function drawMosaicStroke(
   mctx.restore();
 
   ctx.drawImage(mosaicMaskCanvas, sx, sy);
-}
-
-/** 지우개 도구가 `pt` 주변 `tolerance` px 안에서 이 주석과 닿았는지 판정합니다. */
-export function hitTestOp(op: EditorOp, pt: Point, tolerance: number): boolean {
-  switch (op.kind) {
-    case "pen":
-    case "highlighter":
-    case "mosaic-stroke": {
-      const r = tolerance + op.width / 2;
-      const first = op.points[0];
-      if (!first) return false;
-      if (op.points.length === 1) {
-        return Math.hypot(pt.x - first.x, pt.y - first.y) <= r;
-      }
-      for (let i = 0; i < op.points.length - 1; i += 1) {
-        const a = op.points[i];
-        const b = op.points[i + 1];
-        if (a && b && distToSegment(pt, a, b) <= r) return true;
-      }
-      return false;
-    }
-    case "arrow":
-      return distToSegment(pt, op.from, op.to) <= tolerance + Math.max(op.width / 2, 6);
-    case "rect": {
-      const r = tolerance + op.width / 2;
-      const x1 = op.rect.x;
-      const y1 = op.rect.y;
-      const x2 = op.rect.x + op.rect.w;
-      const y2 = op.rect.y + op.rect.h;
-      return (
-        distToSegment(pt, { x: x1, y: y1 }, { x: x2, y: y1 }) <= r ||
-        distToSegment(pt, { x: x2, y: y1 }, { x: x2, y: y2 }) <= r ||
-        distToSegment(pt, { x: x2, y: y2 }, { x: x1, y: y2 }) <= r ||
-        distToSegment(pt, { x: x1, y: y2 }, { x: x1, y: y1 }) <= r
-      );
-    }
-    case "stamp":
-      return hitTestStamp(op, pt, tolerance);
-    case "mosaic":
-      return (
-        pt.x >= op.rect.x - tolerance &&
-        pt.x <= op.rect.x + op.rect.w + tolerance &&
-        pt.y >= op.rect.y - tolerance &&
-        pt.y <= op.rect.y + op.rect.h + tolerance
-      );
-  }
 }

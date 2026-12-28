@@ -1,13 +1,13 @@
-// 화살표·사각형·숫자 스탬프 선택 상태의 적중 판정, 이동, 핸들 크기 조절 및 기하 유틸리티.
+// 주석 선택 상태의 적중 판정, 이동, 핸들 크기 조절 및 기하 유틸리티.
 import type { EditorOp, Point, Rect } from "./model";
 
-export type SelectableShape = Extract<EditorOp, { kind: "arrow" | "rect" | "stamp" }>;
 export type ShapeHandle = "move" | "from" | "to" | "nw" | "ne" | "se" | "sw";
 
 export const MIN_SHAPE_SIZE = 4;
 
-export function isSelectableShape(op: EditorOp | null | undefined): op is SelectableShape {
-  return op?.kind === "arrow" || op?.kind === "rect" || op?.kind === "stamp";
+/** 그린 직후 선택 상태로 남는 주석인지. 객체 선택 도구로는 종류와 관계없이 고를 수 있습니다. */
+export function staysSelected(op: EditorOp): boolean {
+  return op.kind === "arrow" || op.kind === "rect" || op.kind === "stamp";
 }
 
 /** Shift를 누른 상태에서 화살표를 45도 단위로 맞춥니다. */
@@ -43,9 +43,103 @@ function clampToBounds(p: Point, boundsW: number, boundsH: number): Point {
   };
 }
 
-/** 선택된 도형(`arrow` | `rect` | `stamp`)의 핸들 또는 이동 영역 적중 여부를 판정합니다. */
+/** `pt` 주변 `tolerance` px 안에서 이 주석과 닿았는지 판정합니다(지우개와 객체 선택). 사각형은 테두리만 봅니다. */
+export function hitTestOp(op: EditorOp, pt: Point, tolerance: number): boolean {
+  switch (op.kind) {
+    case "pen":
+    case "highlighter":
+    case "mosaic-stroke": {
+      const r = tolerance + op.width / 2;
+      const first = op.points[0];
+      if (!first) return false;
+      if (op.points.length === 1) {
+        return Math.hypot(pt.x - first.x, pt.y - first.y) <= r;
+      }
+      for (let i = 0; i < op.points.length - 1; i += 1) {
+        const a = op.points[i];
+        const b = op.points[i + 1];
+        if (a && b && distToSegment(pt, a, b) <= r) return true;
+      }
+      return false;
+    }
+    case "arrow":
+      return distToSegment(pt, op.from, op.to) <= tolerance + Math.max(op.width / 2, 6);
+    case "rect": {
+      const r = tolerance + op.width / 2;
+      const x1 = op.rect.x;
+      const y1 = op.rect.y;
+      const x2 = op.rect.x + op.rect.w;
+      const y2 = op.rect.y + op.rect.h;
+      return (
+        distToSegment(pt, { x: x1, y: y1 }, { x: x2, y: y1 }) <= r ||
+        distToSegment(pt, { x: x2, y: y1 }, { x: x2, y: y2 }) <= r ||
+        distToSegment(pt, { x: x2, y: y2 }, { x: x1, y: y2 }) <= r ||
+        distToSegment(pt, { x: x1, y: y2 }, { x: x1, y: y1 }) <= r
+      );
+    }
+    case "stamp":
+      return Math.hypot(pt.x - op.at.x, pt.y - op.at.y) <= op.width / 2 + tolerance;
+    case "mosaic":
+      return (
+        pt.x >= op.rect.x - tolerance &&
+        pt.x <= op.rect.x + op.rect.w + tolerance &&
+        pt.y >= op.rect.y - tolerance &&
+        pt.y <= op.rect.y + op.rect.h + tolerance
+      );
+  }
+}
+
+/**
+ * 객체 선택 도구로 `pt`를 눌렀을 때 잡히는 주석과 핸들. 이미 고른 주석의 크기 조절 핸들이 먼저이고,
+ * 다음은 가장 위에 그려진 주석, 마지막은 `pt`를 둘러싼 가장 작은 사각형입니다(빈 안쪽을 눌러도 잡히게).
+ */
+export function pickObject(
+  ops: readonly EditorOp[],
+  selected: number | null,
+  pt: Point,
+  scale: number,
+): { index: number; handle: ShapeHandle } | null {
+  const current = selected === null ? undefined : ops[selected];
+  if (selected !== null && current) {
+    const handle = hitTestSelectedShape(current, pt, scale);
+    if (handle && handle !== "move") return { index: selected, handle };
+  }
+
+  const tol = 6 / Math.max(scale, 0.1);
+  let inside: number | null = null;
+  let insideArea = Infinity;
+  for (let i = ops.length - 1; i >= 0; i -= 1) {
+    const op = ops[i];
+    if (!op) continue;
+    if (hitTestOp(op, pt, tol)) return { index: i, handle: "move" };
+    if (op.kind !== "rect") continue;
+    const { x, y, w, h } = op.rect;
+    if (pt.x >= x && pt.x <= x + w && pt.y >= y && pt.y <= y + h && w * h < insideArea) {
+      inside = i;
+      insideArea = w * h;
+    }
+  }
+  return inside === null ? null : { index: inside, handle: "move" };
+}
+
+/** 점들을 감싸는 사각형. */
+export function boundsOfPoints(points: readonly Point[]): Rect {
+  let x1 = Infinity;
+  let y1 = Infinity;
+  let x2 = -Infinity;
+  let y2 = -Infinity;
+  for (const p of points) {
+    x1 = Math.min(x1, p.x);
+    y1 = Math.min(y1, p.y);
+    x2 = Math.max(x2, p.x);
+    y2 = Math.max(y2, p.y);
+  }
+  return points.length ? { x: x1, y: y1, w: x2 - x1, h: y2 - y1 } : { x: 0, y: 0, w: 0, h: 0 };
+}
+
+/** 선택된 주석의 핸들 또는 이동 영역 적중 여부를 판정합니다. */
 export function hitTestSelectedShape(
-  op: SelectableShape,
+  op: EditorOp,
   pt: Point,
   scale: number,
 ): ShapeHandle | null {
@@ -55,6 +149,11 @@ export function hitTestSelectedShape(
   // 스탬프는 크기를 옵션 줄에서만 바꾸므로 핸들 없이 이동만 합니다.
   if (op.kind === "stamp") {
     return Math.hypot(pt.x - op.at.x, pt.y - op.at.y) <= op.width / 2 + 2 / s ? "move" : null;
+  }
+
+  // 펜·형광펜·모자이크 펜은 크기 조절 없이 이동만 합니다.
+  if (op.kind === "pen" || op.kind === "highlighter" || op.kind === "mosaic-stroke") {
+    return hitTestOp(op, pt, 6 / s) ? "move" : null;
   }
 
   if (op.kind === "arrow") {
@@ -98,7 +197,7 @@ export function hitTestSelectedShape(
   }
   if (bestKind) return bestKind;
 
-  const pad = Math.max(op.width / 2, 6 / s);
+  const pad = Math.max(op.kind === "rect" ? op.width / 2 : 0, 6 / s);
   const inOuter = pt.x >= x - pad && pt.x <= x + w + pad && pt.y >= y - pad && pt.y <= y + h + pad;
   return inOuter ? "move" : null;
 }
@@ -122,11 +221,11 @@ export function cursorForShapeHandle(handle: ShapeHandle | null): string {
 }
 
 export function moveSelectedShape(
-  origin: SelectableShape,
+  origin: EditorOp,
   delta: Point,
   boundsW: number,
   boundsH: number,
-): SelectableShape {
+): EditorOp {
   if (origin.kind === "stamp") {
     const r = origin.width / 2;
     return {
@@ -138,7 +237,7 @@ export function moveSelectedShape(
     };
   }
 
-  if (origin.kind === "rect") {
+  if (origin.kind === "rect" || origin.kind === "mosaic") {
     const nx = clampVal(origin.rect.x + delta.x, 0, Math.max(0, boundsW - origin.rect.w));
     const ny = clampVal(origin.rect.y + delta.y, 0, Math.max(0, boundsH - origin.rect.h));
     return {
@@ -147,12 +246,13 @@ export function moveSelectedShape(
     };
   }
 
-  const minDx = -Math.min(origin.from.x, origin.to.x);
-  const maxDx = boundsW - Math.max(origin.from.x, origin.to.x);
-  const minDy = -Math.min(origin.from.y, origin.to.y);
-  const maxDy = boundsH - Math.max(origin.from.y, origin.to.y);
-  const dx = clampVal(delta.x, minDx, Math.max(minDx, maxDx));
-  const dy = clampVal(delta.y, minDy, Math.max(minDy, maxDy));
+  const b = boundsOfPoints(origin.kind === "arrow" ? [origin.from, origin.to] : origin.points);
+  const dx = clampVal(delta.x, -b.x, Math.max(-b.x, boundsW - b.x - b.w));
+  const dy = clampVal(delta.y, -b.y, Math.max(-b.y, boundsH - b.y - b.h));
+
+  if (origin.kind !== "arrow") {
+    return { ...origin, points: origin.points.map((p) => ({ x: p.x + dx, y: p.y + dy })) };
+  }
 
   return {
     ...origin,
@@ -162,14 +262,14 @@ export function moveSelectedShape(
 }
 
 export function resizeSelectedShape(
-  origin: SelectableShape,
+  origin: EditorOp,
   handle: Exclude<ShapeHandle, "move">,
   pt: Point,
   boundsW: number,
   boundsH: number,
   shiftKey: boolean,
-): SelectableShape {
-  if (origin.kind === "stamp") return origin;
+): EditorOp {
+  if (origin.kind !== "arrow" && origin.kind !== "rect" && origin.kind !== "mosaic") return origin;
   const clamped = clampToBounds(pt, boundsW, boundsH);
 
   if (origin.kind === "arrow") {
