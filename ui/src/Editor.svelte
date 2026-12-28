@@ -1,5 +1,5 @@
 <script lang="ts">
-  // 간단 스크린샷 편집 창: 펜, 형광펜, 지우개, 화살표, 사각형, 숫자 스탬프, 모자이크, 자르기, 중간 잘라내기, Undo/Redo, 복사, Catchup 저장.
+  // 간단 스크린샷 편집 창: 객체 선택, 펜, 형광펜, 지우개, 화살표, 사각형, 숫자 스탬프, 모자이크, 자르기, 중간 잘라내기, Undo/Redo, 복사, Catchup 저장.
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { onMount } from "svelte";
@@ -45,7 +45,6 @@ import {
     DEFAULT_HIGHLIGHTER_COLOR,
     DEFAULT_PEN_COLOR,
     HIGHLIGHTER_COLORS,
-    hitTestOp,
     MIN_CROP_SIZE,
     MOSAIC_SIZES,
     normalizeRect,
@@ -60,12 +59,14 @@ import {
     type Tool,
   } from "./lib/editor/model";
   import {
+    boundsOfPoints,
     cursorForShapeHandle,
+    hitTestOp,
     hitTestSelectedShape,
-    isSelectableShape,
     moveSelectedShape,
+    pickObject,
     resizeSelectedShape,
-    type SelectableShape,
+    staysSelected,
     type ShapeHandle,
   } from "./lib/editor/selection";
   import { findStampAt, nextStampNumber } from "./lib/editor/stamp";
@@ -76,7 +77,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   const t = ko.editor;
 
   type ToolItem = { id: Tool; icon: IconName; label: string };
-  /** 상단 버튼 하나. 도구가 둘이면 묶음이고, 옵션 줄 맨 왼쪽에서 서로 바꿉니다(첫 도구가 기본). */
+  /** 상단 버튼 하나. 도구가 둘 이상이면 묶음이고, 옵션 줄 맨 왼쪽에서 서로 바꿉니다(첫 도구가 기본). */
   type ToolSlot = { id: string; tools: readonly [ToolItem, ...ToolItem[]] };
 
   const DRAW_SLOTS: readonly ToolSlot[] = [
@@ -84,12 +85,13 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     { id: "highlighter", tools: [{ id: "highlighter", icon: "highlighter", label: t.tools.highlighter }] },
     { id: "mosaic", tools: [{ id: "mosaic", icon: "mosaic", label: t.tools.mosaic }] },
     { id: "eraser", tools: [{ id: "eraser", icon: "eraser", label: t.tools.eraser }] },
-    { id: "rect", tools: [{ id: "rect", icon: "square", label: t.tools.rect }] },
     {
       id: "marks",
       tools: [
+        { id: "rect", icon: "square", label: t.tools.rect },
         { id: "stamp", icon: "number-stamp", label: t.tools.stamp },
         { id: "arrow", icon: "arrow-up-right", label: t.tools.arrow },
+        { id: "select", icon: "mouse-pointer", label: t.tools.select },
       ],
     },
   ];
@@ -233,10 +235,14 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   let selectedOpIndex = $state<number | null>(null);
   let hoverPt = $state<Point | null>(null);
 
-  const selectedOp = $derived.by<SelectableShape | null>(() => {
-    if (selectedOpIndex === null) return null;
-    const op = ops[selectedOpIndex];
-    return isSelectableShape(op) ? op : null;
+  const selectedOp = $derived<EditorOp | null>(
+    selectedOpIndex === null ? null : (ops[selectedOpIndex] ?? null),
+  );
+  /** 옵션 줄에 보일 색·굵기의 기준 도구. 객체 선택 도구에서는 고른 주석을 그린 도구를 따릅니다. */
+  const optionTool = $derived.by<Tool | null>(() => {
+    if (tool !== "select") return tool;
+    if (!selectedOp) return null;
+    return selectedOp.kind === "mosaic-stroke" ? "mosaic" : selectedOp.kind;
   });
 
   let history = $state<EditorSnapshot[]>([]);
@@ -270,18 +276,29 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   const zoomPercent = $derived(Math.max(1, Math.round(displayLayout.scale * 100)));
 
   const activeColor = $derived(
-    selectedOp ? selectedOp.color : tool === "highlighter" ? highlighterColor : penColor,
+    selectedOp && "color" in selectedOp ? selectedOp.color : optionTool === "highlighter" ? highlighterColor : penColor,
   );
   const activeThicknessIndex = $derived.by<0 | 1 | 2>(() => {
-    if (selectedOp) {
-      const key = shapeWidthKey(selectedOp);
+    if (selectedOp && "color" in selectedOp) {
+      const key = strokeWidthKey(selectedOp.kind);
       const idx = STROKE_WIDTHS.findIndex((w) => w[key] === selectedOp.width);
       if (idx >= 0) return idx as 0 | 1 | 2;
     }
     return thicknessIndex;
   });
+  const activeMosaicIndex = $derived.by<0 | 1 | 2>(() => {
+    if (selectedOp && "blockSize" in selectedOp) {
+      const idx = MOSAIC_SIZES.findIndex((m) => m.blockSize === selectedOp.blockSize);
+      if (idx >= 0) return idx as 0 | 1 | 2;
+    }
+    return mosaicIndex;
+  });
   const usesColor = $derived(
-    tool === "pen" || tool === "highlighter" || tool === "arrow" || tool === "rect" || tool === "stamp",
+    optionTool === "pen" ||
+      optionTool === "highlighter" ||
+      optionTool === "arrow" ||
+      optionTool === "rect" ||
+      optionTool === "stamp",
   );
 
   const highlighterWidth = $derived(STROKE_WIDTHS[thicknessIndex].highlighter);
@@ -418,7 +435,8 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
   function selectTool(next: Tool) {
     cancelActivePointer();
-    selectedOpIndex = null;
+    // 방금 그린 도형을 고른 채 객체 선택으로 바꾸면 그대로 이어서 다듬습니다.
+    if (next !== "select" || tool === "select") selectedOpIndex = null;
     shapeHoverCursor = "crosshair";
     hoverPt = null;
     ocrMode = false;
@@ -530,25 +548,40 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   }
 
   function setColor(hex: string) {
-    if (tool === "highlighter") highlighterColor = hex;
+    if (optionTool === "highlighter") highlighterColor = hex;
     else penColor = hex;
-    if (selectedOpIndex !== null && selectedOp && selectedOp.color !== hex) {
-      ops = ops.map((op, i) => (i === selectedOpIndex && isSelectableShape(op) ? { ...op, color: hex } : op));
+    if (selectedOp && "color" in selectedOp && selectedOp.color !== hex) {
+      ops = ops.map((op, i) => (i === selectedOpIndex && "color" in op ? { ...op, color: hex } : op));
       pushSnapshot();
     }
   }
 
-  /** 선택한 도형의 굵기(스탬프는 지름)가 `STROKE_WIDTHS`의 어느 값인지. */
-  function shapeWidthKey(op: SelectableShape): "shape" | "stamp" {
-    return op.kind === "stamp" ? "stamp" : "shape";
+  /** 주석의 굵기(스탬프는 지름)가 `STROKE_WIDTHS`의 어느 값인지. */
+  function strokeWidthKey(
+    kind: "pen" | "highlighter" | "arrow" | "rect" | "stamp",
+  ): "pen" | "highlighter" | "shape" | "stamp" {
+    return kind === "arrow" || kind === "rect" ? "shape" : kind;
+  }
+
+  function setMosaicSize(idx: 0 | 1 | 2) {
+    mosaicIndex = idx;
+    const { blockSize, brushWidth } = MOSAIC_SIZES[idx];
+    if (selectedOp && "blockSize" in selectedOp && selectedOp.blockSize !== blockSize) {
+      const next: EditorOp =
+        selectedOp.kind === "mosaic"
+          ? { ...selectedOp, blockSize }
+          : { ...selectedOp, blockSize, width: brushWidth };
+      ops = ops.map((op, i) => (i === selectedOpIndex ? next : op));
+      pushSnapshot();
+    }
   }
 
   function setThickness(idx: 0 | 1 | 2) {
     thicknessIndex = idx;
-    if (selectedOpIndex !== null && selectedOp && bitmap) {
-      const nextWidth = STROKE_WIDTHS[idx][shapeWidthKey(selectedOp)];
+    if (selectedOp && "color" in selectedOp && bitmap) {
+      const nextWidth = STROKE_WIDTHS[idx][strokeWidthKey(selectedOp.kind)];
       if (selectedOp.width !== nextWidth) {
-        let next: SelectableShape = { ...selectedOp, width: nextWidth };
+        let next: EditorOp = { ...selectedOp, width: nextWidth };
         // 가장자리의 스탬프를 키웠을 때 이미지 밖으로 잘리지 않게 안쪽으로 당깁니다.
         if (next.kind === "stamp") next = moveSelectedShape(next, { x: 0, y: 0 }, bitmap.width, bitmap.height);
         ops = ops.map((op, i) => (i === selectedOpIndex ? next : op));
@@ -609,16 +642,17 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   function drawShapeSelectionOverlay(
     ctx: CanvasRenderingContext2D,
     view: Rect,
-    op: SelectableShape,
+    op: EditorOp,
     scale: number,
   ) {
     const inv = 1 / scale;
     ctx.save();
     ctx.translate(-view.x, -view.y);
 
-    if (op.kind === "rect") {
-      const { x, y, w, h } = op.rect;
-      const pad = Math.max(op.width / 2, 2 * inv) + 2 * inv;
+    if (op.kind !== "arrow" && op.kind !== "stamp") {
+      const resizable = op.kind === "rect" || op.kind === "mosaic";
+      const { x, y, w, h } = resizable ? op.rect : boundsOfPoints(op.points);
+      const pad = Math.max(op.kind === "mosaic" ? 0 : op.width / 2, 2 * inv) + 2 * inv;
       const gx = x - pad;
       const gy = y - pad;
       const gw = w + pad * 2;
@@ -634,12 +668,14 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       ctx.setLineDash([]);
 
       const hs = 8 * inv;
-      const corners: Point[] = [
-        { x, y },
-        { x: x + w, y },
-        { x: x + w, y: y + h },
-        { x, y: y + h },
-      ];
+      const corners: Point[] = resizable
+        ? [
+            { x, y },
+            { x: x + w, y },
+            { x: x + w, y: y + h },
+            { x, y: y + h },
+          ]
+        : [];
       ctx.fillStyle = "#FFFFFF";
       ctx.strokeStyle = "#D63A24";
       ctx.lineWidth = 1.5 * inv;
@@ -785,7 +821,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   let shapeAction: {
     kind: ShapeHandle;
     index: number;
-    origin: SelectableShape;
+    origin: EditorOp;
     start: Point;
     changed: boolean;
   } | null = null;
@@ -800,19 +836,14 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         ? cropHoverCursor
         : tool === "cut"
           ? cutHoverCursor
-        : selectedOp || tool === "stamp"
+        : tool === "select" && shapeHoverCursor === "crosshair"
+          ? "default"
+        : tool === "select" || selectedOp || tool === "stamp"
           ? shapeHoverCursor
           : showHighlighterCursor
             ? "none"
             : "crosshair",
   );
-
-  function cloneShape(op: SelectableShape): SelectableShape {
-    if (op.kind === "stamp") return { ...op, at: { ...op.at } };
-    return op.kind === "rect"
-      ? { ...op, rect: { ...op.rect } }
-      : { ...op, from: { ...op.from }, to: { ...op.to } };
-  }
 
   function cancelActivePointer() {
     if (pointerId !== null && canvasEl?.hasPointerCapture(pointerId)) {
@@ -940,9 +971,17 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
     // 스탬프 도구를 쓰는 동안에는 이미 찍은 스탬프를 언제든 다시 골라 옮기고, 빈 곳을 누르면 바로 다음 번호를 찍습니다.
     if (tool === "stamp") selectedOpIndex = stampAt(pt);
+    const picked = tool === "select" ? pickObject(ops, selectedOpIndex, pt, displayLayout.scale) : null;
+    if (tool === "select") {
+      selectedOpIndex = picked?.index ?? null;
+      if (!picked) {
+        shapeHoverCursor = "crosshair";
+        return;
+      }
+    }
 
     if (selectedOpIndex !== null && selectedOp) {
-      const hit = hitTestSelectedShape(selectedOp, pt, displayLayout.scale);
+      const hit = picked?.handle ?? hitTestSelectedShape(selectedOp, pt, displayLayout.scale);
       if (hit === null) {
         selectedOpIndex = null;
         shapeAction = null;
@@ -956,7 +995,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       shapeAction = {
         kind: hit,
         index: selectedOpIndex,
-        origin: cloneShape(selectedOp),
+        origin: cloneOps([selectedOp])[0] ?? selectedOp,
         start: pt,
         changed: false,
       };
@@ -1041,6 +1080,9 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         cropHoverCursor = cursorForCrop(hitCropHandle(pt, cropDraft));
       } else if (tool === "cut") {
         cutHoverCursor = cursorForCut(hitCutBand(pt));
+      } else if (tool === "select") {
+        const picked = pickObject(ops, selectedOpIndex, pt, displayLayout.scale);
+        shapeHoverCursor = cursorForShapeHandle(picked?.handle ?? null);
       } else if (tool === "stamp") {
         shapeHoverCursor = cursorForShapeHandle(stampAt(pt) === null ? null : "move");
       } else if (selectedOp) {
@@ -1197,7 +1239,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
     if (valid) {
       ops = [...ops, committed];
-      if (isSelectableShape(committed)) {
+      if (staysSelected(committed)) {
         selectedOpIndex = ops.length - 1;
         if (committed.kind === "stamp") shapeHoverCursor = "move";
       }
@@ -1606,12 +1648,12 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
           </button>
         {/each}
       </div>
-      {#if tool !== "cut" || cutBand}
+      {#if (tool !== "cut" || cutBand) && (tool !== "select" || selectedOp)}
         <div class="h-[14px] w-px bg-divider/70" aria-hidden="true"></div>
       {/if}
     {/if}
     {#if usesColor}
-      {@const palette = tool === "highlighter" ? HIGHLIGHTER_COLORS : PEN_COLORS}
+      {@const palette = optionTool === "highlighter" ? HIGHLIGHTER_COLORS : PEN_COLORS}
       <div class="flex items-center gap-[6px]">
         {#each palette as swatch (swatch.hex)}
           <button
@@ -1642,11 +1684,12 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
             ]}
             onclick={() => setThickness(idx as 0 | 1 | 2)}
           >
-            {tool === "stamp" ? t.stampSize[w.key] : t.thickness[w.key]}
+            {optionTool === "stamp" ? t.stampSize[w.key] : t.thickness[w.key]}
           </button>
         {/each}
       </div>
-    {:else if tool === "mosaic"}
+    {:else if optionTool === "mosaic"}
+      {#if tool === "mosaic"}
       <div class="flex items-center gap-[2px]" role="group" aria-label={t.tools.mosaic}>
         <button
           type="button"
@@ -1686,18 +1729,19 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         </button>
       </div>
       <div class="h-[14px] w-px bg-divider/70" aria-hidden="true"></div>
+      {/if}
       <div class="flex items-center gap-[4px]">
         {#each MOSAIC_SIZES as m, idx (m.key)}
           <button
             type="button"
-            aria-pressed={mosaicIndex === idx}
+            aria-pressed={activeMosaicIndex === idx}
             class={[
               "rounded-[4px] px-[8px] py-[3px] transition-colors duration-100 motion-reduce:transition-none",
-              mosaicIndex === idx
+              activeMosaicIndex === idx
                 ? "bg-tomato-soft font-medium text-tomato-text"
                 : "text-text-muted hover:bg-divider hover:text-text",
             ]}
-            onclick={() => (mosaicIndex = idx as 0 | 1 | 2)}
+            onclick={() => setMosaicSize(idx as 0 | 1 | 2)}
           >
             {t.mosaicSize[m.key]}
           </button>

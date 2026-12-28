@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   hitTestSelectedShape,
-  isSelectableShape,
   moveSelectedShape,
   resizeSelectedShape,
+  staysSelected,
 } from "../src/lib/editor/selection.ts";
 import { findStampAt, nextStampNumber, stampInk } from "../src/lib/editor/stamp.ts";
 
@@ -27,7 +27,7 @@ test("findStampAt picks the topmost stamp and ignores other shapes", () => {
 
 test("stamps are selectable, move-only, and stay fully inside the image", () => {
   const op = stamp(1, 50, 50);
-  assert.ok(isSelectableShape(op));
+  assert.ok(staysSelected(op));
   assert.equal(hitTestSelectedShape(op, { x: 65, y: 50 }, 1), "move");
   assert.equal(hitTestSelectedShape(op, { x: 80, y: 50 }, 1), null);
   assert.deepEqual(moveSelectedShape(op, { x: 10, y: -5 }, 200, 100).at, { x: 60, y: 45 });
