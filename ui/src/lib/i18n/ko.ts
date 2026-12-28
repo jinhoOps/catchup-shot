@@ -368,6 +368,7 @@ export const ko = {
       eraser: "지우개",
       arrow: "화살표",
       rect: "사각형",
+      stamp: "숫자 스탬프",
       mosaic: "모자이크",
       crop: "자르기",
       ocr: "텍스트 선택",
@@ -381,6 +382,12 @@ export const ko = {
       medium: "보통",
       thick: "굵게",
     },
+    stampSize: {
+      thin: "작게",
+      medium: "보통",
+      thick: "크게",
+    },
+    stampHint: "클릭해 번호 찍기 · 끌어서 옮기기",
     mosaicSize: {
       small: "작게",
       medium: "보통",
