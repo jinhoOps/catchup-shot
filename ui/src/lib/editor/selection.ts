@@ -1,13 +1,13 @@
-// 화살표·사각형 도형 선택 상태의 적중 판정, 이동, 핸들 크기 조절 및 기하 유틸리티.
+// 화살표·사각형·숫자 스탬프 선택 상태의 적중 판정, 이동, 핸들 크기 조절 및 기하 유틸리티.
 import type { EditorOp, Point, Rect } from "./model";
 
-export type SelectableShape = Extract<EditorOp, { kind: "arrow" | "rect" }>;
+export type SelectableShape = Extract<EditorOp, { kind: "arrow" | "rect" | "stamp" }>;
 export type ShapeHandle = "move" | "from" | "to" | "nw" | "ne" | "se" | "sw";
 
 export const MIN_SHAPE_SIZE = 4;
 
 export function isSelectableShape(op: EditorOp | null | undefined): op is SelectableShape {
-  return op?.kind === "arrow" || op?.kind === "rect";
+  return op?.kind === "arrow" || op?.kind === "rect" || op?.kind === "stamp";
 }
 
 /** Shift를 누른 상태에서 화살표를 45도 단위로 맞춥니다. */
@@ -43,7 +43,7 @@ function clampToBounds(p: Point, boundsW: number, boundsH: number): Point {
   };
 }
 
-/** 선택된 도형(`arrow` | `rect`)의 핸들 또는 이동 영역 적중 여부를 판정합니다. */
+/** 선택된 도형(`arrow` | `rect` | `stamp`)의 핸들 또는 이동 영역 적중 여부를 판정합니다. */
 export function hitTestSelectedShape(
   op: SelectableShape,
   pt: Point,
@@ -51,6 +51,11 @@ export function hitTestSelectedShape(
 ): ShapeHandle | null {
   const s = Math.max(scale, 0.1);
   const handleTol = 9 / s;
+
+  // 스탬프는 크기를 옵션 줄에서만 바꾸므로 핸들 없이 이동만 합니다.
+  if (op.kind === "stamp") {
+    return Math.hypot(pt.x - op.at.x, pt.y - op.at.y) <= op.width / 2 + 2 / s ? "move" : null;
+  }
 
   if (op.kind === "arrow") {
     const dTo = Math.hypot(pt.x - op.to.x, pt.y - op.to.y);
@@ -122,6 +127,17 @@ export function moveSelectedShape(
   boundsW: number,
   boundsH: number,
 ): SelectableShape {
+  if (origin.kind === "stamp") {
+    const r = origin.width / 2;
+    return {
+      ...origin,
+      at: {
+        x: clampVal(origin.at.x + delta.x, Math.min(r, boundsW / 2), Math.max(boundsW - r, boundsW / 2)),
+        y: clampVal(origin.at.y + delta.y, Math.min(r, boundsH / 2), Math.max(boundsH - r, boundsH / 2)),
+      },
+    };
+  }
+
   if (origin.kind === "rect") {
     const nx = clampVal(origin.rect.x + delta.x, 0, Math.max(0, boundsW - origin.rect.w));
     const ny = clampVal(origin.rect.y + delta.y, 0, Math.max(0, boundsH - origin.rect.h));
@@ -153,6 +169,7 @@ export function resizeSelectedShape(
   boundsH: number,
   shiftKey: boolean,
 ): SelectableShape {
+  if (origin.kind === "stamp") return origin;
   const clamped = clampToBounds(pt, boundsW, boundsH);
 
   if (origin.kind === "arrow") {

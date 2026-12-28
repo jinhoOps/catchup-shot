@@ -1,5 +1,5 @@
 <script lang="ts">
-  // 간단 스크린샷 편집 창: 펜, 형광펜, 지우개, 화살표, 사각형, 모자이크, 자르기, Undo/Redo, 복사, Catchup 저장.
+  // 간단 스크린샷 편집 창: 펜, 형광펜, 지우개, 화살표, 사각형, 숫자 스탬프, 모자이크, 자르기, Undo/Redo, 복사, Catchup 저장.
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { onMount } from "svelte";
@@ -50,6 +50,7 @@ import {
     type SelectableShape,
     type ShapeHandle,
   } from "./lib/editor/selection";
+  import { findStampAt, nextStampNumber } from "./lib/editor/stamp";
   import { ko } from "./lib/i18n/ko";
   import { showError, showToast } from "./lib/toast.svelte";
 import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./lib/types";
@@ -62,6 +63,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     { id: "eraser", icon: "eraser", label: t.tools.eraser },
     { id: "arrow", icon: "arrow-up-right", label: t.tools.arrow },
     { id: "rect", icon: "square", label: t.tools.rect },
+    { id: "stamp", icon: "number-stamp", label: t.tools.stamp },
     { id: "mosaic", icon: "mosaic", label: t.tools.mosaic },
     { id: "crop", icon: "crop", label: t.tools.crop },
   ];
@@ -224,12 +226,15 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   );
   const activeThicknessIndex = $derived.by<0 | 1 | 2>(() => {
     if (selectedOp) {
-      const idx = STROKE_WIDTHS.findIndex((w) => w.shape === selectedOp.width);
+      const key = shapeWidthKey(selectedOp);
+      const idx = STROKE_WIDTHS.findIndex((w) => w[key] === selectedOp.width);
       if (idx >= 0) return idx as 0 | 1 | 2;
     }
     return thicknessIndex;
   });
-  const usesColor = $derived(tool === "pen" || tool === "highlighter" || tool === "arrow" || tool === "rect");
+  const usesColor = $derived(
+    tool === "pen" || tool === "highlighter" || tool === "arrow" || tool === "rect" || tool === "stamp",
+  );
 
   const highlighterWidth = $derived(STROKE_WIDTHS[thicknessIndex].highlighter);
   const highlighterNib = $derived(getHighlighterNib(highlighterWidth));
@@ -424,12 +429,20 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     }
   }
 
+  /** 선택한 도형의 굵기(스탬프는 지름)가 `STROKE_WIDTHS`의 어느 값인지. */
+  function shapeWidthKey(op: SelectableShape): "shape" | "stamp" {
+    return op.kind === "stamp" ? "stamp" : "shape";
+  }
+
   function setThickness(idx: 0 | 1 | 2) {
     thicknessIndex = idx;
-    if (selectedOpIndex !== null && selectedOp) {
-      const nextWidth = STROKE_WIDTHS[idx].shape;
+    if (selectedOpIndex !== null && selectedOp && bitmap) {
+      const nextWidth = STROKE_WIDTHS[idx][shapeWidthKey(selectedOp)];
       if (selectedOp.width !== nextWidth) {
-        ops = ops.map((op, i) => (i === selectedOpIndex && isSelectableShape(op) ? { ...op, width: nextWidth } : op));
+        let next: SelectableShape = { ...selectedOp, width: nextWidth };
+        // 가장자리의 스탬프를 키웠을 때 이미지 밖으로 잘리지 않게 안쪽으로 당깁니다.
+        if (next.kind === "stamp") next = moveSelectedShape(next, { x: 0, y: 0 }, bitmap.width, bitmap.height);
+        ops = ops.map((op, i) => (i === selectedOpIndex ? next : op));
         pushSnapshot();
       }
     }
@@ -523,6 +536,16 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         ctx.fillRect(c.x - hs / 2, c.y - hs / 2, hs, hs);
         ctx.strokeRect(c.x - hs / 2, c.y - hs / 2, hs, hs);
       }
+    } else if (op.kind === "stamp") {
+      ctx.lineWidth = 1.25 * inv;
+      ctx.setLineDash([4 * inv, 3 * inv]);
+      ctx.beginPath();
+      ctx.arc(op.at.x, op.at.y, op.width / 2 + 3 * inv, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(29, 23, 21, 0.72)";
+      ctx.stroke();
+      ctx.lineDashOffset = 3.5 * inv;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+      ctx.stroke();
     } else {
       const r = 4.5 * inv;
       ctx.fillStyle = "#FFFFFF";
@@ -626,7 +649,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       ? "default"
       : tool === "crop"
         ? cropHoverCursor
-        : selectedOp
+        : selectedOp || tool === "stamp"
           ? shapeHoverCursor
           : showHighlighterCursor
             ? "none"
@@ -634,6 +657,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   );
 
   function cloneShape(op: SelectableShape): SelectableShape {
+    if (op.kind === "stamp") return { ...op, at: { ...op.at } };
     return op.kind === "rect"
       ? { ...op, rect: { ...op.rect } }
       : { ...op, from: { ...op.from }, to: { ...op.to } };
@@ -717,6 +741,11 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     }
   }
 
+  /** 스탬프 도구에서 `pt`에 있는 스탬프. 선택 표시보다 살짝 넓게 잡습니다. */
+  function stampAt(pt: Point): number | null {
+    return findStampAt(ops, pt, 2 / (displayLayout.scale || 1));
+  }
+
   function eraseAt(pt: Point) {
     const tol = 10 / (displayLayout.scale || 1);
     for (let i = ops.length - 1; i >= 0; i -= 1) {
@@ -733,6 +762,9 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     if (e.button !== 0 || !bitmap || !canvasEl || tool === null) return;
     e.preventDefault();
     const pt = clampPoint(clientToImage(e));
+
+    // 스탬프 도구를 쓰는 동안에는 이미 찍은 스탬프를 언제든 다시 골라 옮기고, 빈 곳을 누르면 바로 다음 번호를 찍습니다.
+    if (tool === "stamp") selectedOpIndex = stampAt(pt);
 
     if (selectedOpIndex !== null && selectedOp) {
       const hit = hitTestSelectedShape(selectedOp, pt, displayLayout.scale);
@@ -791,6 +823,13 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         color: penColor,
         width: spec.shape,
       };
+    } else if (tool === "stamp") {
+      draftOp = moveSelectedShape(
+        { kind: "stamp", at: pt, n: nextStampNumber(ops), color: penColor, width: spec.stamp },
+        { x: 0, y: 0 },
+        bitmap.width,
+        bitmap.height,
+      );
     } else if (tool === "mosaic") {
       const mosaicSpec = MOSAIC_SIZES[mosaicIndex];
       if (mosaicMode === "brush") {
@@ -819,6 +858,8 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     if (pointerId === null) {
       if (tool === "crop") {
         cropHoverCursor = cursorForCrop(hitCropHandle(pt, cropDraft));
+      } else if (tool === "stamp") {
+        shapeHoverCursor = cursorForShapeHandle(stampAt(pt) === null ? null : "move");
       } else if (selectedOp) {
         shapeHoverCursor = cursorForShapeHandle(hitTestSelectedShape(selectedOp, pt, displayLayout.scale));
       }
@@ -828,6 +869,8 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     lastPt = pt;
 
     if (shapeAction) {
+      // 고르기만 한 클릭이 실행 취소 기록에 남지 않게, 실제로 움직였을 때만 바꿉니다.
+      if (!shapeAction.changed && pt.x === shapeAction.start.x && pt.y === shapeAction.start.y) return;
       const nextShape =
         shapeAction.kind === "move"
           ? moveSelectedShape(
@@ -874,6 +917,8 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     } else if (draftOp.kind === "rect") {
       const end = e.shiftKey ? clampPoint(constrainSquareEnd(startPt, pt)) : pt;
       draftOp = { ...draftOp, rect: normalizeRect(startPt, end, bitmap.width, bitmap.height) };
+    } else if (draftOp.kind === "stamp") {
+      draftOp = moveSelectedShape({ ...draftOp, at: pt }, { x: 0, y: 0 }, bitmap.width, bitmap.height);
     } else if (draftOp.kind === "mosaic") {
       draftOp = { ...draftOp, rect: normalizeRect(startPt, pt, bitmap.width, bitmap.height) };
     }
@@ -956,12 +1001,13 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         ? committed.points.length >= 1
         : committed.kind === "arrow"
           ? Math.hypot(committed.to.x - committed.from.x, committed.to.y - committed.from.y) >= 4
-          : committed.rect.w >= 4 && committed.rect.h >= 4;
+          : committed.kind === "stamp" || (committed.rect.w >= 4 && committed.rect.h >= 4);
 
     if (valid) {
       ops = [...ops, committed];
-      if (committed.kind === "arrow" || committed.kind === "rect") {
+      if (isSelectableShape(committed)) {
         selectedOpIndex = ops.length - 1;
+        if (committed.kind === "stamp") shapeHoverCursor = "move";
       }
       pushSnapshot();
     }
@@ -1352,10 +1398,13 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
             ]}
             onclick={() => setThickness(idx as 0 | 1 | 2)}
           >
-            {t.thickness[w.key]}
+            {tool === "stamp" ? t.stampSize[w.key] : t.thickness[w.key]}
           </button>
         {/each}
       </div>
+      {#if tool === "stamp"}
+        <span class="text-text-muted">{t.stampHint}</span>
+      {/if}
     {:else if tool === "mosaic"}
       <div class="flex items-center gap-[2px]" role="group" aria-label={t.tools.mosaic}>
         <button

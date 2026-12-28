@@ -1,10 +1,11 @@
 // 간단 스크린샷 편집기의 도형 모델, 캔버스 합성 렌더링, 지우개 적중 판정.
 import { drawHighlighterStroke } from "./highlighter";
 import { constrainPoint45, distToSegment } from "./selection";
+import { drawStamp, hitTestStamp } from "./stamp";
 
 export { constrainPoint45 };
 
-export type Tool = "pen" | "highlighter" | "eraser" | "arrow" | "rect" | "mosaic" | "crop";
+export type Tool = "pen" | "highlighter" | "eraser" | "arrow" | "rect" | "stamp" | "mosaic" | "crop";
 export type MosaicMode = "brush" | "rect";
 
 export interface Point {
@@ -24,6 +25,8 @@ export type EditorOp =
   | { kind: "highlighter"; points: Point[]; color: string; width: number }
   | { kind: "arrow"; from: Point; to: Point; color: string; width: number }
   | { kind: "rect"; rect: Rect; color: string; width: number }
+  /** 숫자 스탬프. `at`은 원 중심, `width`는 지름입니다. */
+  | { kind: "stamp"; at: Point; n: number; color: string; width: number }
   | { kind: "mosaic"; rect: Rect; blockSize: number }
   | { kind: "mosaic-stroke"; points: Point[]; width: number; blockSize: number };
 
@@ -59,9 +62,9 @@ export const HIGHLIGHTER_COLORS: readonly Swatch[] = [
 ];
 
 export const STROKE_WIDTHS = [
-  { key: "thin", pen: 2.5, shape: 2.5, highlighter: 14 },
-  { key: "medium", pen: 5, shape: 4.5, highlighter: 24 },
-  { key: "thick", pen: 9, shape: 8, highlighter: 36 },
+  { key: "thin", pen: 2.5, shape: 2.5, highlighter: 14, stamp: 28 },
+  { key: "medium", pen: 5, shape: 4.5, highlighter: 24, stamp: 40 },
+  { key: "thick", pen: 9, shape: 8, highlighter: 36, stamp: 60 },
 ] as const;
 
 export const MOSAIC_SIZES = [
@@ -81,6 +84,8 @@ export function cloneOps(ops: readonly EditorOp[]): EditorOp[] {
         return { ...op, points: op.points.map((p) => ({ ...p })) };
       case "arrow":
         return { ...op, from: { ...op.from }, to: { ...op.to } };
+      case "stamp":
+        return { ...op, at: { ...op.at } };
       case "rect":
         return { ...op, rect: { ...op.rect } };
       case "mosaic":
@@ -149,6 +154,9 @@ function drawOp(ctx: CanvasRenderingContext2D, bitmap: ImageBitmap, op: EditorOp
       return;
     case "rect":
       drawRect(ctx, op.rect, op.color, op.width);
+      return;
+    case "stamp":
+      drawStamp(ctx, op);
       return;
   }
 }
@@ -431,6 +439,8 @@ export function hitTestOp(op: EditorOp, pt: Point, tolerance: number): boolean {
         distToSegment(pt, { x: x1, y: y2 }, { x: x1, y: y1 }) <= r
       );
     }
+    case "stamp":
+      return hitTestStamp(op, pt, tolerance);
     case "mosaic":
       return (
         pt.x >= op.rect.x - tolerance &&
