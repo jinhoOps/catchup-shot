@@ -63,6 +63,9 @@ const SHOTS = {
         const at = (fx, fy) => ({ x: box.x + box.w * fx, y: box.y + box.h * fy });
         await page.eval(`document.querySelector('[aria-label="사각형"]').click()`);
         await drag(page, at(0.226, 0.61), at(0.775, 0.686));
+        // 화살표는 숫자 스탬프와 한 묶음이라, 묶음을 켠 뒤 옵션 줄에서 고릅니다.
+        await page.eval(`document.querySelector('[aria-label="숫자 스탬프 · 화살표"]').click()`);
+        await sleep(100);
         await page.eval(`document.querySelector('[aria-label="화살표"]').click()`);
         await drag(page, at(0.93, 0.9), at(0.79, 0.705));
       },
