@@ -254,6 +254,7 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
       return pendingUpdate;
     },
     install_update: async () => {
+      if (params.get("blocked") === "1") throw "편집 창을 닫고 다시 눌러 주세요";
       await sleep(1500);
       // 실제로는 설치 프로그램이 뜨고 앱이 끝납니다. 개발용 가짜에서는 실패로 돌려줍니다.
       throw "업데이트를 설치하지 못했어요: 개발용 가짜에서는 설치하지 않아요";

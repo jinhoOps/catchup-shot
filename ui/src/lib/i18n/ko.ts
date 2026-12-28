@@ -338,6 +338,14 @@ export const ko = {
     copyFailed: "복사하지 못했어요",
     dragFailed: "끌어 놓지 못했어요",
   },
+  // 업데이트 팝업
+  updatePopup: {
+    title: (version: string) => `새 버전 v${version}`,
+    hint: "누르면 Catchup이 다시 시작돼요",
+    installing: "업데이트하는 중…",
+    install: "업데이트",
+    later: "나중에",
+  },
   // 간단 편집 창
   editor: {
     title: "편집",

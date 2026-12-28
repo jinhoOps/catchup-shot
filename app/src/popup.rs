@@ -6,17 +6,22 @@
 //!   다시 시작합니다(이 함수는 `shot:new`를 보낸 뒤에 불립니다).
 //! - 닫기(5초, 드래그 끝, 복사 후, Esc, 포커스를 얻었다가 잃음)는 UI가 판단해서 창을 닫습니다.
 //!   닫으면 창이 파괴되어 WebView2가 해제됩니다(숨기지 않음, 메모리 예산).
+//! - 업데이트 팝업([`show_update`])도 같은 자리에 같은 방식으로 뜨지만 창은 따로입니다. 새 스크린샷이
+//!   들어오면 비켜 주고(닫힘), 업데이트는 트레이 메뉴에 남습니다.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use catchup_core::ShotDto;
+use catchup_platform_win::toast::ScreenRect;
 use tauri::{
     AppHandle, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
 /// 팝업 창 라벨. `ui/popup.html`을 엽니다.
 pub const POPUP: &str = "popup";
+/// 업데이트 팝업 창 라벨. `ui/popup.html?mode=update`를 엽니다.
+pub const UPDATE_POPUP: &str = "update";
 
 /// 팝업 창을 만드는 스레드가 이미 돌고 있는지. 짧은 사이에 여러 장이 들어와도 창은 한 번만 만듭니다
 /// (팝업 UI가 뜰 때 최신 한 장을 직접 불러오고, 그 뒤로는 `shot:new`로 바꿉니다).
@@ -58,6 +63,9 @@ const COMPACT_HEIGHT: f64 = 66.0;
 /// 썸네일 미리보기 켜짐 팝업 크기(DESIGN.md §6-3).
 const FULL_WIDTH: f64 = 300.0;
 const FULL_HEIGHT: f64 = 238.0;
+/// 업데이트 팝업 크기(DESIGN.md §6-3).
+const UPDATE_WIDTH: f64 = 360.0;
+const UPDATE_HEIGHT: f64 = 66.0;
 /// 작업 영역 오른쪽 아래에서 띄우는 간격(논리 px).
 const MARGIN: f64 = 12.0;
 
@@ -99,9 +107,56 @@ pub fn show(app: &AppHandle, shot: &ShotDto) {
         );
         return;
     }
+    // 같은 자리에 뜨므로 업데이트 팝업은 비켜 줍니다. 업데이트는 트레이 메뉴에 남아 있습니다.
+    if let Some(update) = app.get_webview_window(UPDATE_POPUP) {
+        let _ = update.close();
+    }
     if let Err(err) = create(app) {
         tracing::error!(%err, "failed to create popup window");
     }
+}
+
+/// 새 버전이 준비됐다고 알리는 팝업을 띄웁니다. 사용자가 팝업의 "업데이트"를 눌러야 설치합니다.
+/// 이미 떠 있으면 그대로 둡니다. 트레이에서 직접 누른 결과라 미니 팝업 설정과 관계없이 보여 줍니다.
+pub fn show_update(app: &AppHandle) {
+    if app.get_webview_window(UPDATE_POPUP).is_some() {
+        return;
+    }
+    if let Err(err) = create_update(app) {
+        tracing::error!(%err, "failed to create update popup window");
+    }
+}
+
+fn create_update(app: &AppHandle) -> tauri::Result<()> {
+    let area = primary_work_area(app)?;
+    // 알림 토스트나 떠 있는 스크린샷 팝업이 있으면 그 위에 놓습니다.
+    let taken = app
+        .get_webview_window(POPUP)
+        .and_then(|win| window_rect(&win))
+        .or_else(|| {
+            area.and_then(|area| catchup_platform_win::toast::visible_toast(&area.toast_probes()))
+        });
+    let size = (UPDATE_WIDTH, UPDATE_HEIGHT);
+    open_window(
+        app,
+        UPDATE_POPUP,
+        "popup.html?mode=update",
+        size,
+        area,
+        taken,
+    )?;
+    Ok(())
+}
+
+fn window_rect(win: &WebviewWindow) -> Option<ScreenRect> {
+    let position = win.outer_position().ok()?;
+    let size = win.outer_size().ok()?;
+    Some(ScreenRect {
+        left: position.x,
+        top: position.y,
+        right: position.x + size.width as i32,
+        bottom: position.y + size.height as i32,
+    })
 }
 
 fn create(app: &AppHandle) -> tauri::Result<()> {
@@ -114,12 +169,29 @@ fn create(app: &AppHandle) -> tauri::Result<()> {
     };
     tracing::debug!(thumbnail, "creating popup window");
     let area = primary_work_area(app)?;
+    let toast =
+        area.and_then(|area| catchup_platform_win::toast::visible_toast(&area.toast_probes()));
+    let win = open_window(app, POPUP, url, size, area, toast)?;
+    if let Some(area) = area {
+        watch_toast(app, &win, area, size);
+    }
+    Ok(())
+}
+
+/// 포커스를 뺏지 않는 팝업 창을 작업 영역 오른쪽 아래에 만듭니다. `taken`과 겹치면 그 위에 놓습니다.
+fn open_window(
+    app: &AppHandle,
+    label: &str,
+    url: &str,
+    size: (f64, f64),
+    area: Option<WorkArea>,
+    taken: Option<ScreenRect>,
+) -> tauri::Result<WebviewWindow> {
     let anchor = area.map(|area| {
-        let toast = catchup_platform_win::toast::visible_toast(&area.toast_probes());
-        let client = area.anchor(size, toast);
+        let client = area.anchor(size, taken);
         (client.to_logical::<f64>(area.scale), client)
     });
-    let mut builder = WebviewWindowBuilder::new(app, POPUP, WebviewUrl::App(url.into()))
+    let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
         .title("Catchup")
         .inner_size(size.0, size.1)
         .decorations(false)
@@ -143,10 +215,7 @@ fn create(app: &AppHandle) -> tauri::Result<()> {
     {
         tracing::warn!(%err, "failed to position popup window");
     }
-    if let Some(area) = area {
-        watch_toast(app, &win, area, size);
-    }
-    Ok(())
+    Ok(win)
 }
 
 /// 팝업이 떠 있는 동안 Windows 알림 토스트가 나타나거나 크기가 바뀌거나 사라지면 팝업 자리를 다시
@@ -247,11 +316,7 @@ impl WorkArea {
     /// 기본은 작업 영역 오른쪽 아래에서 여백 [`MARGIN`]만큼 띄운 자리입니다. 그 자리가 보이는 알림
     /// 토스트 창과 겹치면 오른쪽 여백은 그대로 두고 토스트 창 바로 위로 올립니다(Windows 11 토스트 창은
     /// 카드 둘레에 투명한 여백이 있어 따로 간격을 두지 않습니다). 작업 영역 위로 넘치지는 않습니다.
-    fn anchor(
-        &self,
-        win_size: (f64, f64),
-        toast: Option<catchup_platform_win::toast::ScreenRect>,
-    ) -> PhysicalPosition<i32> {
+    fn anchor(&self, win_size: (f64, f64), toast: Option<ScreenRect>) -> PhysicalPosition<i32> {
         let (w, h) = (self.px(win_size.0), self.px(win_size.1));
         let x = self.right() - w - self.px(MARGIN);
         let mut y = self.bottom() - h - self.px(MARGIN);
@@ -268,7 +333,6 @@ impl WorkArea {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use catchup_platform_win::toast::ScreenRect;
 
     fn area(origin: (i32, i32), size: (u32, u32), scale: f64) -> WorkArea {
         WorkArea {

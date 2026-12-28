@@ -7,6 +7,7 @@
 //            ?ocrfail=1  OCR 언어 설치·삭제 실패    ?ocrcancel=1  OCR 언어 설치·삭제 UAC 취소
 //   ?demo=1  README 이미지용: 실제 화면 같은 썸네일·OCR 글자(dev/showcase.ts), 스켈레톤 없음
 // 미니 팝업(popup.html) 전용:
+//   ?mode=update&update=1  업데이트 팝업    &blocked=1  편집 창이 열려 있어 설치가 막힘
 // 검색: ?ocr=1  가짜 OCR 진행(index:progress) 약 20초    ?searchfail=1  search가 에러를 냄 (search/mock.ts)
 //   ?thumb=late  최신 항목의 썸네일이 1.2초 뒤에 shot:updated로 옴    ?live=5  5초마다 새 스크린샷(shot:new)
 import { emit } from "@tauri-apps/api/event";

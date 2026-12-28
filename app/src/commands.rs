@@ -1026,9 +1026,10 @@ pub fn get_pending_update(app: AppHandle) -> Option<UpdateInfoDto> {
 }
 
 /// 새 버전을 내려받아 설치합니다. Windows에서는 설치 프로그램을 띄우고 앱이 끝나므로 성공하면 돌아오지 않습니다.
+/// 편집 창이 열려 있거나 일괄 작업 중이면 설치하지 않고 이유를 에러로 돌려줍니다.
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<(), String> {
-    updater::install(&app).await.map_err(readable)
+    updater::install_by_user(&app).await.map_err(readable)
 }
 
 /// 지금 설정.

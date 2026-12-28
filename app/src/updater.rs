@@ -8,11 +8,12 @@
 //!      시스템 입력이 [`IDLE_REQUIRED`] 이상 없을 때([`safe_to_install`]).
 //!      이 확인 스레드는 **받아 둔 업데이트가 있을 때만** [`IDLE_POLL`] 간격으로 돕니다. 업데이트가 없으면
 //!      스레드가 없으므로 대기 시 CPU 0% 규칙(CLAUDE.md §4-2)을 지킵니다.
-//! - 트레이 메뉴의 업데이트 항목 하나가 확인 → 설치 (v…) → 내려받는 중 n%로 바뀝니다. "업데이트 설치 (v…)"와
-//!   설정의 설치 버튼(사용자가 직접 누름)은 바로 설치합니다.
-//! - 트레이 "업데이트 확인"은 새 버전을 찾으면 내려받아 설치까지 이어서 합니다(릴리스 빌드만). 다만 편집 창이
-//!   열려 있거나 일괄 작업이 돌고 있으면([`safe_after_check`]) 받아만 두고 "업데이트 설치 (v…)"로 남깁니다.
-//!   설정에서 확인만 한 새 버전은 내려받지 않고, 트레이 항목을 바꾸고 `update:available`을 보냅니다.
+//! - 트레이 메뉴의 업데이트 항목 하나가 확인 → 내려받는 중 n% → 설치 (v…)로 바뀝니다. 설치하면 앱이 다시
+//!   시작되므로 **트레이에서는 바로 설치하지 않습니다**. 새 버전을 내려받은 뒤(디버그 빌드는 받지 않고)
+//!   업데이트 팝업([`crate::popup::show_update`])을 띄우고, "업데이트 설치 (v…)"를 눌러도 같은 팝업을 띄웁니다.
+//! - 팝업의 "업데이트"와 설정의 설치 버튼(사용자가 직접 누름)은 바로 설치합니다. 다만 편집 창이 열려 있거나
+//!   일괄 작업이 돌고 있으면([`install_blocker`]) 설치하지 않고 이유를 알립니다.
+//! - 설정에서 확인만 한 새 버전은 내려받지 않고, 트레이 항목을 바꾸고 `update:available`을 보냅니다.
 //! - 내려받기는 한 번에 하나만 합니다. 미리 받는 중에 설치를 누르면 그 내려받기를 기다렸다가 설치합니다.
 //! - 설치: 서명을 확인한 설치 프로그램을 passive 모드로 실행하고 앱이 끝납니다. 설치 프로그램이 끝나면
 //!   새 버전이 다시 실행됩니다.
@@ -80,18 +81,26 @@ pub fn safe_to_install(activity: &Activity) -> bool {
         && activity.idle.is_some_and(|idle| idle >= IDLE_REQUIRED)
 }
 
-/// 트레이 "업데이트 확인"에서 찾은 새 버전을 이어서 설치해도 되는지. 사용자가 방금 눌렀으므로 자리를
-/// 비웠는지는 보지 않고, 앱이 꺼지면 잃을 수 있는 것(편집 중인 그림, 일괄 작업)만 봅니다.
-pub fn safe_after_check(activity: &Activity) -> bool {
-    !activity.editor_open && activity.running_jobs == 0
+/// 사용자가 설치를 눌렀을 때 지금은 설치하면 안 되는 이유. 사용자가 방금 눌렀으므로 자리를 비웠는지는
+/// 보지 않고, 앱이 꺼지면 잃을 수 있는 것(편집 중인 그림, 일괄 작업)만 봅니다.
+pub fn install_blocker(activity: &Activity) -> Option<&'static str> {
+    if activity.editor_open {
+        Some("편집 창을 닫고 다시 눌러 주세요")
+    } else if activity.running_jobs > 0 {
+        Some("진행 중인 작업이 끝나면 다시 눌러 주세요")
+    } else {
+        None
+    }
 }
 
 fn current_activity(app: &AppHandle) -> Activity {
     let open_windows = app
         .webview_windows()
-        .values()
+        .iter()
+        // 업데이트 팝업은 설치를 기다리는 창이라 세지 않습니다.
+        .filter(|(label, _)| label.as_str() != crate::popup::UPDATE_POPUP)
         // 숨겨 둔 갤러리 창은 사용 중이 아닙니다. 보이는지 알 수 없으면 사용 중으로 봅니다.
-        .filter(|w| w.is_visible().unwrap_or(true))
+        .filter(|(_, w)| w.is_visible().unwrap_or(true))
         .count();
     // 영역 캡처 창도 그리던 내용을 잃을 수 있어 편집 창으로 봅니다.
     let editor_open = [crate::editor_window::EDITOR, crate::capture_window::CAPTURE]
@@ -339,6 +348,33 @@ pub fn pending(app: &AppHandle) -> Option<UpdateInfoDto> {
     app.state::<UpdaterState>().found().as_ref().map(info_of)
 }
 
+/// 사용자가 업데이트 팝업이나 설정에서 설치를 눌렀을 때. 그리던 그림이나 돌고 있는 작업을 잃을 수 있으면
+/// 설치하지 않고 이유를 에러로 돌려줍니다. 내려받는 사이 편집 창이 열릴 수 있어 다 받은 뒤에 한 번 더 봅니다.
+pub async fn install_by_user(app: &AppHandle) -> anyhow::Result<()> {
+    ensure_can_install(app)?;
+    let state = app.state::<UpdaterState>();
+    if state.found().is_some() && !state.installing.load(Ordering::SeqCst) {
+        let downloaded = download_ready(app).await;
+        if !state.busy() {
+            let item = match downloaded {
+                Ok(()) => state.resting_item(),
+                Err(_) => UpdateItem::InstallFailed,
+            };
+            tray::set_update(app, item);
+        }
+        downloaded?;
+        ensure_can_install(app)?;
+    }
+    install(app).await
+}
+
+fn ensure_can_install(app: &AppHandle) -> anyhow::Result<()> {
+    match install_blocker(&current_activity(app)) {
+        Some(reason) => Err(anyhow::anyhow!(reason)),
+        None => Ok(()),
+    }
+}
+
 /// 새 버전을 내려받아 설치합니다. 찾아 둔 것이 없으면 먼저 확인합니다.
 ///
 /// Windows에서는 서명을 확인한 설치 프로그램을 passive 모드로 띄운 뒤 앱이 끝나므로 돌아오지 않습니다.
@@ -388,67 +424,62 @@ fn info_of(update: &Update) -> UpdateInfoDto {
     }
 }
 
-/// 트레이에서 확인해 찾은 새 버전을 내려받아 설치합니다. 내려받는 사이 편집 창이 열릴 수 있으므로 설치해도
-/// 되는지는 다 받은 뒤에 봅니다. 안 되면 "업데이트 설치 (v…)"로 남기고, 종료할 때나 자리를 비웠을 때 설치합니다.
-async fn install_after_check(app: &AppHandle) {
-    let state = app.state::<UpdaterState>();
-    if let Err(err) = download_ready(app).await {
-        tracing::warn!("update download from tray failed: {err:#}");
-        // 그사이 설정에서 설치를 눌렀으면 트레이 항목은 그쪽이 바꿉니다.
-        if !state.busy() {
-            tray::set_update(app, UpdateItem::InstallFailed);
-        }
-        return;
-    }
-    if !safe_after_check(&current_activity(app)) {
-        tracing::info!("editor or batch job is active; keeping the downloaded update for later");
-        if !state.busy() {
-            tray::set_update(app, state.resting_item());
-        }
-        start_idle_watch(app);
-        return;
-    }
-    if let Err(err) = install(app).await {
-        tracing::warn!("update install from tray failed: {err:#}");
-    }
-}
-
-/// 트레이 메뉴의 업데이트 항목을 눌렀을 때. 찾아 둔 새 버전이 있으면 설치하고, 없으면 확인해서
-/// 새 버전이 있을 때 설치까지 이어서 합니다([`install_after_check`]).
-/// 진행과 결과는 메뉴 글자와 툴팁으로만 보여 줍니다(팝업 없음).
+/// 트레이 메뉴의 업데이트 항목을 눌렀을 때. 새 버전이 있으면 내려받아 두고 업데이트 팝업을 띄웁니다.
+/// 설치하면 앱이 다시 시작되므로 여기서는 설치하지 않고, 팝업의 "업데이트"를 눌러야 합니다.
+/// 확인·내려받기의 진행과 실패는 메뉴 글자와 툴팁으로 보여 줍니다.
 pub fn run_from_tray(app: &AppHandle) {
     let app = app.clone();
-    let install_now = app.state::<UpdaterState>().found().is_some();
-    if !install_now {
+    let known = app.state::<UpdaterState>().found().is_some();
+    if !known {
         tray::set_update(&app, UpdateItem::Checking);
     }
     tauri::async_runtime::spawn(async move {
-        if install_now {
-            if let Err(err) = install(&app).await {
-                tracing::warn!("update install from tray failed: {err:#}");
-            }
-            return;
-        }
-        let item = match check(&app).await {
-            // 새 버전이 있으면 `check`가 이미 "업데이트 설치 (v…)"로 바꿨습니다.
-            Ok(Some(_)) => {
-                if AUTO_DOWNLOAD {
-                    install_after_check(&app).await;
+        if !known {
+            let item = match check(&app).await {
+                Ok(Some(_)) => None,
+                Ok(None) => Some(UpdateItem::UpToDate),
+                Err(err) => {
+                    tracing::warn!("update check from tray failed: {err:#}");
+                    Some(UpdateItem::CheckFailed)
+                }
+            };
+            if let Some(item) = item {
+                // 그사이 설정 창 등에서 새 버전을 찾았으면 그 상태를 그대로 둡니다.
+                let state = app.state::<UpdaterState>();
+                if state.found().is_none() && !state.busy() {
+                    tray::set_update(&app, item);
                 }
                 return;
             }
-            Ok(None) => UpdateItem::UpToDate,
-            Err(err) => {
-                tracing::warn!("update check from tray failed: {err:#}");
-                UpdateItem::CheckFailed
-            }
-        };
-        // 그사이 설정 창 등에서 새 버전을 찾았으면 그 상태를 그대로 둡니다.
-        let state = app.state::<UpdaterState>();
-        if state.found().is_none() && !state.busy() {
-            tray::set_update(&app, item);
         }
+        if AUTO_DOWNLOAD && !download_from_tray(&app).await {
+            return;
+        }
+        crate::popup::show_update(&app);
     });
+}
+
+/// 찾아 둔 새 버전을 내려받아 두고 트레이 항목을 "업데이트 설치 (v…)"로 되돌립니다. 받지 못했으면 `false`.
+async fn download_from_tray(app: &AppHandle) -> bool {
+    let result = download_ready(app).await;
+    let state = app.state::<UpdaterState>();
+    // 그사이 설정에서 설치를 눌렀으면 트레이 항목은 그쪽이 바꿉니다.
+    if !state.busy() {
+        let item = match &result {
+            Ok(()) => state.resting_item(),
+            Err(_) => UpdateItem::InstallFailed,
+        };
+        tray::set_update(app, item);
+    }
+    if let Err(err) = result {
+        tracing::warn!("update download from tray failed: {err:#}");
+        return false;
+    }
+    // 자동 업데이트를 껐으면 자리를 비웠을 때도 스스로 설치하지 않습니다.
+    if crate::settings::current(app).auto_update_check {
+        start_idle_watch(app);
+    }
+    true
 }
 
 #[cfg(test)]
@@ -500,22 +531,24 @@ mod tests {
     }
 
     #[test]
-    fn tray_check_installs_unless_the_editor_or_a_job_is_active() {
-        // 방금 트레이를 눌렀으므로 입력이 있었고, 갤러리나 설정 창은 열려 있어도 됩니다.
+    fn a_user_install_is_blocked_only_by_the_editor_or_a_job() {
+        // 방금 눌렀으므로 입력이 있었고, 갤러리나 설정 창은 열려 있어도 됩니다.
         let clicked = Activity {
             open_windows: 1,
             idle: Some(Duration::ZERO),
             ..quiet()
         };
-        assert!(safe_after_check(&clicked));
-        assert!(!safe_after_check(&Activity {
+        assert_eq!(install_blocker(&clicked), None);
+        let editing = install_blocker(&Activity {
             editor_open: true,
             ..clicked
-        }));
-        assert!(!safe_after_check(&Activity {
+        });
+        assert!(editing.is_some_and(|reason| reason.contains("편집 창")));
+        let working = install_blocker(&Activity {
             running_jobs: 1,
             ..clicked
-        }));
+        });
+        assert!(working.is_some_and(|reason| reason.contains("작업")));
     }
 
     #[test]

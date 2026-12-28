@@ -76,7 +76,7 @@ cargo tauri build
 main에서 컴파일만 해서 데워 두고(의존성 변경 시·주 2회), 태그 실행은 그 캐시를 복원만 합니다. 초안을 Publish해야 업데이터가
 `releases/latest/download/latest.json`에서 새 버전을 봅니다. 서명 키는 GitHub Secrets
 `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`에만 있고, 레포에는 공개 키만 둡니다.
-업데이트 확인은 앱을 실행할 때마다 한 번(`autoUpdateCheck`)이고, 새 버전이 있으면 릴리스 빌드는 내려받고 서명 확인까지만 해 두고, 트레이 "종료"를 누를 때나 사용자가 자리를 비웠을 때(보이는 창·일괄 작업 없음, 입력 10분 없음)에 설치합니다. 트레이 "업데이트 확인"은 새 버전이 있으면 설치까지 이어서 하되, 편집 창이 열려 있거나 일괄 작업 중이면 받아만 둡니다. 트레이 "업데이트 설치"와 설정의 설치 버튼은 바로 설치합니다(디버그 빌드는 알리기만 함).
+업데이트 확인은 앱을 실행할 때마다 한 번(`autoUpdateCheck`)이고, 새 버전이 있으면 릴리스 빌드는 내려받고 서명 확인까지만 해 두고, 트레이 "종료"를 누를 때나 사용자가 자리를 비웠을 때(보이는 창·일괄 작업 없음, 입력 10분 없음)에 설치합니다. 트레이 "업데이트 확인"은 새 버전이 있으면 받아만 두고 업데이트 팝업을 띄웁니다(디버그 빌드는 받지 않고 팝업만). 설치하면 앱이 다시 시작되므로 트레이에서는 바로 설치하지 않고, 트레이 "업데이트 설치 (v…)"도 같은 팝업을 띄웁니다. 팝업의 "업데이트"와 설정의 설치 버튼은 바로 설치하되, 편집 창·영역 캡처 창이 열려 있거나 일괄 작업 중이면 설치하지 않고 이유를 알립니다.
 
 작업을 끝냈다고 보고하기 전에 위 테스트·린트 명령을 직접 실행하고 결과를 확인합니다. 실행하지 못했다면 못 했다고 말합니다.
 
@@ -169,7 +169,7 @@ main에서 컴파일만 해서 데워 두고(의존성 변경 시·주 2회), �
 | `get_app_version()` | `String` |
 | `check_update()` | `Option<UpdateInfoDto { version, notes }>` (네트워크 확인) |
 | `get_pending_update()` | `Option<UpdateInfoDto>` (네트워크 없이, 이미 찾은 업데이트) |
-| `install_update()` | `()` (내려받기·서명 확인 후 NSIS를 passive로 실행, 앱 종료) |
+| `install_update()` | `()` (내려받기·서명 확인 후 NSIS를 passive로 실행, 앱 종료. 편집 창이 열려 있거나 일괄 작업 중이면 이유를 에러로 알림) |
 | `open_url(url: String)` | `()` (`https://github.com/jinhoOps/catchup-shot`만 허용) |
 | `get_ocr_languages()` | `Vec<OcrLanguageDto { tag, installed, primary }>` |
 | `install_ocr_language(tag: String)` | `()` (`ko`, `en`, `ja`, `zh-Hans`, `zh-Hant`. UAC 한 번 + `ocr-install:progress` 이벤트, 취소하면 조용히 `Ok`. 성공하면 OCR 다시 읽기) |
