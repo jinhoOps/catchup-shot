@@ -8,9 +8,10 @@
 //!      시스템 입력이 [`IDLE_REQUIRED`] 이상 없을 때([`safe_to_install`]).
 //!      이 확인 스레드는 **받아 둔 업데이트가 있을 때만** [`IDLE_POLL`] 간격으로 돕니다. 업데이트가 없으면
 //!      스레드가 없으므로 대기 시 CPU 0% 규칙(CLAUDE.md §4-2)을 지킵니다.
-//! - 트레이 메뉴 "업데이트 설치 (v…)"와 설정의 설치 버튼(사용자가 직접 누름)은 바로 설치합니다.
-//!   트레이 메뉴 "업데이트 확인"이나 설정에서 찾은 새 버전은 자동으로 내려받지 않고, 트레이 메뉴에
-//!   "업데이트 설치 (v…)"를 넣고 `update:available`을 보냅니다.
+//! - 트레이 메뉴의 업데이트 항목 하나가 확인 → 설치 (v…) → 내려받는 중 n%로 바뀝니다. "업데이트 설치 (v…)"와
+//!   설정의 설치 버튼(사용자가 직접 누름)은 바로 설치합니다. 트레이나 설정에서 찾은 새 버전은 자동으로
+//!   내려받지 않고, 트레이 항목을 바꾸고 `update:available`을 보냅니다.
+//! - 내려받기는 한 번에 하나만 합니다. 미리 받는 중에 설치를 누르면 그 내려받기를 기다렸다가 설치합니다.
 //! - 설치: 서명을 확인한 설치 프로그램을 passive 모드로 실행하고 앱이 끝납니다. 설치 프로그램이 끝나면
 //!   새 버전이 다시 실행됩니다.
 //! - 오프라인, 첫 릴리스 전 404 같은 에러는 로그만 남기고 사용자에게 알리지 않습니다(자동 확인일 때).
@@ -24,7 +25,7 @@ use catchup_core::{UpdateInfoDto, events};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
-use crate::tray;
+use crate::tray::{self, UpdateItem};
 
 /// 시작 직후 트레이·감시 준비와 겹치지 않도록 자동 확인을 조금 미룹니다.
 const STARTUP_DELAY: Duration = Duration::from_secs(5);
@@ -106,6 +107,8 @@ pub struct UpdaterState {
     watching: AtomicBool,
     /// 설치(내려받기) 중. 두 번 누르면 두 번째는 무시합니다.
     installing: AtomicBool,
+    /// 내려받는 동안 잡습니다. 같은 파일을 두 번 받지 않게 합니다.
+    downloading: tauri::async_runtime::Mutex<()>,
 }
 
 impl UpdaterState {
@@ -115,6 +118,19 @@ impl UpdaterState {
 
     fn ready(&self) -> MutexGuard<'_, Option<Ready>> {
         self.ready.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 내려받거나 설치하는 중인지. 이동안 트레이 항목은 진행 상황을 보여 줍니다.
+    fn busy(&self) -> bool {
+        self.installing.load(Ordering::SeqCst) || self.downloading.try_lock().is_err()
+    }
+
+    /// 진행 중인 일이 없을 때의 트레이 항목.
+    fn resting_item(&self) -> UpdateItem {
+        match self.found().as_ref() {
+            Some(update) => UpdateItem::Available(update.version.clone()),
+            None => UpdateItem::Idle,
+        }
     }
 }
 
@@ -149,9 +165,15 @@ async fn check_and_prepare(app: &AppHandle) {
     match check(app).await {
         Ok(Some(info)) if INSTALL_ON_STARTUP => {
             tracing::info!(version = %info.version, "update available; downloading");
-            match download_ready(app).await {
+            let result = download_ready(app).await;
+            // 사용자가 시키지 않은 내려받기라 실패를 알리지 않습니다. "업데이트 설치"로 다시 시도할 수 있습니다.
+            // 그사이 설치를 눌렀으면 트레이 항목은 설치 쪽이 바꿉니다.
+            let state = app.state::<UpdaterState>();
+            if !state.busy() {
+                tray::set_update(app, state.resting_item());
+            }
+            match result {
                 Ok(()) => start_idle_watch(app),
-                // 실패하면 트레이 메뉴에 남은 "업데이트 설치"로 다시 시도할 수 있습니다.
                 Err(err) => tracing::warn!("update download failed: {err:#}"),
             }
         }
@@ -162,15 +184,42 @@ async fn check_and_prepare(app: &AppHandle) {
     }
 }
 
-/// 찾아 둔 새 버전을 내려받아 서명을 확인하고 보관합니다. 설치는 하지 않습니다.
+/// 내려받은 비율(0~100). 전체 크기를 모르면 `None`.
+fn percent(downloaded: u64, total: Option<u64>) -> Option<u8> {
+    let total = total.filter(|&t| t > 0)?;
+    u8::try_from(downloaded.min(total).saturating_mul(100) / total).ok()
+}
+
+/// 찾아 둔 새 버전을 내려받아 서명을 확인하고 보관합니다. 설치는 하지 않습니다. 이미 받아 두었으면 바로
+/// 끝나고, 다른 곳에서 받는 중이면 끝나기를 기다립니다. 진행률은 트레이에 보여 줍니다.
 async fn download_ready(app: &AppHandle) -> anyhow::Result<()> {
     let state = app.state::<UpdaterState>();
+    let _one_at_a_time = state.downloading.lock().await;
     let mut update = state.found().clone().context("찾아 둔 업데이트가 없어요")?;
+    if state
+        .ready()
+        .as_ref()
+        .is_some_and(|r| r.update.version == update.version)
+    {
+        return Ok(());
+    }
     update.timeout = Some(DOWNLOAD_TIMEOUT);
+    tracing::info!(version = %update.version, "downloading update");
+    let mut shown = None;
+    let mut downloaded = 0u64;
+    tray::set_update(app, UpdateItem::Downloading(shown));
     let bytes = update
         .download(
-            |_, _| {},
-            || tracing::info!("update downloaded and verified"),
+            |chunk, total| {
+                downloaded = downloaded.saturating_add(chunk as u64);
+                let now = percent(downloaded, total);
+                // 조각마다가 아니라 퍼센트가 바뀔 때만 트레이를 고칩니다.
+                if now != shown {
+                    shown = now;
+                    tray::set_update(app, UpdateItem::Downloading(now));
+                }
+            },
+            || tracing::info!("update downloaded; verifying"),
         )
         .await
         .context("업데이트를 내려받지 못했어요")?;
@@ -259,12 +308,12 @@ pub async fn check(app: &AppHandle) -> anyhow::Result<Option<UpdateInfoDto>> {
         *state.ready() = None;
     }
     *state.found() = update;
-    match &info {
-        Some(info) => {
-            tray::show_update(app, &info.version);
-            let _ = app.emit(events::UPDATE_AVAILABLE, info.clone());
-        }
-        None => tray::hide_update(app),
+    // 내려받거나 설치하는 중이면 진행 표시를 덮지 않습니다.
+    if !state.busy() {
+        tray::set_update(app, state.resting_item());
+    }
+    if let Some(info) = &info {
+        let _ = app.emit(events::UPDATE_AVAILABLE, info.clone());
     }
     Ok(info)
 }
@@ -287,44 +336,28 @@ pub async fn install(app: &AppHandle) -> anyhow::Result<()> {
     let result = install_inner(app).await;
     // Windows에서 성공하면 여기까지 오지 않습니다.
     state.installing.store(false, Ordering::SeqCst);
+    let item = match (&result, state.resting_item()) {
+        (Err(_), UpdateItem::Available(_)) => UpdateItem::InstallFailed,
+        (_, item) => item,
+    };
+    tray::set_update(app, item);
     result
 }
 
 async fn install_inner(app: &AppHandle) -> anyhow::Result<()> {
-    // 미리 내려받아 둔 것이 있으면 다시 받지 않고 바로 설치합니다.
-    let ready = app.state::<UpdaterState>().ready().take();
-    if let Some(ready) = ready {
-        tracing::info!(version = %ready.update.version, "installing the downloaded update");
-        let result = ready.update.install(&ready.bytes);
-        // 여기까지 돌아왔다면 설치에 실패한 것입니다. 다시 시도할 수 있게 돌려놓습니다.
-        let err = result.err().map(anyhow::Error::new);
-        *app.state::<UpdaterState>().ready() = Some(ready);
-        return match err {
-            Some(err) => Err(err.context("업데이트를 설치하지 못했어요")),
-            None => Ok(()),
-        };
+    let state = app.state::<UpdaterState>();
+    if state.found().is_none() {
+        check(app).await?.context("이미 최신 버전이에요")?;
     }
-    let found = app.state::<UpdaterState>().found().clone();
-    let mut update = match found {
-        Some(update) => update,
-        None => {
-            check(app).await?;
-            app.state::<UpdaterState>()
-                .found()
-                .clone()
-                .context("이미 최신 버전이에요")?
-        }
-    };
-    update.timeout = Some(DOWNLOAD_TIMEOUT);
-    tracing::info!(version = %update.version, "downloading update");
-    update
-        .download_and_install(
-            |_, _| {},
-            || tracing::info!("update downloaded and verified"),
-        )
-        .await
-        .context("업데이트를 설치하지 못했어요")?;
-    Ok(())
+    // 찾아 둔 버전을 이미 받아 두었으면 바로 돌아옵니다.
+    download_ready(app).await?;
+    let ready = state.ready().take().context("내려받은 업데이트가 없어요")?;
+    tray::set_update(app, UpdateItem::Installing);
+    tracing::info!(version = %ready.update.version, "installing the downloaded update");
+    let result = ready.update.install(&ready.bytes);
+    // 여기까지 돌아왔다면 설치에 실패한 것입니다. 다시 받지 않고 시도할 수 있게 돌려놓습니다.
+    *state.ready() = Some(ready);
+    result.context("업데이트를 설치하지 못했어요")
 }
 
 fn info_of(update: &Update) -> UpdateInfoDto {
@@ -339,31 +372,35 @@ fn info_of(update: &Update) -> UpdateInfoDto {
     }
 }
 
-/// 트레이 메뉴의 "업데이트 설치"에서 부릅니다. 실패는 로그로만 남깁니다(팝업 없음).
-pub fn install_from_tray(app: &AppHandle) {
+/// 트레이 메뉴의 업데이트 항목을 눌렀을 때. 찾아 둔 새 버전이 있으면 설치하고, 없으면 확인합니다.
+/// 진행과 결과는 메뉴 글자와 툴팁으로만 보여 줍니다(팝업 없음).
+pub fn run_from_tray(app: &AppHandle) {
     let app = app.clone();
+    let install_now = app.state::<UpdaterState>().found().is_some();
+    if !install_now {
+        tray::set_update(&app, UpdateItem::Checking);
+    }
     tauri::async_runtime::spawn(async move {
-        if let Err(err) = install(&app).await {
-            tracing::warn!("update install failed: {err:#}");
+        if install_now {
+            if let Err(err) = install(&app).await {
+                tracing::warn!("update install from tray failed: {err:#}");
+            }
+            return;
         }
-    });
-}
-
-/// 트레이 메뉴의 "업데이트 확인"에서 부릅니다. 결과는 메뉴 글자로만 보여 줍니다(팝업 없음).
-/// 새 버전이 있으면 [`check`]가 "업데이트 설치 (v…)" 항목을 넣습니다.
-pub fn check_from_tray(app: &AppHandle) {
-    tray::set_check_state(app, tray::CheckState::Checking);
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let state = match check(&app).await {
-            Ok(Some(_)) => tray::CheckState::Idle,
-            Ok(None) => tray::CheckState::UpToDate,
+        let item = match check(&app).await {
+            // 새 버전이 있으면 `check`가 이미 "업데이트 설치 (v…)"로 바꿨습니다.
+            Ok(Some(_)) => return,
+            Ok(None) => UpdateItem::UpToDate,
             Err(err) => {
                 tracing::warn!("update check from tray failed: {err:#}");
-                tray::CheckState::Failed
+                UpdateItem::CheckFailed
             }
         };
-        tray::set_check_state(&app, state);
+        // 그사이 설정 창 등에서 새 버전을 찾았으면 그 상태를 그대로 둡니다.
+        let state = app.state::<UpdaterState>();
+        if state.found().is_none() && !state.busy() {
+            tray::set_update(&app, item);
+        }
     });
 }
 
@@ -412,6 +449,16 @@ mod tests {
             idle: None,
             ..quiet()
         }));
+    }
+
+    #[test]
+    fn percent_is_bounded_and_unknown_without_a_total() {
+        assert_eq!(percent(0, Some(200)), Some(0));
+        assert_eq!(percent(85, Some(200)), Some(42));
+        assert_eq!(percent(200, Some(200)), Some(100));
+        assert_eq!(percent(300, Some(200)), Some(100));
+        assert_eq!(percent(10, None), None);
+        assert_eq!(percent(10, Some(0)), None);
     }
 
     #[test]

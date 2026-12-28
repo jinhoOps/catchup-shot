@@ -36,20 +36,29 @@ const MENU_CHECKING: &str = "업데이트 확인 중…";
 const MENU_CHECK_FAILED: &str = "업데이트 확인 실패 · 다시 시도";
 const MENU_QUIT: &str = "종료";
 
-/// 새 버전을 찾았을 때 메뉴에 넣는 항목.
+const MENU_INSTALLING: &str = "업데이트 설치 중…";
+const MENU_INSTALL_FAILED: &str = "업데이트 설치 실패 · 다시 시도";
+
+const UPDATE_ID: &str = "update";
+/// "최신 버전이에요"·"확인 실패" 글자와 "설치 실패" 툴팁을 보여 주는 시간.
+const UPDATE_RESULT_HOLD: Duration = Duration::from_secs(60);
+
+/// 새 버전을 찾았을 때의 글자.
 fn menu_update(version: &str) -> String {
     format!("업데이트 설치 (v{version})")
 }
-/// "업데이트 설치" 항목을 넣는 자리(갤러리 열기, 설정… 다음).
-const UPDATE_POSITION: usize = 2;
-const UPDATE_ID: &str = "update";
-const CHECK_ID: &str = "check_update";
-/// "최신 버전이에요"·"확인 실패" 글자를 보여 주는 시간. 지나면 "업데이트 확인"으로 돌아갑니다.
-const CHECK_RESULT_HOLD: Duration = Duration::from_secs(60);
 
-/// 새 버전이 없을 때 "업데이트 확인" 자리에 잠시 보이는 글자.
+/// 새 버전이 없을 때 잠시 보이는 글자.
 fn menu_up_to_date(version: &str) -> String {
     format!("최신 버전이에요 (v{version})")
+}
+
+/// 내려받는 중 글자. 전체 크기를 모르면 퍼센트를 뺍니다.
+fn menu_downloading(percent: Option<u8>) -> String {
+    match percent {
+        Some(percent) => format!("업데이트 내려받는 중 {percent}%"),
+        None => "업데이트 내려받는 중…".to_owned(),
+    }
 }
 
 /// 새 스크린샷 상태의 툴팁. `count`는 마지막 [`acknowledge`] 뒤로 쌓인 수입니다.
@@ -254,6 +263,8 @@ struct Model {
     last_progress: Option<IndexProgress>,
     /// 전원 정책 때문에 멈췄고 읽을 스크린샷이 남았는지.
     resting: bool,
+    /// 업데이트를 내려받거나 설치하는 동안(실패하면 잠시) 보여 줄 툴팁. 아이콘은 바꾸지 않습니다.
+    update: Option<String>,
 }
 
 impl Model {
@@ -302,8 +313,14 @@ impl Model {
         Some(self.rest())
     }
 
-    /// 새 스크린샷 상태가 아닐 때의 모양과 툴팁. 쉬는 중 > 읽는 중 > 대기 순입니다.
+    /// 새 스크린샷 상태가 아닐 때의 모양과 툴팁. 툴팁은 업데이트 진행이 먼저입니다.
     fn rest(&self) -> (Look, String) {
+        let (look, tooltip) = self.rest_without_update();
+        (look, self.update.clone().unwrap_or(tooltip))
+    }
+
+    /// 쉬는 중 > 읽는 중 > 대기 순입니다.
+    fn rest_without_update(&self) -> (Look, String) {
         if self.resting {
             return (Look::Resting, tooltip_resting());
         }
@@ -333,6 +350,13 @@ impl Model {
     fn set_resting(&mut self, resting: bool) -> Option<Change> {
         let before = self.rest();
         self.resting = resting;
+        self.change_from(before)
+    }
+
+    /// 업데이트 툴팁을 반영합니다. 반환값은 [`Model::set_reading`]과 같습니다.
+    fn set_update(&mut self, tooltip: Option<String>) -> Option<Change> {
+        let before = self.rest();
+        self.update = tooltip;
         self.change_from(before)
     }
 
@@ -501,19 +525,16 @@ fn paint(app: &AppHandle, generation: u64, look: Option<Look>, tooltip: Option<S
     }
 }
 
-/// 트레이 메뉴와, 새 버전을 찾았을 때만 들어가는 "업데이트 설치" 항목.
+/// 트레이 메뉴의 업데이트 항목. 하나의 항목이 확인 → 설치 → 내려받는 중으로 글자를 바꿉니다.
 struct TrayMenu {
-    menu: Menu<Wry>,
-    update: Mutex<Option<MenuItem<Wry>>>,
-    /// "업데이트 확인" 항목. 확인하는 동안·결과를 보여 주는 동안 글자가 바뀝니다.
-    check: MenuItem<Wry>,
-    /// [`set_check_state`]를 부를 때마다 올라갑니다. 늦게 도착한 되돌리기가 새 상태를 덮지 않게 합니다.
-    check_generation: AtomicU64,
+    update: MenuItem<Wry>,
+    /// [`set_update`]를 부를 때마다 올라갑니다. 늦게 도착한 되돌리기가 새 상태를 덮지 않게 합니다.
+    update_generation: AtomicU64,
 }
 
-/// 트레이 메뉴 "업데이트 확인" 항목의 상태.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CheckState {
+/// 트레이 메뉴 업데이트 항목의 상태.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateItem {
     /// 평소: "업데이트 확인".
     Idle,
     /// 서버에 묻는 중: 눌리지 않습니다.
@@ -521,104 +542,118 @@ pub enum CheckState {
     /// 새 버전 없음: 잠시 "최신 버전이에요 (v…)".
     UpToDate,
     /// 확인 실패: 잠시 "업데이트 확인 실패 · 다시 시도".
-    Failed,
+    CheckFailed,
+    /// 새 버전 있음: "업데이트 설치 (v…)".
+    Available(String),
+    /// 내려받는 중(퍼센트): 눌리지 않습니다.
+    Downloading(Option<u8>),
+    /// 설치 프로그램을 띄우는 중: 눌리지 않습니다.
+    Installing,
+    /// 내려받기·설치 실패: 다시 누를 때까지 "업데이트 설치 실패 · 다시 시도".
+    InstallFailed,
 }
 
-/// 상태별 항목 글자와 눌림 여부.
-fn check_label(state: CheckState, version: &str) -> (String, bool) {
-    match state {
-        CheckState::Idle => (MENU_CHECK.to_owned(), true),
-        CheckState::Checking => (MENU_CHECKING.to_owned(), false),
-        CheckState::UpToDate => (menu_up_to_date(version), true),
-        CheckState::Failed => (MENU_CHECK_FAILED.to_owned(), true),
+/// 상태별 항목 글자와 눌림 여부. `current`는 지금 실행 중인 버전입니다.
+fn update_label(item: &UpdateItem, current: &str) -> (String, bool) {
+    match item {
+        UpdateItem::Idle => (MENU_CHECK.to_owned(), true),
+        UpdateItem::Checking => (MENU_CHECKING.to_owned(), false),
+        UpdateItem::UpToDate => (menu_up_to_date(current), true),
+        UpdateItem::CheckFailed => (MENU_CHECK_FAILED.to_owned(), true),
+        UpdateItem::Available(version) => (menu_update(version), true),
+        UpdateItem::Downloading(percent) => (menu_downloading(*percent), false),
+        UpdateItem::Installing => (MENU_INSTALLING.to_owned(), false),
+        UpdateItem::InstallFailed => (MENU_INSTALL_FAILED.to_owned(), true),
     }
 }
 
-/// "업데이트 확인" 항목을 `state`로 바꿉니다. 결과 글자는 [`CHECK_RESULT_HOLD`] 뒤 평소로 돌아갑니다.
-pub fn set_check_state(app: &AppHandle, state: CheckState) {
-    let Some(tray_menu) = app.try_state::<TrayMenu>() else {
-        return;
-    };
-    let generation = tray_menu.check_generation.fetch_add(1, Ordering::SeqCst) + 1;
-    let version = app.package_info().version.to_string();
-    let (text, enabled) = check_label(state, &version);
-    if let Err(err) = tray_menu
-        .check
-        .set_text(&text)
-        .and_then(|()| tray_menu.check.set_enabled(enabled))
-    {
-        tracing::warn!(%err, "failed to update the check-update tray item");
-    }
-    if matches!(state, CheckState::UpToDate | CheckState::Failed) {
-        let handle = app.clone();
-        let spawned = thread::Builder::new()
-            .name("catchup-tray-check-reset".into())
-            .spawn(move || {
-                thread::sleep(CHECK_RESULT_HOLD);
-                let Some(tray_menu) = handle.try_state::<TrayMenu>() else {
-                    return;
-                };
-                if tray_menu.check_generation.load(Ordering::SeqCst) == generation {
-                    set_check_state(&handle, CheckState::Idle);
-                }
-            });
-        if let Err(err) = spawned {
-            tracing::warn!(%err, "failed to schedule the check-update label reset");
+/// 상태별 트레이 툴팁. 내려받기·설치 진행과 실패만 보여 줍니다.
+fn update_tooltip(item: &UpdateItem) -> Option<String> {
+    match item {
+        UpdateItem::Downloading(percent) => {
+            Some(format!("{TOOLTIP_IDLE} — {}", menu_downloading(*percent)))
         }
+        UpdateItem::Installing => Some(format!("{TOOLTIP_IDLE} — {MENU_INSTALLING}")),
+        UpdateItem::InstallFailed => Some(format!("{TOOLTIP_IDLE} — 업데이트 설치 실패")),
+        _ => None,
     }
 }
 
-/// 메뉴에 "업데이트 설치 (v{version})"를 넣거나, 이미 있으면 글자만 바꿉니다.
-pub fn show_update(app: &AppHandle, version: &str) {
+/// 업데이트 항목과 툴팁을 `item`으로 바꿉니다. 확인 결과 글자와 실패 툴팁은 [`UPDATE_RESULT_HOLD`] 뒤
+/// 사라지고, "설치 실패 · 다시 시도" 글자는 남습니다.
+pub fn set_update(app: &AppHandle, item: UpdateItem) {
     let Some(tray_menu) = app.try_state::<TrayMenu>() else {
         return;
     };
-    let text = menu_update(version);
-    let mut slot = tray_menu
-        .update
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let result = match slot.as_ref() {
-        Some(item) => item.set_text(&text),
-        None => MenuItem::with_id(app, UPDATE_ID, &text, true, None::<&str>).and_then(|item| {
-            tray_menu.menu.insert(&item, UPDATE_POSITION)?;
-            *slot = Some(item);
-            Ok(())
-        }),
-    };
-    if let Err(err) = result {
-        tracing::warn!(%err, "failed to add the update item to the tray menu");
+    let generation = tray_menu.update_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    set_update_tooltip(app, update_tooltip(&item));
+
+    let (text, enabled) = update_label(&item, &app.package_info().version.to_string());
+    let handle = app.clone();
+    // 내려받는 스레드가 메뉴를 기다리지 않게 메인 스레드에 맡기고 바로 돌아옵니다.
+    let queued = app.run_on_main_thread(move || {
+        let tray_menu = handle.state::<TrayMenu>();
+        // 여러 스레드가 겹쳐 불러도 마지막 상태만 그립니다.
+        if tray_menu.update_generation.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        if let Err(err) = tray_menu
+            .update
+            .set_text(&text)
+            .and_then(|()| tray_menu.update.set_enabled(enabled))
+        {
+            tracing::warn!(%err, "failed to change the update tray item");
+        }
+    });
+    if let Err(err) = queued {
+        tracing::warn!(%err, "failed to queue the update tray item change");
+    }
+
+    let clears_item = matches!(item, UpdateItem::UpToDate | UpdateItem::CheckFailed);
+    if !clears_item && item != UpdateItem::InstallFailed {
+        return;
+    }
+    let handle = app.clone();
+    let spawned = thread::Builder::new()
+        .name("catchup-tray-update-reset".into())
+        .spawn(move || {
+            thread::sleep(UPDATE_RESULT_HOLD);
+            let tray_menu = handle.state::<TrayMenu>();
+            if tray_menu.update_generation.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            if clears_item {
+                set_update(&handle, UpdateItem::Idle);
+            } else {
+                set_update_tooltip(&handle, None);
+            }
+        });
+    if let Err(err) = spawned {
+        tracing::warn!(%err, "failed to schedule the update label reset");
     }
 }
 
-/// 메뉴에서 "업데이트 설치"를 뺍니다(새 버전이 없을 때).
-pub fn hide_update(app: &AppHandle) {
-    let Some(tray_menu) = app.try_state::<TrayMenu>() else {
+fn set_update_tooltip(app: &AppHandle, tooltip: Option<String>) {
+    let Some(state) = app.try_state::<TrayState>() else {
         return;
     };
-    let item = tray_menu
-        .update
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
-    if let Some(item) = item
-        && let Err(err) = tray_menu.menu.remove(&item)
-    {
-        tracing::warn!(%err, "failed to remove the update item from the tray menu");
+    let change = state.lock().set_update(tooltip);
+    if let Some((generation, look, tooltip)) = change {
+        paint(app, generation, look, Some(tooltip));
     }
 }
 
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", MENU_OPEN, true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", MENU_SETTINGS, true, None::<&str>)?;
-    let check = MenuItem::with_id(app, CHECK_ID, MENU_CHECK, true, None::<&str>)?;
+    let update = MenuItem::with_id(app, UPDATE_ID, MENU_CHECK, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", MENU_QUIT, true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
             &open,
             &settings,
-            &check,
+            &update,
             &PredefinedMenuItem::separator(app)?,
             &quit,
         ],
@@ -632,8 +667,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => window::open(app),
             "settings" => crate::settings_window::open(app),
-            UPDATE_ID => crate::updater::install_from_tray(app),
-            CHECK_ID => crate::updater::check_from_tray(app),
+            UPDATE_ID => crate::updater::run_from_tray(app),
             "quit" => {
                 tracing::info!("quit from tray menu");
                 crate::updater::quit(app);
@@ -659,10 +693,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         keep_on_taskbar();
     }
     app.manage(TrayMenu {
-        menu,
-        update: Mutex::new(None),
-        check,
-        check_generation: AtomicU64::new(0),
+        update,
+        update_generation: AtomicU64::new(0),
     });
 
     Ok(())
@@ -757,23 +789,57 @@ mod tests {
     }
 
     #[test]
-    fn check_item_labels() {
+    fn update_item_labels() {
+        let label = |item: UpdateItem| update_label(&item, "0.1.3");
+        let on = |text: &str| (text.to_owned(), true);
+        let off = |text: &str| (text.to_owned(), false);
+        assert_eq!(label(UpdateItem::Idle), on("업데이트 확인"));
+        assert_eq!(label(UpdateItem::Checking), off("업데이트 확인 중…"));
+        assert_eq!(label(UpdateItem::UpToDate), on("최신 버전이에요 (v0.1.3)"));
         assert_eq!(
-            check_label(CheckState::Idle, "0.1.3"),
-            ("업데이트 확인".to_owned(), true)
+            label(UpdateItem::CheckFailed),
+            on("업데이트 확인 실패 · 다시 시도")
         );
         assert_eq!(
-            check_label(CheckState::Checking, "0.1.3"),
-            ("업데이트 확인 중…".to_owned(), false)
+            label(UpdateItem::Available("0.2.0".into())),
+            on("업데이트 설치 (v0.2.0)")
         );
         assert_eq!(
-            check_label(CheckState::UpToDate, "0.1.3"),
-            ("최신 버전이에요 (v0.1.3)".to_owned(), true)
+            label(UpdateItem::Downloading(Some(42))),
+            off("업데이트 내려받는 중 42%")
         );
         assert_eq!(
-            check_label(CheckState::Failed, "0.1.3"),
-            ("업데이트 확인 실패 · 다시 시도".to_owned(), true)
+            label(UpdateItem::Downloading(None)),
+            off("업데이트 내려받는 중…")
         );
+        assert_eq!(label(UpdateItem::Installing), off("업데이트 설치 중…"));
+        assert_eq!(
+            label(UpdateItem::InstallFailed),
+            on("업데이트 설치 실패 · 다시 시도")
+        );
+    }
+
+    #[test]
+    fn update_tooltip_wins_without_changing_the_icon() {
+        let mut m = Model::default();
+        m.set_resting(true);
+        let text = update_tooltip(&UpdateItem::Downloading(Some(42)));
+        assert_eq!(text.as_deref(), Some("Catchup — 업데이트 내려받는 중 42%"));
+        let (_, look, shown) = m.set_update(text.clone()).unwrap();
+        assert_eq!((look, Some(shown)), (None, text.clone()));
+        assert_eq!(m.set_update(text), None, "같은 글자는 다시 그리지 않음");
+        // 끝나면 원래 툴팁으로 돌아갑니다.
+        assert_eq!(update_tooltip(&UpdateItem::Idle), None);
+        assert_eq!(m.set_update(None).unwrap().2, tooltip_resting());
+    }
+
+    #[test]
+    fn update_tooltip_waits_for_the_new_screenshot_state() {
+        let mut m = Model::default();
+        let (generation, _) = m.notify(1);
+        let text = update_tooltip(&UpdateItem::InstallFailed);
+        assert_eq!(m.set_update(text.clone()), None);
+        assert_eq!(m.finish_new(generation).map(|(_, t)| t), text);
     }
 
     #[test]
