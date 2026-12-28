@@ -6,7 +6,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use catchup_core::HotkeyErrorsDto;
+use catchup_core::{HotkeyErrorsDto, Settings};
 use catchup_platform_win::PlatformError;
 use catchup_platform_win::hotkey::{self, Hotkey, HotkeyGuard};
 use tauri::AppHandle;
@@ -56,100 +56,134 @@ pub struct HotkeyController<R: HotkeyRegistrar> {
     state: Mutex<State<R::Guard>>,
 }
 
-/// 전역 단축키 두 개(갤러리 열고 닫기 · 최근 스크린샷 붙여넣기)를 함께 관리합니다.
-pub struct DualHotkeyManager<R: HotkeyRegistrar> {
-    gallery: HotkeyController<R>,
-    paste_latest: HotkeyController<R>,
+/// 앱이 쓰는 전역 단축키 자리.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeySlot {
+    /// 갤러리 열고 닫기.
+    Gallery,
+    /// 최근 스크린샷 붙여넣기.
+    PasteLatest,
+    /// 영역 캡처.
+    Capture,
 }
 
-impl<R: HotkeyRegistrar> DualHotkeyManager<R> {
-    pub fn new(gallery: HotkeyController<R>, paste_latest: HotkeyController<R>) -> Self {
-        Self {
-            gallery,
-            paste_latest,
+impl HotkeySlot {
+    pub const ALL: [Self; 3] = [Self::Gallery, Self::PasteLatest, Self::Capture];
+
+    /// 설정에서 이 자리의 단축키 문자열.
+    pub fn of(self, settings: &Settings) -> &String {
+        match self {
+            Self::Gallery => &settings.gallery_hotkey,
+            Self::PasteLatest => &settings.paste_latest_hotkey,
+            Self::Capture => &settings.capture_hotkey,
         }
     }
 
-    pub fn startup(&self, gallery_raw: &str, paste_raw: &str) {
-        self.gallery.startup(gallery_raw);
-        self.paste_latest.startup(paste_raw);
+    pub fn of_mut(self, settings: &mut Settings) -> &mut String {
+        match self {
+            Self::Gallery => &mut settings.gallery_hotkey,
+            Self::PasteLatest => &mut settings.paste_latest_hotkey,
+            Self::Capture => &mut settings.capture_hotkey,
+        }
+    }
+}
+
+/// 전역 단축키 여러 개를 함께 관리합니다. 순서는 [`HotkeySlot::ALL`]과 같습니다.
+pub struct HotkeySet<R: HotkeyRegistrar> {
+    controllers: [HotkeyController<R>; 3],
+}
+
+impl<R: HotkeyRegistrar> HotkeySet<R> {
+    pub fn new(registrar: impl FnMut(HotkeySlot) -> R) -> Self {
+        Self {
+            controllers: HotkeySlot::ALL.map(registrar).map(HotkeyController::new),
+        }
     }
 
-    pub fn apply_gallery(&self, raw: &str) -> Result<String, String> {
-        self.gallery.apply(raw)
+    fn controller(&self, slot: HotkeySlot) -> &HotkeyController<R> {
+        &self.controllers[slot as usize]
     }
 
-    pub fn apply_paste_latest(&self, raw: &str) -> Result<String, String> {
-        self.paste_latest.apply(raw)
+    pub fn startup(&self, settings: &Settings) {
+        for slot in HotkeySlot::ALL {
+            self.controller(slot).startup(slot.of(settings));
+        }
     }
 
-    pub fn rollback_gallery(&self, old_raw: &str) {
-        self.gallery.rollback(old_raw);
+    pub fn apply(&self, slot: HotkeySlot, raw: &str) -> Result<String, String> {
+        self.controller(slot).apply(raw)
     }
 
-    pub fn rollback_paste_latest(&self, old_raw: &str) {
-        self.paste_latest.rollback(old_raw);
+    pub fn rollback(&self, slot: HotkeySlot, old_raw: &str) {
+        self.controller(slot).rollback(old_raw);
     }
 
     pub fn suspend(&self) {
-        self.gallery.suspend();
-        self.paste_latest.suspend();
+        self.controllers.iter().for_each(HotkeyController::suspend);
     }
 
     pub fn resume(&self) {
-        self.gallery.resume();
-        self.paste_latest.resume();
+        self.controllers.iter().for_each(HotkeyController::resume);
     }
 
     pub fn is_suspended(&self) -> bool {
-        self.gallery.is_suspended() || self.paste_latest.is_suspended()
+        self.controllers.iter().any(HotkeyController::is_suspended)
     }
 
     pub fn errors(&self) -> HotkeyErrorsDto {
+        let error = |slot| self.controller(slot).error();
         HotkeyErrorsDto {
-            gallery: self.gallery.error(),
-            paste_latest: self.paste_latest.error(),
+            gallery: error(HotkeySlot::Gallery),
+            paste_latest: error(HotkeySlot::PasteLatest),
+            capture: error(HotkeySlot::Capture),
         }
     }
 }
 
 /// 실제 앱이 쓰는 전역 단축키 관리자. `app.manage()`로 등록합니다.
-pub type HotkeyManager = DualHotkeyManager<SystemRegistrar>;
+pub type HotkeyManager = HotkeySet<SystemRegistrar>;
 
-/// 저장된 단축키(갤러리·최근 붙여넣기)로 전역 단축키를 시작합니다.
+/// 저장된 단축키로 전역 단축키를 시작합니다.
 ///
 /// 시작 시 다른 앱이 이미 쓰고 있거나 잘못된 값이면 info 로그만 남기고 해당 단축키 없이 계속 실행하며,
 /// 설정 창에서 보여 줄 오류 문구를 기억합니다.
-pub fn start(app: &AppHandle, gallery_raw: &str, paste_raw: &str) -> HotkeyManager {
-    let g_app = app.clone();
-    let gallery_reg = SystemRegistrar {
-        action: Arc::new(move || {
-            let handle = g_app.clone();
-            if let Err(err) = g_app.run_on_main_thread(move || {
-                crate::window::toggle_from_hotkey(&handle);
-            }) {
-                tracing::warn!(%err, "failed to dispatch hotkey toggle to main thread");
-            }
-        }),
-    };
-    let p_app = app.clone();
-    let paste_reg = SystemRegistrar {
-        action: Arc::new(move || {
-            let handle = p_app.clone();
-            if let Err(err) = std::thread::Builder::new()
-                .name("catchup-paste-latest".into())
-                .spawn(move || crate::commands::paste_latest_shot(&handle))
-            {
-                tracing::warn!(%err, "failed to spawn paste-latest worker thread");
-            }
-        }),
-    };
-    let manager = DualHotkeyManager::new(
-        HotkeyController::new(gallery_reg),
-        HotkeyController::new(paste_reg),
-    );
-    manager.startup(gallery_raw, paste_raw);
+pub fn start(app: &AppHandle, settings: &Settings) -> HotkeyManager {
+    let manager = HotkeySet::new(|slot| {
+        let app = app.clone();
+        SystemRegistrar {
+            action: match slot {
+                HotkeySlot::Gallery => Arc::new(move || {
+                    let handle = app.clone();
+                    if let Err(err) = app.run_on_main_thread(move || {
+                        crate::window::toggle_from_hotkey(&handle);
+                    }) {
+                        tracing::warn!(%err, "failed to dispatch hotkey toggle to main thread");
+                    }
+                }),
+                HotkeySlot::PasteLatest => Arc::new(move || {
+                    spawn_worker(&app, "catchup-paste-latest", |app| {
+                        crate::commands::paste_latest_shot(app);
+                    });
+                }),
+                HotkeySlot::Capture => Arc::new(move || {
+                    spawn_worker(&app, "catchup-capture", crate::capture_window::start);
+                }),
+            },
+        }
+    });
+    manager.startup(settings);
     manager
+}
+
+/// 오래 걸리는 동작을 단축키 메시지 스레드 밖에서 돌립니다.
+fn spawn_worker(app: &AppHandle, name: &str, work: impl FnOnce(&AppHandle) + Send + 'static) {
+    let handle = app.clone();
+    if let Err(err) = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || work(&handle))
+    {
+        tracing::warn!(%err, name, "failed to spawn hotkey worker thread");
+    }
 }
 
 impl<R: HotkeyRegistrar> HotkeyController<R> {
@@ -504,25 +538,29 @@ mod tests {
     }
 
     #[test]
-    fn dual_manager_tracks_independent_errors_and_suspends_both() {
+    fn set_tracks_independent_errors_and_suspends_all() {
         let reg = FakeRegistrar::default();
         reg.mark_taken("Ctrl+Alt+V");
-        let manager = DualHotkeyManager::new(
-            HotkeyController::new(reg.clone()),
-            HotkeyController::new(reg.clone()),
-        );
-        manager.startup("Alt+Shift+A", "Ctrl+Alt+V");
-        assert_eq!(reg.live(), vec!["Alt+Shift+A"]);
+        let manager = HotkeySet::new(|_| reg.clone());
+        manager.startup(&Settings {
+            paste_latest_hotkey: "Ctrl+Alt+V".into(),
+            ..Settings::default()
+        });
+        assert_eq!(reg.live(), vec!["Alt+Shift+A", "Alt+Shift+S"]);
         let errs = manager.errors();
         assert_eq!(errs.gallery, None);
+        assert_eq!(errs.capture, None);
         assert!(errs.paste_latest.is_some());
 
         // 정상 조합으로 변경
         assert_eq!(
-            manager.apply_paste_latest("Ctrl+Shift+V").unwrap(),
+            manager
+                .apply(HotkeySlot::PasteLatest, "Ctrl+Shift+V")
+                .unwrap(),
             "Ctrl+Shift+V"
         );
-        assert_eq!(reg.live(), vec!["Alt+Shift+A", "Ctrl+Shift+V"]);
+        let all = vec!["Alt+Shift+A", "Alt+Shift+S", "Ctrl+Shift+V"];
+        assert_eq!(reg.live(), all);
         assert_eq!(manager.errors(), HotkeyErrorsDto::default());
 
         // 일시 해제 및 복원
@@ -531,6 +569,6 @@ mod tests {
         assert!(reg.live().is_empty());
         manager.resume();
         assert!(!manager.is_suspended());
-        assert_eq!(reg.live(), vec!["Alt+Shift+A", "Ctrl+Shift+V"]);
+        assert_eq!(reg.live(), all);
     }
 }

@@ -45,6 +45,7 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
     watchFolders: params.get("bad") === "1" ? [DEFAULT_FOLDER, BAD_FOLDER] : [],
     galleryHotkey: "Alt+Shift+A",
     pasteLatestHotkey: "",
+    captureHotkey: "Alt+Shift+S",
     galleryIdleDestroySecs: 300,
     webpOptIn: params.get("webp") === "1",
     copyWebpAsPng: true,
@@ -65,6 +66,7 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
   const hotkeyErrors: HotkeyErrors = {
     gallery: params.get("hotkey") === "conflict" ? "다른 앱이 이미 쓰는 단축키입니다" : null,
     pasteLatest: null,
+    capture: null,
   };
   let ocrLanguages: OcrLanguage[] = [
     { tag: "ko", installed: true, primary: true },
@@ -75,7 +77,7 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
   ];
   // ?update=1  새 버전을 찾은 상태로 시작    ?update=fail  확인이 에러를 냄
   const update = params.get("update");
-  let pendingUpdate: UpdateInfo | null = update === "1" ? { version: "0.2.0", notes: null } : null;
+  let pendingUpdate: UpdateInfo | null = update === "1" ? { version: "0.3.0", notes: null } : null;
   let launchAtLogin = false;
   // ?webp=1  이미 몇 장 바꾼 상태로 시작
   let webpStats = params.get("webp") === "1"
@@ -107,14 +109,13 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
       if (next.organizeByDate) next.watchSubfolders = true;
       next.batterySaver = next.ocrThrottleOnBattery || next.ocrPauseOnBatterySaver;
 
-      if (
-        next.galleryHotkey.trim() &&
-        next.pasteLatestHotkey.trim() &&
-        next.galleryHotkey.trim().toLowerCase() === next.pasteLatestHotkey.trim().toLowerCase()
-      ) {
-        throw "갤러리 열기와 최근 스크린샷 붙여넣기 단축키는 서로 다르게 지정해야 해요";
+      const combos = [next.galleryHotkey, next.pasteLatestHotkey, next.captureHotkey]
+        .map((combo) => combo.trim().toLowerCase())
+        .filter(Boolean);
+      if (new Set(combos).size !== combos.length) {
+        throw "단축키는 동작마다 서로 다르게 지정해야 해요";
       }
-      if (next.galleryHotkey === "Ctrl+Alt+X" || next.pasteLatestHotkey === "Ctrl+Alt+X") {
+      if (combos.includes("ctrl+alt+x")) {
         throw "다른 앱이 이미 쓰는 단축키입니다";
       }
       if (next.galleryHotkey !== settings.galleryHotkey || next.galleryHotkey === "") {
@@ -122,6 +123,9 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
       }
       if (next.pasteLatestHotkey !== settings.pasteLatestHotkey || next.pasteLatestHotkey === "") {
         hotkeyErrors.pasteLatest = null;
+      }
+      if (next.captureHotkey !== settings.captureHotkey || next.captureHotkey === "") {
+        hotkeyErrors.capture = null;
       }
       settings = next;
       console.info("[mock] set_settings", settings);
@@ -246,7 +250,7 @@ export function settingsMock(params: URLSearchParams): Record<string, (args: unk
     check_update: async () => {
       await sleep(600);
       if (update === "fail") throw "업데이트를 확인하지 못했어요: error sending request";
-      pendingUpdate = update === "1" ? { version: "0.2.0", notes: null } : null;
+      pendingUpdate = update === "1" ? { version: "0.3.0", notes: null } : null;
       return pendingUpdate;
     },
     install_update: async () => {

@@ -1,19 +1,24 @@
 <script lang="ts">
+  // `quick`이면 영역 캡처 창: 얼린 화면 전체를 덮고, 고른 영역(`crop`) 밖을 어둡게 가린 채 같은 도구로 그립니다.
   // 간단 스크린샷 편집 창: 객체 선택, 펜, 형광펜, 지우개, 화살표, 사각형, 숫자 스탬프, 모자이크, 자르기, 중간 잘라내기, Undo/Redo, 복사, Catchup 저장.
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
+  import { devicePixelRatio } from "svelte/reactivity/window";
 import {
     copyEditedImage,
     copyText,
+    getCaptureFrame,
     getShot,
     getShotImage,
     recognizeShotText,
     reveal,
     revealEdited,
     revealEditedPath,
+    saveCapture,
     saveEditedImage,
     saveEditedImageAs,
+    showCapture,
   } from "./lib/api";
   import Icon, { type IconName } from "./lib/components/Icon.svelte";
   import IconButton from "./lib/components/IconButton.svelte";
@@ -58,6 +63,7 @@ import {
     type Rect,
     type Tool,
   } from "./lib/editor/model";
+  import { parseFrame, placeBar } from "./lib/editor/quick";
   import {
     boundsOfPoints,
     cursorForShapeHandle,
@@ -73,6 +79,8 @@ import {
   import { ko } from "./lib/i18n/ko";
   import { showError, showToast } from "./lib/toast.svelte";
 import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./lib/types";
+
+  const { quick = false }: { quick?: boolean } = $props();
 
   const t = ko.editor;
 
@@ -170,7 +178,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     if (isOcrMenuTarget(e.target)) return;
     e.preventDefault();
     e.stopPropagation();
-    if (!bitmap) return;
+    if (!bitmap || quick) return;
     hoverPt = null;
     const width = 220;
     const height = savedTarget ? 156 : 114;
@@ -231,6 +239,10 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   let cropDraft = $state<Rect>({ x: 0, y: 0, w: 1, h: 1 });
   let cutBand = $state<Band | null>(null);
   let ops = $state<EditorOp[]>([]);
+  /** 영역 캡처: 영역을 골랐는지, 지금 영역을 끌고 있는지, 도구 모음의 실제 크기. */
+  let regionPicked = $state(false);
+  let regionDragging = $state(false);
+  let quickBarSize = $state({ w: 0, h: 0 });
   let draftOp = $state<EditorOp | null>(null);
   let selectedOpIndex = $state<number | null>(null);
   let hoverPt = $state<Point | null>(null);
@@ -258,10 +270,16 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
   const viewRect = $derived.by<Rect>(() => {
     if (!bitmap) return { x: 0, y: 0, w: 1, h: 1 };
-    return tool === "crop" ? { x: 0, y: 0, w: bitmap.width, h: bitmap.height } : crop;
+    return quick || tool === "crop" ? { x: 0, y: 0, w: bitmap.width, h: bitmap.height } : crop;
   });
 
   const displayLayout = $derived.by(() => {
+    if (quick) {
+      // 얼린 화면의 픽셀이 모니터 픽셀과 1:1이어야 흐려지지 않습니다. 창 크기(CSS px)는 배율에 따라
+      // 반올림돼 있으므로 쓰지 않고, 배율로 바로 나눕니다.
+      const scale = 1 / (devicePixelRatio.current ?? 1);
+      return { scale, width: viewRect.w * scale, height: viewRect.h * scale };
+    }
     const availW = Math.max(120, stageSize.w - 32);
     const availH = Math.max(120, stageSize.h - 32);
     const fitScale = Math.min(availW / viewRect.w, availH / viewRect.h, 2);
@@ -272,6 +290,13 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       height: Math.max(1, Math.round(viewRect.h * scale)),
     };
   });
+
+  /** 고른 영역의 화면 좌표와 그 둘레의 도구 모음 자리. */
+  const quickRegion = $derived.by<Rect>(() => {
+    const s = displayLayout.scale;
+    return { x: cropDraft.x * s, y: cropDraft.y * s, w: cropDraft.w * s, h: cropDraft.h * s };
+  });
+  const quickBar = $derived(placeBar(quickRegion, quickBarSize, stageSize));
 
   const zoomPercent = $derived(Math.max(1, Math.round(displayLayout.scale * 100)));
 
@@ -363,6 +388,27 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       loadError = typeof err === "string" ? err : t.loadFailed;
     } finally {
       if (seq === loadSeq) loading = false;
+    }
+  }
+
+  /** 영역 캡처: 찍어 둔 화면을 가져와 다 그린 다음에 창을 보입니다. 실패하면 숨은 창이 남지 않게 닫습니다. */
+  async function loadCapture() {
+    try {
+      const { width, height, rgba } = parseFrame(await getCaptureFrame());
+      const decoded = await createImageBitmap(new ImageData(rgba, width, height));
+      source = decoded;
+      bitmap = decoded;
+      kept = keepAll(width, height);
+      crop = { x: 0, y: 0, w: width, h: height };
+      cropDraft = { ...crop };
+      // 숨은 창에서는 ResizeObserver가 늦게 올 수 있어 크기를 직접 잽니다.
+      stageSize = { w: window.innerWidth, h: window.innerHeight };
+      loading = false;
+      await tick();
+      await showCapture();
+    } catch (err) {
+      console.error("capture load failed", err);
+      closeWindow();
     }
   }
 
@@ -626,6 +672,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
     renderComposite(ctx, bmp, view, currentOps, currentDraft);
 
+    if (quick) drawRegionOverlay(ctx, bmp.width, bmp.height, regionPicked || regionDragging ? currentCropDraft : null, scale);
     if (isCrop) {
       drawCropOverlay(ctx, bmp.width, bmp.height, currentCropDraft, scale);
     } else {
@@ -764,15 +811,10 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     rect: Rect,
     scale: number,
   ) {
-    ctx.save();
-    ctx.fillStyle = "rgba(29, 23, 21, 0.48)";
-    // 자르기 바깥 4면을 어둡게 가립니다.
-    ctx.fillRect(0, 0, fullW, rect.y);
-    ctx.fillRect(0, rect.y + rect.h, fullW, fullH - (rect.y + rect.h));
-    ctx.fillRect(0, rect.y, rect.x, rect.h);
-    ctx.fillRect(rect.x + rect.w, rect.y, fullW - (rect.x + rect.w), rect.h);
-
     const inv = 1 / scale;
+    ctx.save();
+    dimOutside(ctx, fullW, fullH, rect);
+
     // 삼분할 안내선
     ctx.strokeStyle = "rgba(255, 255, 255, 0.35)";
     ctx.lineWidth = 1 * inv;
@@ -785,12 +827,41 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     }
     ctx.stroke();
 
-    // 테두리
+    drawRegionFrame(ctx, rect, scale, true);
+    ctx.restore();
+  }
+
+  /** 영역 캡처: 고른 영역 밖을 어둡게 가립니다. 아직 고르지 않았으면 화면 전체를 가립니다. */
+  function drawRegionOverlay(
+    ctx: CanvasRenderingContext2D,
+    fullW: number,
+    fullH: number,
+    rect: Rect | null,
+    scale: number,
+  ) {
+    ctx.save();
+    dimOutside(ctx, fullW, fullH, rect ?? { x: 0, y: 0, w: 0, h: 0 });
+    // 핸들은 영역을 다시 잡을 수 있을 때(도구를 고르지 않았을 때)만 보입니다.
+    if (rect) drawRegionFrame(ctx, rect, scale, tool === null);
+    ctx.restore();
+  }
+
+  function dimOutside(ctx: CanvasRenderingContext2D, fullW: number, fullH: number, rect: Rect) {
+    ctx.fillStyle = "rgba(29, 23, 21, 0.48)";
+    ctx.fillRect(0, 0, fullW, rect.y);
+    ctx.fillRect(0, rect.y + rect.h, fullW, fullH - (rect.y + rect.h));
+    ctx.fillRect(0, rect.y, rect.x, rect.h);
+    ctx.fillRect(rect.x + rect.w, rect.y, fullW - (rect.x + rect.w), rect.h);
+  }
+
+  /** 영역 테두리와 8개 핸들. */
+  function drawRegionFrame(ctx: CanvasRenderingContext2D, rect: Rect, scale: number, withHandles: boolean) {
+    const inv = 1 / scale;
     ctx.strokeStyle = "#FFFFFF";
     ctx.lineWidth = 1.5 * inv;
     ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+    if (!withHandles) return;
 
-    // 8개 핸들
     const hs = 8 * inv;
     const handles: Point[] = [
       { x: rect.x, y: rect.y },
@@ -809,7 +880,6 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       ctx.fillRect(h.x - hs / 2, h.y - hs / 2, hs, hs);
       ctx.strokeRect(h.x - hs / 2, h.y - hs / 2, hs, hs);
     }
-    ctx.restore();
   }
 
   // --- 포인터 인터랙션 ---
@@ -831,7 +901,9 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   let shapeHoverCursor = $state("crosshair");
   const canvasCursor = $derived(
     tool === null
-      ? "default"
+      ? quick
+        ? cropHoverCursor
+        : "default"
       : tool === "crop"
         ? cropHoverCursor
         : tool === "cut"
@@ -857,6 +929,10 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     shapeAction = null;
     eraserRemovedAny = false;
     draftOp = null;
+    if (regionDragging) {
+      regionDragging = false;
+      cropDraft = { ...crop };
+    }
   }
 
   function clientToImage(e: PointerEvent): Point {
@@ -874,9 +950,11 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
   function clampPoint(p: Point): Point {
     if (!bitmap) return p;
+    // 영역 캡처에서 그릴 때는 고른 영역 밖으로 나가지 않습니다(밖은 결과에 담기지 않음).
+    const area = quick && tool !== null ? crop : { x: 0, y: 0, w: bitmap.width, h: bitmap.height };
     return {
-      x: Math.max(0, Math.min(bitmap.width, p.x)),
-      y: Math.max(0, Math.min(bitmap.height, p.y)),
+      x: Math.max(area.x, Math.min(area.x + area.w, p.x)),
+      y: Math.max(area.y, Math.min(area.y + area.h, p.y)),
     };
   }
 
@@ -964,10 +1042,63 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     }
   }
 
-  function onpointerdown(e: PointerEvent) {
-    if (e.button !== 0 || !bitmap || !canvasEl || tool === null) return;
-    e.preventDefault();
+  /** 영역을 끌 때의 좌표. 마우스는 마지막 픽셀까지만 가므로, 화면 끝에 닿으면 끝까지 고른 것으로 봅니다. */
+  function regionPoint(e: PointerEvent): Point {
     const pt = clampPoint(clientToImage(e));
+    if (!bitmap) return pt;
+    return {
+      x: e.clientX >= stageSize.w - 1 ? bitmap.width : pt.x,
+      y: e.clientY >= stageSize.h - 1 ? bitmap.height : pt.y,
+    };
+  }
+
+  function regionHandleAt(pt: Point): CropHandle {
+    return regionPicked ? hitCropHandle(pt, crop) : "new";
+  }
+
+  function startRegion(e: PointerEvent, pt: Point) {
+    const kind = regionHandleAt(pt);
+    pointerId = e.pointerId;
+    canvasEl?.setPointerCapture(e.pointerId);
+    startPt = pt;
+    lastPt = pt;
+    cropAction = { kind, origin: { ...crop }, start: pt };
+  }
+
+  /** 영역 끌기를 마칩니다. 처음 고른 영역이 실행 취소의 시작점이 됩니다. */
+  function finishRegion() {
+    cropAction = null;
+    if (!regionDragging || !bitmap) return;
+    regionDragging = false;
+    const x = Math.min(Math.round(cropDraft.x), bitmap.width - MIN_CROP_SIZE);
+    const y = Math.min(Math.round(cropDraft.y), bitmap.height - MIN_CROP_SIZE);
+    crop = {
+      x,
+      y,
+      w: Math.min(bitmap.width - x, Math.max(MIN_CROP_SIZE, Math.round(cropDraft.w))),
+      h: Math.min(bitmap.height - y, Math.max(MIN_CROP_SIZE, Math.round(cropDraft.h))),
+    };
+    cropDraft = { ...crop };
+    if (!regionPicked) {
+      regionPicked = true;
+      history = [];
+      historyIndex = -1;
+    }
+    pushSnapshot();
+  }
+
+  function onpointerdown(e: PointerEvent) {
+    if (e.button !== 0 || !bitmap || !canvasEl) return;
+    if (tool === null) {
+      if (!quick || pointerId !== null) return;
+      e.preventDefault();
+      startRegion(e, regionPoint(e));
+      return;
+    }
+    e.preventDefault();
+    const raw = clientToImage(e);
+    const pt = clampPoint(raw);
+    if (quick && (raw.x !== pt.x || raw.y !== pt.y)) return;
 
     // 스탬프 도구를 쓰는 동안에는 이미 찍은 스탬프를 언제든 다시 골라 옮기고, 빈 곳을 누르면 바로 다음 번호를 찍습니다.
     if (tool === "stamp") selectedOpIndex = stampAt(pt);
@@ -1070,7 +1201,21 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   }
 
   function onpointermove(e: PointerEvent) {
-    if (!bitmap || tool === null) return;
+    if (!bitmap) return;
+    if (tool === null) {
+      if (!quick) return;
+      const at = regionPoint(e);
+      if (pointerId === null) cropHoverCursor = cursorForCrop(regionHandleAt(at));
+      if (pointerId !== e.pointerId || !cropAction) return;
+      // 제자리 클릭이 고른 영역을 지우지 않게, 조금이라도 끌었을 때부터 바꿉니다.
+      if (!regionDragging) {
+        const moved = Math.hypot(at.x - cropAction.start.x, at.y - cropAction.start.y);
+        if (moved * displayLayout.scale < 4) return;
+        regionDragging = true;
+      }
+      updateCropDraft(cropAction, at);
+      return;
+    }
     const pt = clampPoint(clientToImage(e));
     if (tool === "highlighter" && !ocrMode && !menu) {
       hoverPt = pt;
@@ -1197,6 +1342,10 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     pointerId = null;
     startPt = null;
     lastPt = null;
+    if (quick && tool === null) {
+      finishRegion();
+      return;
+    }
     cropAction = null;
     if (cutAction) {
       cutAction = null;
@@ -1270,11 +1419,16 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   }
 
   async function saveImage() {
-    if (!bitmap || saving || copying) return;
+    if (!bitmap || saving || copying || (quick && !regionPicked)) return;
     applyPending();
     saving = true;
     try {
       const bytes = await exportPngBytes();
+      if (quick) {
+        await saveCapture(bytes);
+        closeWindow();
+        return;
+      }
       const name = await saveEditedImage(bytes);
       savedTarget = { kind: "name", value: name };
       flashDone("save");
@@ -1305,12 +1459,16 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   }
 
   async function copyImage() {
-    if (!bitmap || saving || copying) return;
+    if (!bitmap || saving || copying || (quick && !regionPicked)) return;
     applyPending();
     copying = true;
     try {
       const bytes = await exportPngBytes();
       await copyEditedImage(bytes);
+      if (quick) {
+        closeWindow();
+        return;
+      }
       flashDone("copy");
       showToast(t.copied);
     } catch (err) {
@@ -1366,6 +1524,12 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     if ((e.key === "Delete" || e.key === "Backspace") && !ocrMode && selectedOpIndex !== null && selectedOp) {
       e.preventDefault();
       deleteSelectedShape();
+      return;
+    }
+    // 도구 버튼을 누른 뒤에도 포커스가 버튼에 남으므로, 영역 캡처의 Enter는 포커스와 상관없이 캡처입니다.
+    if (quick && e.key === "Enter" && !e.repeat) {
+      e.preventDefault();
+      void copyImage();
       return;
     }
     // 버튼에 포커스가 있을 때의 Enter는 그 버튼에 맡깁니다.
@@ -1428,13 +1592,13 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         redo();
       } else if (k === "s") {
         e.preventDefault();
-        if (e.shiftKey) void saveImageAs();
+        if (e.shiftKey && !quick) void saveImageAs();
         else void saveImage();
       } else if (k === "c") {
         e.preventDefault();
         if (ocrMode) void copyOcrText();
         else void copyImage();
-      } else if (k === "0") {
+      } else if (k === "0" && !quick) {
         e.preventDefault();
         toggleActualSize();
       }
@@ -1444,7 +1608,9 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   onMount(() => {
     const rawId = new URLSearchParams(location.search).get("id");
     const initialId = rawId ? Number(rawId) : NaN;
-    if (Number.isFinite(initialId) && initialId > 0) {
+    if (quick) {
+      void loadCapture();
+    } else if (Number.isFinite(initialId) && initialId > 0) {
       initialShotId = initialId;
       void loadShot(initialId);
     } else {
@@ -1517,7 +1683,330 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   </button>
 {/snippet}
 
-      <div class="window-enter relative flex h-screen flex-col overflow-hidden rounded-[8px] border border-border bg-bg">
+{#snippet historyButtons()}
+  <button
+    type="button"
+    title={t.undo}
+    aria-label={t.undo}
+    disabled={!canUndo}
+    class="grid size-[28px] place-items-center rounded-[4px] text-text-muted transition-colors duration-100 hover:bg-divider/65 hover:text-text disabled:pointer-events-none disabled:opacity-35 motion-reduce:transition-none"
+    onclick={undo}
+  >
+    <Icon name="undo" size={16} />
+  </button>
+  <button
+    type="button"
+    title={t.redo}
+    aria-label={t.redo}
+    disabled={!canRedo}
+    class="grid size-[28px] place-items-center rounded-[4px] text-text-muted transition-colors duration-100 hover:bg-divider/65 hover:text-text disabled:pointer-events-none disabled:opacity-35 motion-reduce:transition-none"
+    onclick={redo}
+  >
+    <Icon name="redo" size={16} />
+  </button>
+{/snippet}
+
+<!-- 도구 옵션: 묶음 전환, 색·굵기, 모자이크 크기, 자르기 적용, OCR 복사 -->
+{#snippet toolOptions()}
+  {#if activeGroup}
+    <div
+      class="flex items-center gap-[2px]"
+      role="group"
+      aria-label={activeGroup.tools.map((item) => item.label).join(" · ")}
+    >
+      {#each activeGroup.tools as item (item.id)}
+        <button
+          type="button"
+          title={item.label}
+          aria-label={item.label}
+          aria-pressed={tool === item.id}
+          class={[
+            "grid size-[26px] place-items-center rounded-[4px] transition-colors duration-100 motion-reduce:transition-none",
+            tool === item.id
+              ? "bg-tomato-soft text-tomato-text"
+              : "text-text-muted hover:bg-divider/65 hover:text-text",
+          ]}
+          onclick={() => {
+            if (tool !== item.id) selectTool(item.id);
+          }}
+        >
+          <Icon name={item.icon} size={16} />
+        </button>
+      {/each}
+    </div>
+    {#if (tool !== "cut" || cutBand) && (tool !== "select" || selectedOp)}
+      <div class="h-[14px] w-px bg-divider/70" aria-hidden="true"></div>
+    {/if}
+  {/if}
+  {#if usesColor}
+    {@const palette = optionTool === "highlighter" ? HIGHLIGHTER_COLORS : PEN_COLORS}
+    <div class="flex items-center gap-[6px]">
+      {#each palette as swatch (swatch.hex)}
+        <button
+          type="button"
+          title={swatch.label}
+          aria-label={swatch.label}
+          aria-pressed={activeColor === swatch.hex}
+          class={[
+            "size-[18px] rounded-full border border-border transition-transform duration-100 motion-reduce:transition-none",
+            activeColor === swatch.hex ? "scale-110 outline-2 outline-offset-2 outline-tomato" : "hover:scale-105",
+          ]}
+          style="background-color: {swatch.hex}"
+          onclick={() => setColor(swatch.hex)}
+        ></button>
+      {/each}
+    </div>
+    <div class="h-[14px] w-px bg-divider" aria-hidden="true"></div>
+    <div class="flex items-center gap-[4px]">
+      {#each STROKE_WIDTHS as w, idx (w.key)}
+        <button
+          type="button"
+          aria-pressed={activeThicknessIndex === idx}
+          class={[
+            "rounded-[4px] px-[8px] py-[3px] transition-colors duration-100 motion-reduce:transition-none",
+            activeThicknessIndex === idx
+              ? "bg-tomato-soft font-medium text-tomato-text"
+              : "text-text-muted hover:bg-divider hover:text-text",
+          ]}
+          onclick={() => setThickness(idx as 0 | 1 | 2)}
+        >
+          {optionTool === "stamp" ? t.stampSize[w.key] : t.thickness[w.key]}
+        </button>
+      {/each}
+    </div>
+  {:else if optionTool === "mosaic"}
+    {#if tool === "mosaic"}
+    <div class="flex items-center gap-[2px]" role="group" aria-label={t.tools.mosaic}>
+      <button
+        type="button"
+        title={t.mosaicMode.brush}
+        aria-label={t.mosaicMode.brush}
+        aria-pressed={mosaicMode === "brush"}
+        class={[
+          "grid size-[26px] place-items-center rounded-[4px] transition-colors duration-100 motion-reduce:transition-none",
+          mosaicMode === "brush"
+            ? "bg-tomato-soft text-tomato-text"
+            : "text-text-muted hover:bg-divider/65 hover:text-text",
+        ]}
+        onclick={() => {
+          cancelActivePointer();
+          mosaicMode = "brush";
+        }}
+      >
+        <Icon name="mosaic-pen" size={16} />
+      </button>
+      <button
+        type="button"
+        title={t.mosaicMode.rect}
+        aria-label={t.mosaicMode.rect}
+        aria-pressed={mosaicMode === "rect"}
+        class={[
+          "grid size-[26px] place-items-center rounded-[4px] transition-colors duration-100 motion-reduce:transition-none",
+          mosaicMode === "rect"
+            ? "bg-tomato-soft text-tomato-text"
+            : "text-text-muted hover:bg-divider/65 hover:text-text",
+        ]}
+        onclick={() => {
+          cancelActivePointer();
+          mosaicMode = "rect";
+        }}
+      >
+        <Icon name="square-dashed" size={15} />
+      </button>
+    </div>
+    <div class="h-[14px] w-px bg-divider/70" aria-hidden="true"></div>
+    {/if}
+    <div class="flex items-center gap-[4px]">
+      {#each MOSAIC_SIZES as m, idx (m.key)}
+        <button
+          type="button"
+          aria-pressed={activeMosaicIndex === idx}
+          class={[
+            "rounded-[4px] px-[8px] py-[3px] transition-colors duration-100 motion-reduce:transition-none",
+            activeMosaicIndex === idx
+              ? "bg-tomato-soft font-medium text-tomato-text"
+              : "text-text-muted hover:bg-divider hover:text-text",
+          ]}
+          onclick={() => setMosaicSize(idx as 0 | 1 | 2)}
+        >
+          {t.mosaicSize[m.key]}
+        </button>
+      {/each}
+    </div>
+  {:else if tool === "crop"}
+    <span class="text-text-muted tabular-nums">{Math.round(cropDraft.w)} × {Math.round(cropDraft.h)}</span>
+    <button
+      type="button"
+      class="rounded-[4px] border border-border/60 bg-surface/45 px-[8px] py-[3px] text-text transition-colors duration-100 hover:bg-divider/70"
+      onclick={resetCrop}
+    >
+      {t.cropReset}
+    </button>
+    <button
+      type="button"
+      class="rounded-[4px] border border-border/60 bg-surface/45 px-[8px] py-[3px] text-text transition-colors duration-100 hover:bg-divider/70"
+      onclick={cancelCrop}
+    >
+      {t.cropCancel}
+    </button>
+    <button
+      type="button"
+      class="inline-flex items-center gap-[4px] rounded-[4px] bg-tomato px-[10px] py-[3px] font-bold text-on-tomato transition-opacity duration-100 hover:opacity-90"
+      onclick={applyCrop}
+    >
+      <Icon name="check" size={13} />
+      {t.cropApply}
+    </button>
+  {:else if tool === "cut"}
+    {#if cutBand}
+      <span class="text-text-muted tabular-nums">{cutBand.axis === "x" ? t.cutWidth(cutBand.len) : t.cutHeight(cutBand.len)}</span>
+      <button
+        type="button"
+        class="rounded-[4px] border border-border/60 bg-surface/45 px-[8px] py-[3px] text-text transition-colors duration-100 hover:bg-divider/70"
+        onclick={() => (cutBand = null)}
+      >
+        {t.cropCancel}
+      </button>
+      <button
+        type="button"
+        class="inline-flex items-center gap-[4px] rounded-[4px] bg-tomato px-[10px] py-[3px] font-bold text-on-tomato transition-opacity duration-100 hover:opacity-90"
+        onclick={applyCut}
+      >
+        <Icon name="check" size={13} />
+        {t.cutApply}
+      </button>
+    {/if}
+  {:else if ocrMode}
+    {#if ocrLoading || ocrError || !ocrLines.length}
+      <span class="text-text-muted">{ocrLoading ? t.ocrLoading : (ocrError ?? t.ocrEmpty)}</span>
+    {/if}
+    <button
+      type="button"
+      disabled={ocrLoading || !ocrLines.length}
+      class="rounded-[4px] border border-border/60 bg-surface/45 px-[9px] py-[3px] text-text transition-colors hover:bg-divider/70 disabled:opacity-45"
+      onclick={() => void copyOcrText()}
+    >{t.ocrCopySelected}</button>
+    <button
+      type="button"
+      class="rounded-[4px] px-[8px] py-[3px] text-text-muted transition-colors hover:bg-divider/70 hover:text-text"
+      onclick={() => { ocrMode = false; window.getSelection()?.removeAllRanges(); }}
+    >{t.ocrClear}</button>
+  {/if}
+{/snippet}
+
+{#snippet canvasLayer()}
+  <canvas
+    bind:this={canvasEl}
+    style="width: {displayLayout.width}px; height: {displayLayout.height}px; cursor: {canvasCursor}; touch-action: none;"
+    class={["block", !quick && "rounded-[4px] border border-border bg-surface shadow-sm"]}
+    {onpointerdown}
+    {onpointermove}
+    {onpointerup}
+    onpointerenter={(e) => {
+      if (tool === "highlighter" && !ocrMode && !menu && bitmap) {
+        hoverPt = clampPoint(clientToImage(e));
+      }
+    }}
+    onpointerleave={() => {
+      if (pointerId === null) hoverPt = null;
+    }}
+    onpointercancel={onpointerup}
+  ></canvas>
+  {#if showHighlighterCursor && hoverPt}
+    {@const pad = Math.ceil(Math.max(highlighterNib.halfExtentX, highlighterNib.halfExtentY)) + 4}
+    {@const box = pad * 2}
+    {@const px = (hoverPt.x - viewRect.x) * displayLayout.scale}
+    {@const py = (hoverPt.y - viewRect.y) * displayLayout.scale}
+    <svg
+      aria-hidden="true"
+      data-highlighter-cursor="true"
+      class="pointer-events-none absolute top-0 left-0 z-10 overflow-visible"
+      style="width: {box * displayLayout.scale}px; height: {box * displayLayout.scale}px; transform: translate3d({px}px, {py}px, 0) translate(-50%, -50%);"
+      viewBox="{-pad} {-pad} {box} {box}"
+    >
+      <path
+        d={highlighterCursorPath}
+        fill="none"
+        stroke="rgba(255, 255, 255, 0.85)"
+        stroke-width="2.6"
+        vector-effect="non-scaling-stroke"
+      />
+      <path
+        d={highlighterCursorPath}
+        fill={highlighterColor}
+        fill-opacity="0.24"
+        stroke="#1D1715"
+        stroke-width="1.25"
+        vector-effect="non-scaling-stroke"
+      />
+      <circle cx="0" cy="0" r={1.25 / Math.max(displayLayout.scale, 0.25)} fill="#1D1715" />
+    </svg>
+  {/if}
+{/snippet}
+
+{#if quick}
+<!-- 영역 캡처: 얼린 화면이 창 전체를 덮고, 도구 모음은 고른 영역을 따라다닙니다. -->
+<div bind:this={stageEl} class="relative h-screen w-screen overflow-hidden" oncontextmenu={openMenu} role="presentation">
+  {#if bitmap}
+    {@render canvasLayer()}
+  {/if}
+  {#if regionPicked || regionDragging}
+    <span
+      class="pointer-events-none absolute z-10 rounded-[4px] bg-toast-bg px-[7px] py-[3px] text-[11px] leading-[14px] text-toast-text tabular-nums"
+      style="left: {quickRegion.x}px; top: {quickRegion.y >= 26 ? quickRegion.y - 26 : quickRegion.y + 6}px;"
+    >{Math.round(cropDraft.w)} × {Math.round(cropDraft.h)}</span>
+  {/if}
+  {#if regionPicked && !regionDragging}
+    <!-- 옵션 줄 자리를 늘 비워 두어 도구를 바꿔도 도구 모음이 움직이지 않습니다. -->
+    <div
+      bind:offsetWidth={quickBarSize.w}
+      bind:offsetHeight={quickBarSize.h}
+      class={["pointer-events-none absolute z-20 flex w-max items-center gap-[6px]", quickBar.above ? "flex-col-reverse" : "flex-col"]}
+      style="left: {quickBar.x}px; top: {quickBar.y}px;"
+    >
+      <div
+        class="pointer-events-auto flex h-[44px] items-center gap-[2px] rounded-[8px] border border-border bg-bg px-[7px] shadow-md"
+        role="toolbar"
+        aria-label={t.title}
+      >
+        {#each DRAW_SLOTS as slot (slot.id)}{@render toolButton(slot)}{/each}
+        <div class="mx-[4px] h-[16px] w-px bg-divider" aria-hidden="true"></div>
+        {@render historyButtons()}
+        <div class="mx-[4px] h-[16px] w-px bg-divider" aria-hidden="true"></div>
+        <IconButton icon="x" iconSize={16} label={t.captureClose} onclick={closeWindow} />
+        <button
+          type="button"
+          disabled={saving || copying}
+          title={t.captureSaveTitle}
+          aria-label={saving ? t.saving : t.captureSaveTitle}
+          aria-busy={saving}
+          class="ml-[4px] grid size-[30px] place-items-center rounded-[6px] border border-border bg-surface transition-colors duration-100 hover:bg-divider active:bg-border disabled:opacity-45 motion-reduce:transition-none"
+          onclick={() => void saveImage()}
+        >
+          <Icon name="save" size={15} />
+        </button>
+        <button
+          type="button"
+          disabled={saving || copying}
+          title={t.captureTitle}
+          aria-busy={copying}
+          class="ml-[4px] h-[30px] rounded-[6px] bg-tomato px-[14px] text-[13px] font-bold text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80 disabled:opacity-45"
+          onclick={() => void copyImage()}
+        >{t.capture}</button>
+      </div>
+      <div class="flex h-[38px] items-center">
+        {#if activeGroup || optionTool === "mosaic" || usesColor}
+          <div class="pointer-events-auto flex h-full items-center gap-[12px] rounded-[8px] border border-border bg-bg px-[12px] text-[12px] shadow-md">
+            {@render toolOptions()}
+          </div>
+        {/if}
+      </div>
+    </div>
+  {/if}
+  <Toast />
+</div>
+{:else}
+<div class="window-enter relative flex h-screen flex-col overflow-hidden rounded-[8px] border border-border bg-bg">
   <!-- 상단 툴바 + 창 제어 -->
   <header
     bind:this={headerEl}
@@ -1558,26 +2047,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
       <div class="mx-[4px] h-[16px] w-px bg-divider/70" aria-hidden="true"></div>
 
-      <button
-        type="button"
-        title={t.undo}
-        aria-label={t.undo}
-        disabled={!canUndo}
-        class="grid size-[28px] place-items-center rounded-[4px] text-text-muted transition-colors duration-100 hover:bg-divider/65 hover:text-text disabled:pointer-events-none disabled:opacity-35 motion-reduce:transition-none"
-        onclick={undo}
-      >
-        <Icon name="undo" size={16} />
-      </button>
-      <button
-        type="button"
-        title={t.redo}
-        aria-label={t.redo}
-        disabled={!canRedo}
-        class="grid size-[28px] place-items-center rounded-[4px] text-text-muted transition-colors duration-100 hover:bg-divider/65 hover:text-text disabled:pointer-events-none disabled:opacity-35 motion-reduce:transition-none"
-        onclick={redo}
-      >
-        <Icon name="redo" size={16} />
-      </button>
+      {@render historyButtons()}
     </div>
 
     <!-- 복사 / 저장 / 창 제어 -->
@@ -1622,190 +2092,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     <div
       class="flex h-[38px] shrink-0 items-center justify-center gap-[12px] border-b border-divider/65 bg-surface/35 px-[16px] text-[12px] backdrop-blur-sm"
     >
-    {#if activeGroup}
-      <div
-        class="flex items-center gap-[2px]"
-        role="group"
-        aria-label={activeGroup.tools.map((item) => item.label).join(" · ")}
-      >
-        {#each activeGroup.tools as item (item.id)}
-          <button
-            type="button"
-            title={item.label}
-            aria-label={item.label}
-            aria-pressed={tool === item.id}
-            class={[
-              "grid size-[26px] place-items-center rounded-[4px] transition-colors duration-100 motion-reduce:transition-none",
-              tool === item.id
-                ? "bg-tomato-soft text-tomato-text"
-                : "text-text-muted hover:bg-divider/65 hover:text-text",
-            ]}
-            onclick={() => {
-              if (tool !== item.id) selectTool(item.id);
-            }}
-          >
-            <Icon name={item.icon} size={16} />
-          </button>
-        {/each}
-      </div>
-      {#if (tool !== "cut" || cutBand) && (tool !== "select" || selectedOp)}
-        <div class="h-[14px] w-px bg-divider/70" aria-hidden="true"></div>
-      {/if}
-    {/if}
-    {#if usesColor}
-      {@const palette = optionTool === "highlighter" ? HIGHLIGHTER_COLORS : PEN_COLORS}
-      <div class="flex items-center gap-[6px]">
-        {#each palette as swatch (swatch.hex)}
-          <button
-            type="button"
-            title={swatch.label}
-            aria-label={swatch.label}
-            aria-pressed={activeColor === swatch.hex}
-            class={[
-              "size-[18px] rounded-full border border-border transition-transform duration-100 motion-reduce:transition-none",
-              activeColor === swatch.hex ? "scale-110 outline-2 outline-offset-2 outline-tomato" : "hover:scale-105",
-            ]}
-            style="background-color: {swatch.hex}"
-            onclick={() => setColor(swatch.hex)}
-          ></button>
-        {/each}
-      </div>
-      <div class="h-[14px] w-px bg-divider" aria-hidden="true"></div>
-      <div class="flex items-center gap-[4px]">
-        {#each STROKE_WIDTHS as w, idx (w.key)}
-          <button
-            type="button"
-            aria-pressed={activeThicknessIndex === idx}
-            class={[
-              "rounded-[4px] px-[8px] py-[3px] transition-colors duration-100 motion-reduce:transition-none",
-              activeThicknessIndex === idx
-                ? "bg-tomato-soft font-medium text-tomato-text"
-                : "text-text-muted hover:bg-divider hover:text-text",
-            ]}
-            onclick={() => setThickness(idx as 0 | 1 | 2)}
-          >
-            {optionTool === "stamp" ? t.stampSize[w.key] : t.thickness[w.key]}
-          </button>
-        {/each}
-      </div>
-    {:else if optionTool === "mosaic"}
-      {#if tool === "mosaic"}
-      <div class="flex items-center gap-[2px]" role="group" aria-label={t.tools.mosaic}>
-        <button
-          type="button"
-          title={t.mosaicMode.brush}
-          aria-label={t.mosaicMode.brush}
-          aria-pressed={mosaicMode === "brush"}
-          class={[
-            "grid size-[26px] place-items-center rounded-[4px] transition-colors duration-100 motion-reduce:transition-none",
-            mosaicMode === "brush"
-              ? "bg-tomato-soft text-tomato-text"
-              : "text-text-muted hover:bg-divider/65 hover:text-text",
-          ]}
-          onclick={() => {
-            cancelActivePointer();
-            mosaicMode = "brush";
-          }}
-        >
-          <Icon name="mosaic-pen" size={16} />
-        </button>
-        <button
-          type="button"
-          title={t.mosaicMode.rect}
-          aria-label={t.mosaicMode.rect}
-          aria-pressed={mosaicMode === "rect"}
-          class={[
-            "grid size-[26px] place-items-center rounded-[4px] transition-colors duration-100 motion-reduce:transition-none",
-            mosaicMode === "rect"
-              ? "bg-tomato-soft text-tomato-text"
-              : "text-text-muted hover:bg-divider/65 hover:text-text",
-          ]}
-          onclick={() => {
-            cancelActivePointer();
-            mosaicMode = "rect";
-          }}
-        >
-          <Icon name="square-dashed" size={15} />
-        </button>
-      </div>
-      <div class="h-[14px] w-px bg-divider/70" aria-hidden="true"></div>
-      {/if}
-      <div class="flex items-center gap-[4px]">
-        {#each MOSAIC_SIZES as m, idx (m.key)}
-          <button
-            type="button"
-            aria-pressed={activeMosaicIndex === idx}
-            class={[
-              "rounded-[4px] px-[8px] py-[3px] transition-colors duration-100 motion-reduce:transition-none",
-              activeMosaicIndex === idx
-                ? "bg-tomato-soft font-medium text-tomato-text"
-                : "text-text-muted hover:bg-divider hover:text-text",
-            ]}
-            onclick={() => setMosaicSize(idx as 0 | 1 | 2)}
-          >
-            {t.mosaicSize[m.key]}
-          </button>
-        {/each}
-      </div>
-    {:else if tool === "crop"}
-      <span class="text-text-muted tabular-nums">{Math.round(cropDraft.w)} × {Math.round(cropDraft.h)}</span>
-      <button
-        type="button"
-        class="rounded-[4px] border border-border/60 bg-surface/45 px-[8px] py-[3px] text-text transition-colors duration-100 hover:bg-divider/70"
-        onclick={resetCrop}
-      >
-        {t.cropReset}
-      </button>
-      <button
-        type="button"
-        class="rounded-[4px] border border-border/60 bg-surface/45 px-[8px] py-[3px] text-text transition-colors duration-100 hover:bg-divider/70"
-        onclick={cancelCrop}
-      >
-        {t.cropCancel}
-      </button>
-      <button
-        type="button"
-        class="inline-flex items-center gap-[4px] rounded-[4px] bg-tomato px-[10px] py-[3px] font-bold text-on-tomato transition-opacity duration-100 hover:opacity-90"
-        onclick={applyCrop}
-      >
-        <Icon name="check" size={13} />
-        {t.cropApply}
-      </button>
-    {:else if tool === "cut"}
-      {#if cutBand}
-        <span class="text-text-muted tabular-nums">{cutBand.axis === "x" ? t.cutWidth(cutBand.len) : t.cutHeight(cutBand.len)}</span>
-        <button
-          type="button"
-          class="rounded-[4px] border border-border/60 bg-surface/45 px-[8px] py-[3px] text-text transition-colors duration-100 hover:bg-divider/70"
-          onclick={() => (cutBand = null)}
-        >
-          {t.cropCancel}
-        </button>
-        <button
-          type="button"
-          class="inline-flex items-center gap-[4px] rounded-[4px] bg-tomato px-[10px] py-[3px] font-bold text-on-tomato transition-opacity duration-100 hover:opacity-90"
-          onclick={applyCut}
-        >
-          <Icon name="check" size={13} />
-          {t.cutApply}
-        </button>
-      {/if}
-    {:else if ocrMode}
-      {#if ocrLoading || ocrError || !ocrLines.length}
-        <span class="text-text-muted">{ocrLoading ? t.ocrLoading : (ocrError ?? t.ocrEmpty)}</span>
-      {/if}
-      <button
-        type="button"
-        disabled={ocrLoading || !ocrLines.length}
-        class="rounded-[4px] border border-border/60 bg-surface/45 px-[9px] py-[3px] text-text transition-colors hover:bg-divider/70 disabled:opacity-45"
-        onclick={() => void copyOcrText()}
-      >{t.ocrCopySelected}</button>
-      <button
-        type="button"
-        class="rounded-[4px] px-[8px] py-[3px] text-text-muted transition-colors hover:bg-divider/70 hover:text-text"
-        onclick={() => { ocrMode = false; window.getSelection()?.removeAllRanges(); }}
-      >{t.ocrClear}</button>
-    {/if}
+      {@render toolOptions()}
     </div>
   {/if}
 
@@ -1833,53 +2120,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         <p class="m-0 text-[13px] text-tomato-text" role="alert">{loadError}</p>
       {:else if bitmap}
         <div class="relative overflow-hidden" style="width: {displayLayout.width}px; height: {displayLayout.height}px">
-          <canvas
-            bind:this={canvasEl}
-            style="width: {displayLayout.width}px; height: {displayLayout.height}px; cursor: {canvasCursor}; touch-action: none;"
-            class="block rounded-[4px] border border-border bg-surface shadow-sm"
-            {onpointerdown}
-            {onpointermove}
-            {onpointerup}
-            onpointerenter={(e) => {
-              if (tool === "highlighter" && !ocrMode && !menu && bitmap) {
-                hoverPt = clampPoint(clientToImage(e));
-              }
-            }}
-            onpointerleave={() => {
-              if (pointerId === null) hoverPt = null;
-            }}
-            onpointercancel={onpointerup}
-          ></canvas>
-          {#if showHighlighterCursor && hoverPt}
-            {@const pad = Math.ceil(Math.max(highlighterNib.halfExtentX, highlighterNib.halfExtentY)) + 4}
-            {@const box = pad * 2}
-            {@const px = (hoverPt.x - viewRect.x) * displayLayout.scale}
-            {@const py = (hoverPt.y - viewRect.y) * displayLayout.scale}
-            <svg
-              aria-hidden="true"
-              data-highlighter-cursor="true"
-              class="pointer-events-none absolute top-0 left-0 z-10 overflow-visible"
-              style="width: {box * displayLayout.scale}px; height: {box * displayLayout.scale}px; transform: translate3d({px}px, {py}px, 0) translate(-50%, -50%);"
-              viewBox="{-pad} {-pad} {box} {box}"
-            >
-              <path
-                d={highlighterCursorPath}
-                fill="none"
-                stroke="rgba(255, 255, 255, 0.85)"
-                stroke-width="2.6"
-                vector-effect="non-scaling-stroke"
-              />
-              <path
-                d={highlighterCursorPath}
-                fill={highlighterColor}
-                fill-opacity="0.24"
-                stroke="#1D1715"
-                stroke-width="1.25"
-                vector-effect="non-scaling-stroke"
-              />
-              <circle cx="0" cy="0" r={1.25 / Math.max(displayLayout.scale, 0.25)} fill="#1D1715" />
-            </svg>
-          {/if}
+          {@render canvasLayer()}
           {#if ocrMode && ocrLines.length}
             {@const ocrWords = ocrLines.flatMap((line) => line.words)}
             <div class="ocr-overlay" aria-label={t.tools.ocr}>
@@ -1965,6 +2206,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
   <Toast />
 </div>
+{/if}
 
 <style>
   .window-enter {

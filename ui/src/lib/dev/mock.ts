@@ -2,7 +2,7 @@
 // 프로덕션 번들에는 들어가지 않습니다(main.ts에서 import.meta.env.DEV일 때만 동적 import).
 //   ?n=1000  항목 수 (기본 40)    ?n=0  빈 갤러리    ?fail=1  copy_png/reveal/start_drag가 에러를 냄
 //   설정 창: ?bad=1  접근할 수 없는 폴더 예시    ?fail=1  set_settings/set_launch_at_login가 에러를 냄
-//            ?update=1  새 버전(v0.2.0)을 찾은 상태로 시작    ?update=fail  업데이트 확인이 에러를 냄
+//            ?update=1  새 버전(v0.3.0)을 찾은 상태로 시작    ?update=fail  업데이트 확인이 에러를 냄
 //            ?hotkey=conflict  단축키 충돌    ?clipboard=1  클립보드 캡처 켜짐
 //            ?ocrfail=1  OCR 언어 설치·삭제 실패    ?ocrcancel=1  OCR 언어 설치·삭제 UAC 취소
 //   ?demo=1  README 이미지용: 실제 화면 같은 썸네일·OCR 글자(dev/showcase.ts), 스켈레톤 없음
@@ -47,6 +47,26 @@ function thumb(i: number): string {
     <rect x="16" y="74" width="240" height="10" rx="3" fill="hsl(${hue} 15% 70%)"/>
     <rect x="16" y="92" width="120" height="10" rx="3" fill="hsl(${hue} 15% 70%)"/></svg>`;
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+/** 영역 캡처용 가짜 화면: 창 크기에 맞춘 바탕과 창 하나. */
+function sampleFrame(): ArrayBuffer {
+  const width = Math.round(window.innerWidth * window.devicePixelRatio);
+  const height = Math.round(window.innerHeight * window.devicePixelRatio);
+  const ctx = new OffscreenCanvas(width, height).getContext("2d")!;
+  ctx.fillStyle = "#5B7C99";
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fillRect(width * 0.15, height * 0.12, width * 0.7, height * 0.7);
+  ctx.fillStyle = "#231C1A";
+  ctx.font = `${Math.round(height / 28)}px sans-serif`;
+  for (let i = 0; i < 9; i += 1) ctx.fillText(`영역 캡처 샘플 화면 ${i + 1}번째 줄`, width * 0.19, height * (0.2 + i * 0.065));
+  const out = new Uint8Array(8 + width * height * 4);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, width, true);
+  view.setUint32(4, height, true);
+  out.set(ctx.getImageData(0, 0, width, height).data, 8);
+  return out.buffer;
 }
 
 async function samplePngBuffer(id: number): Promise<ArrayBuffer> {
@@ -172,6 +192,12 @@ export function installMock(params: URLSearchParams) {
       if (cmd === "reveal_edited" || cmd === "reveal_edited_path") {
         console.info(`[mock] ${cmd}`, args);
         return null;
+      }
+      if (cmd === "get_capture_frame") return sampleFrame();
+      if (cmd === "show_capture") return null;
+      if (cmd === "save_capture") {
+        console.info("[mock] save_capture");
+        return "Screenshot 2026-01-01 090000.png";
       }
       if (cmd === "copy_edited_image") {
         console.info("[mock] copy_edited_image");

@@ -15,7 +15,7 @@ use catchup_platform_win::hotkey::Hotkey;
 use tauri::{AppHandle, Manager};
 
 use crate::clipboard_capture::ClipboardCapture;
-use crate::hotkey::HotkeyManager;
+use crate::hotkey::{HotkeyManager, HotkeySlot};
 use crate::ocr_queue::OcrHandle;
 use crate::organize_queue::{OrganizeConfig, OrganizeHandle};
 use crate::pipeline::{PipelineHandle, WatchConfig};
@@ -82,6 +82,20 @@ fn parse_optional_hotkey(raw: &str) -> anyhow::Result<Option<Hotkey>> {
     }
 }
 
+/// 같은 조합을 두 동작에 지정하지 못하게 합니다.
+fn ensure_distinct_hotkeys(settings: &Settings) -> anyhow::Result<()> {
+    let mut seen = HashSet::new();
+    for slot in HotkeySlot::ALL {
+        if let Some(hotkey) = parse_optional_hotkey(slot.of(settings))? {
+            anyhow::ensure!(
+                seen.insert(hotkey),
+                "단축키는 동작마다 서로 다르게 지정해야 해요"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// 설정을 검증·정규화해 저장하고, 상태를 바꾸고, 각 워커·파이프라인에 반영합니다.
 /// 저장한 값을 돌려줍니다. 에러 메시지는 그대로 사용자에게 보여 줄 수 있는 한국어입니다.
 pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Settings> {
@@ -96,11 +110,7 @@ pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Setting
     settings.battery_saver =
         settings.ocr_throttle_on_battery || settings.ocr_pause_on_battery_saver;
 
-    let parsed_gallery = parse_optional_hotkey(&settings.gallery_hotkey)?;
-    let parsed_paste = parse_optional_hotkey(&settings.paste_latest_hotkey)?;
-    if parsed_gallery.is_some() && parsed_gallery == parsed_paste {
-        anyhow::bail!("갤러리 열기와 최근 스크린샷 붙여넣기 단축키는 서로 다르게 지정해야 해요");
-    }
+    ensure_distinct_hotkeys(&settings)?;
 
     // 동시에 두 번 저장해도 파일과 상태가 어긋나지 않도록 쓰기 잠금을 쥔 채 저장합니다.
     let mut guard = state.0.write().unwrap_or_else(PoisonError::into_inner);
@@ -112,32 +122,29 @@ pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Setting
         normalize_folders(&settings.watch_folders)?
     };
 
-    let old_gallery = guard.gallery_hotkey.clone();
-    let old_paste = guard.paste_latest_hotkey.clone();
-    let hotkey = app.try_state::<HotkeyManager>();
-    let was_suspended = hotkey.as_ref().is_some_and(|hk| hk.is_suspended());
-    let gallery_changed = guard.gallery_hotkey != settings.gallery_hotkey || was_suspended;
-    let paste_changed = guard.paste_latest_hotkey != settings.paste_latest_hotkey || was_suspended;
-
-    let mut gallery_applied = false;
-    let mut paste_applied = false;
-    if let Some(hk) = &hotkey {
-        if gallery_changed {
-            settings.gallery_hotkey = hk
-                .apply_gallery(&settings.gallery_hotkey)
-                .map_err(anyhow::Error::msg)?;
-            gallery_applied = true;
+    let hotkeys = app.try_state::<HotkeyManager>();
+    // 이번에 새로 등록한 단축키. 뒤에서 실패하면 직전 값으로 되돌립니다.
+    let mut applied = Vec::new();
+    let roll_back = |applied: &[HotkeySlot]| {
+        if let Some(hk) = &hotkeys {
+            for slot in applied {
+                hk.rollback(*slot, slot.of(&guard));
+            }
         }
-        if paste_changed {
-            match hk.apply_paste_latest(&settings.paste_latest_hotkey) {
+    };
+    if let Some(hk) = &hotkeys {
+        let was_suspended = hk.is_suspended();
+        for slot in HotkeySlot::ALL {
+            if !was_suspended && slot.of(&guard) == slot.of(&settings) {
+                continue;
+            }
+            match hk.apply(slot, slot.of(&settings)) {
                 Ok(canon) => {
-                    settings.paste_latest_hotkey = canon;
-                    paste_applied = true;
+                    *slot.of_mut(&mut settings) = canon;
+                    applied.push(slot);
                 }
                 Err(err) => {
-                    if gallery_applied {
-                        hk.rollback_gallery(&old_gallery);
-                    }
+                    roll_back(&applied);
                     anyhow::bail!("{err}");
                 }
             }
@@ -145,14 +152,7 @@ pub fn update(app: &AppHandle, mut settings: Settings) -> anyhow::Result<Setting
     }
 
     if let Err(err) = save(&storage.settings_path, &settings) {
-        if let Some(hk) = &hotkey {
-            if gallery_applied {
-                hk.rollback_gallery(&old_gallery);
-            }
-            if paste_applied {
-                hk.rollback_paste_latest(&old_paste);
-            }
-        }
+        roll_back(&applied);
         return Err(err).context("설정을 저장하지 못했어요");
     }
 
@@ -232,6 +232,10 @@ fn decode_settings_bytes(bytes: &[u8]) -> anyhow::Result<Settings> {
     if is_legacy_battery {
         settings.ocr_throttle_on_battery = false;
         settings.ocr_pause_on_battery_saver = false;
+    }
+    // 영역 캡처가 생기기 전에 저장한 설정이면, 사용자가 이미 다른 동작에 쓰는 조합을 기본값이 빼앗지 않게 비웁니다.
+    if val.get("captureHotkey").is_none() && ensure_distinct_hotkeys(&settings).is_err() {
+        settings.capture_hotkey.clear();
     }
     Ok(settings)
 }
@@ -422,5 +426,28 @@ mod tests {
         assert!(!loaded.battery_saver);
         assert!(!loaded.ocr_throttle_on_battery);
         assert!(!loaded.ocr_pause_on_battery_saver);
+    }
+
+    #[test]
+    fn new_capture_hotkey_yields_to_an_existing_combo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        fs::write(&path, br#"{"galleryHotkey": "alt+shift+s"}"#).unwrap();
+        assert_eq!(load(&path).capture_hotkey, "");
+
+        fs::write(&path, br#"{"galleryHotkey": "Alt+Shift+A"}"#).unwrap();
+        assert_eq!(load(&path).capture_hotkey, "Alt+Shift+S");
+    }
+
+    #[test]
+    fn duplicate_hotkeys_are_rejected_but_empty_ones_are_not() {
+        let mut settings = Settings {
+            paste_latest_hotkey: String::new(),
+            capture_hotkey: String::new(),
+            ..Settings::default()
+        };
+        assert!(ensure_distinct_hotkeys(&settings).is_ok());
+        settings.capture_hotkey = "shift+alt+a".into();
+        assert!(ensure_distinct_hotkeys(&settings).is_err());
     }
 }

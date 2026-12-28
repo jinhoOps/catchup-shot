@@ -1,6 +1,7 @@
 // 릴리스 빌드에서는 콘솔 창을 띄우지 않습니다.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod capture_window;
 mod clipboard_capture;
 mod commands;
 mod drag_cache;
@@ -41,6 +42,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(window::GalleryState::default())
         .manage(tray::TrayState::default())
+        .manage(capture_window::PendingFrame::default())
         .manage(ocr_languages::OcrInstallLock::default())
         .invoke_handler(tauri::generate_handler![
             commands::list_shots,
@@ -65,6 +67,9 @@ fn main() {
             commands::copy_edited_image,
             commands::reveal_edited,
             commands::reveal_edited_path,
+            commands::get_capture_frame,
+            commands::show_capture,
+            commands::save_capture,
             commands::open_url,
             commands::get_system_checks,
             commands::open_system_settings,
@@ -106,15 +111,14 @@ fn main() {
             let implicit_folder = storage::implicit_watch_folder(handle, &settings)?;
             let watch_config = settings::watch_config(&settings);
             let power_options = settings::power_options(&settings);
-            let gallery_hotkey = settings.gallery_hotkey.clone();
-            let paste_latest_hotkey = settings.paste_latest_hotkey.clone();
+            let hotkeys = hotkey::start(handle, &settings);
             let ocr_enabled = settings.ocr_enabled;
             let webp_opt_in = settings.webp_opt_in;
             let auto_update_check = settings.auto_update_check;
             let clipboard_capture = settings.clipboard_capture;
             let onboarding_done = settings.onboarding_done;
             app.manage(settings::SettingsState::new(settings));
-            app.manage(hotkey::start(handle, &gallery_hotkey, &paste_latest_hotkey));
+            app.manage(hotkeys);
             // 전원 정책은 OCR 워커보다 먼저 정합니다(워커 수가 정책을 따름).
             let scheduler = scheduler::Scheduler::start_with(power_options);
             #[cfg(debug_assertions)]

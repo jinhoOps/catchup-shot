@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "갤러리, 미니 팝업, 설정, 온보딩 창 기본 권한",
-  "windows": ["gallery", "popup", "settings", "onboarding", "editor"],
+  "description": "갤러리, 미니 팝업, 설정, 온보딩, 편집, 영역 캡처 창 기본 권한",
+  "windows": ["gallery", "popup", "settings", "onboarding", "editor", "capture"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

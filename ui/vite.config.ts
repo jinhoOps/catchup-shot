@@ -14,7 +14,7 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     target: "chrome120",
-    // 창마다 페이지 하나: 갤러리(index), 미니 팝업, 설정, 온보딩.
+    // 창마다 페이지 하나: 갤러리(index), 미니 팝업, 설정, 온보딩, 편집, 영역 캡처.
     rollupOptions: {
       input: {
         index: "index.html",
@@ -22,6 +22,7 @@ export default defineConfig({
         settings: "settings.html",
         onboarding: "onboarding.html",
         editor: "editor.html",
+        capture: "capture.html",
       },
     },
   },

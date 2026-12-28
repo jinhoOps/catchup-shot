@@ -44,6 +44,8 @@ pub struct Settings {
     pub gallery_hotkey: String,
     /// 가장 최근 스크린샷을 현재 창에 붙여넣는 전역 단축키. 비어 있으면 끔.
     pub paste_latest_hotkey: String,
+    /// 화면에서 영역을 골라 바로 편집하는 영역 캡처 전역 단축키. 비어 있으면 끔.
+    pub capture_hotkey: String,
     /// 숨긴 갤러리 창을 파괴하기까지 기다리는 시간(초).
     pub gallery_idle_destroy_secs: u64,
     /// 무손실 WebP 변환 옵트인.
@@ -90,6 +92,7 @@ impl Default for Settings {
             watch_folders: Vec::new(),
             gallery_hotkey: "Alt+Shift+A".to_owned(),
             paste_latest_hotkey: String::new(),
+            capture_hotkey: "Alt+Shift+S".to_owned(),
             gallery_idle_destroy_secs: 300,
             webp_opt_in: false,
             copy_webp_as_png: true,
@@ -254,6 +257,7 @@ pub struct OcrStatsDto {
 pub struct HotkeyErrorsDto {
     pub gallery: Option<String>,
     pub paste_latest: Option<String>,
+    pub capture: Option<String>,
 }
 
 /// Windows 설정 하나의 점검 결과. 못 읽으면 `Unknown`이고 UI는 막지 않습니다.
@@ -541,11 +545,12 @@ mod tests {
         let hk = serde_json::to_value(HotkeyErrorsDto {
             gallery: Some("err".into()),
             paste_latest: None,
+            capture: None,
         })
         .unwrap();
         assert_eq!(
             hk,
-            serde_json::json!({ "gallery": "err", "pasteLatest": null })
+            serde_json::json!({ "gallery": "err", "pasteLatest": null, "capture": null })
         );
 
         let sys = serde_json::to_value(SystemCheckDto {
@@ -621,6 +626,7 @@ mod tests {
     fn defaults_match_design_doc() {
         let s = Settings::default();
         assert_eq!(s.gallery_hotkey, "Alt+Shift+A");
+        assert_eq!(s.capture_hotkey, "Alt+Shift+S");
         assert_eq!(s.gallery_idle_destroy(), Duration::from_secs(300));
         assert!(!s.webp_opt_in);
         assert!(s.watch_folders.is_empty());

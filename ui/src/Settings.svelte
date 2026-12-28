@@ -80,9 +80,11 @@
 
   let galleryHotkeyError = $state<string | null>(null);
   let pasteHotkeyError = $state<string | null>(null);
+  let captureHotkeyError = $state<string | null>(null);
   let galleryRecording = $state(false);
   let pasteRecording = $state(false);
-  const hotkeyRecording = $derived(galleryRecording || pasteRecording);
+  let captureRecording = $state(false);
+  const hotkeyRecording = $derived(galleryRecording || pasteRecording || captureRecording);
 
   let clipboardError = $state<string | null>(null);
   let foldersBusy = $state(false);
@@ -129,6 +131,7 @@
   let folderList = $state<ReturnType<typeof FolderList>>();
   let galleryHotkeyRow = $state<ReturnType<typeof HotkeyRow>>();
   let pasteHotkeyRow = $state<ReturnType<typeof HotkeyRow>>();
+  let captureHotkeyRow = $state<ReturnType<typeof HotkeyRow>>();
   let ocrLanguagesSection = $state<ReturnType<typeof OcrLanguagesSection>>();
   let tabButtons: Record<SettingsTab, HTMLButtonElement | undefined> = {
     general: undefined,
@@ -142,10 +145,16 @@
     tone: "error",
   });
 
-  function selectTab(next: SettingsTab) {
-    if (activeTab === next) return;
+  /** 단축키는 한 번에 하나만 녹화합니다. 녹화 중이 아닌 줄에는 아무 일도 없습니다. */
+  function cancelHotkeyRecording() {
     galleryHotkeyRow?.cancelRecording();
     pasteHotkeyRow?.cancelRecording();
+    captureHotkeyRow?.cancelRecording();
+  }
+
+  function selectTab(next: SettingsTab) {
+    if (activeTab === next) return;
+    cancelHotkeyRecording();
     webpConfirming = false;
     batchConfirming = false;
     organizeConfirming = false;
@@ -252,6 +261,17 @@
       await save({ pasteLatestHotkey: next });
     } catch (err) {
       pasteHotkeyError = errorText(err, t.saveFailed);
+      void setHotkeySuspended(false).catch(() => undefined);
+    }
+  }
+
+  async function setCaptureHotkey(next: string) {
+    if (!settings) return;
+    captureHotkeyError = null;
+    try {
+      await save({ captureHotkey: next });
+    } catch (err) {
+      captureHotkeyError = errorText(err, t.saveFailed);
       void setHotkeySuspended(false).catch(() => undefined);
     }
   }
@@ -676,6 +696,7 @@
     if (h.status === "fulfilled") {
       galleryHotkeyError = h.value.gallery;
       pasteHotkeyError = h.value.pasteLatest;
+      captureHotkeyError = h.value.capture;
     }
     if (s.status === "fulfilled") {
       settings = s.value;
@@ -793,7 +814,7 @@
             disabled={settings === null}
             error={galleryHotkeyError}
             bind:recording={galleryRecording}
-            onstartrecord={() => pasteHotkeyRow?.cancelRecording()}
+            onstartrecord={cancelHotkeyRecording}
             onchange={setGalleryHotkey}
           />
           <div class="mx-[16px] border-t border-divider"></div>
@@ -806,8 +827,21 @@
             disabled={settings === null}
             error={pasteHotkeyError}
             bind:recording={pasteRecording}
-            onstartrecord={() => galleryHotkeyRow?.cancelRecording()}
+            onstartrecord={cancelHotkeyRecording}
             onchange={setPasteLatestHotkey}
+          />
+          <div class="mx-[16px] border-t border-divider"></div>
+          <HotkeyRow
+            bind:this={captureHotkeyRow}
+            id="capture-hotkey"
+            label={t.hotkeyCapture}
+            caption={t.hotkeyCaptureCaption}
+            value={settings?.captureHotkey ?? ""}
+            disabled={settings === null}
+            error={captureHotkeyError}
+            bind:recording={captureRecording}
+            onstartrecord={cancelHotkeyRecording}
+            onchange={setCaptureHotkey}
           />
         </Section>
         <p class="m-0 px-[4px] text-[12px] leading-[17px] text-text-muted">{t.hotkeyHint}</p>

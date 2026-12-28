@@ -14,6 +14,7 @@ use catchup_index::{ConversionStage, Cursor, Index, Shot};
 use catchup_platform_win::drag::DragOutcome;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
+use crate::capture_window::PendingFrame;
 use crate::drag_cache::DragCache;
 use crate::edited_saves::EditedSaves;
 use crate::hotkey::HotkeyManager;
@@ -23,7 +24,9 @@ use crate::pipeline::{PipelineHandle, now_ms, to_dto};
 use crate::storage::Storage;
 use crate::webp_gate::ConversionGate;
 use crate::webp_queue::WebpHandle;
-use crate::{clipboard_capture, organizer, settings, storage, tray, updater, window};
+use crate::{
+    capture_window, clipboard_capture, organizer, settings, storage, tray, updater, window,
+};
 
 /// 편집기에서 IPC로 넘기는 PNG의 최대 크기(64 MiB).
 const MAX_EDITED_PNG_BYTES: usize = 64 * 1024 * 1024;
@@ -951,6 +954,51 @@ pub async fn copy_edited_image(request: tauri::ipc::Request<'_>) -> Result<(), S
     .map_err(|e| readable(e.into()))?
     .map_err(readable)?;
     Ok(())
+}
+
+/// 영역 캡처 창이 덮을 얼린 화면. 앞 8바이트는 너비·높이(u32 LE), 나머지는 RGBA입니다.
+///
+/// 한 번만 가져갈 수 있습니다. PNG로 압축하면 4K에서 수백 ms가 걸려 그대로 넘깁니다.
+#[tauri::command]
+pub async fn get_capture_frame(
+    frame: State<'_, PendingFrame>,
+) -> Result<tauri::ipc::Response, String> {
+    let shot = frame.take().ok_or("찍어 둔 화면이 없어요")?;
+    let mut bytes = Vec::with_capacity(8 + shot.rgba.len());
+    bytes.extend_from_slice(&shot.width.to_le_bytes());
+    bytes.extend_from_slice(&shot.height.to_le_bytes());
+    bytes.extend_from_slice(&shot.rgba);
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// 영역 캡처 창이 얼린 화면을 다 그렸을 때 부릅니다. 창을 보이고 포커스를 가져옵니다.
+#[tauri::command]
+pub async fn show_capture(window: WebviewWindow) -> Result<(), String> {
+    capture_window::show(&window).map_err(|e| readable(e.into()))
+}
+
+/// 영역 캡처 PNG를 Windows 기본 스크린샷 폴더(`사진\Screenshots`)에 새 파일로 저장합니다.
+///
+/// 편집 창 저장처럼 사용자가 직접 저장한 파일이라 새 스크린샷으로 알리지는 않습니다.
+#[tauri::command]
+pub async fn save_capture(
+    app: AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<String, String> {
+    let bytes = extract_raw_png(&request).map_err(readable)?;
+    let dir = storage::default_watch_folder(&app).map_err(readable)?;
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        let stem = clipboard_capture::capture_stem_now();
+        clipboard_capture::save_edited_png_bytes(&dir, &stem, &bytes)
+    })
+    .await
+    .map_err(|e| readable(e.into()))?
+    .map_err(readable)?;
+    app.state::<EditedSaves>().record(&saved);
+    Ok(saved
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default())
 }
 
 /// Esc를 누르면 UI가 호출합니다.

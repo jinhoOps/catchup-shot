@@ -154,6 +154,9 @@ main에서 컴파일만 해서 데워 두고(의존성 변경 시·주 2회), �
 | `save_edited_image(raw PNG bytes)` | `String` (연결된 기본 스크린샷 폴더 아래 `Catchup`에 새 PNG 저장) |
 | `save_edited_image_as(raw PNG bytes)` | `Option<String>` (다른 이름으로 저장 대화 상자에서 고른 경로에 PNG 저장, 취소 시 `None`) |
 | `copy_edited_image(raw PNG bytes)` | `()` (파일 저장 없이 클립보드 복사) |
+| `get_capture_frame()` | `Response` (영역 캡처 창이 덮을 얼린 화면. 너비·높이 u32 LE 8바이트 + RGBA, 한 번만 가져갈 수 있음) |
+| `show_capture()` | `()` (얼린 화면을 다 그린 영역 캡처 창을 보이고 포커스를 줌) |
+| `save_capture(raw PNG bytes)` | `String` (Windows 기본 스크린샷 폴더 `사진\Screenshots`에 `Screenshot 날짜 시각.png`로 저장. 클립보드 복사는 `copy_edited_image`) |
 | `reveal_edited(name: String)` | `()` (`save_edited_image`가 저장한 `Catchup` 폴더 바로 아래 파일을 탐색기에서 선택) |
 | `reveal_edited_path(path: String)` | `()` (`save_edited_image_as`로 저장한 파일을 탐색기에서 선택, 세션 허용 목록만 허용) |
 | `get_settings()` / `set_settings(settings: Settings)` | `Settings` |
@@ -173,7 +176,7 @@ main에서 컴파일만 해서 데워 두고(의존성 변경 시·주 2회), �
 | `remove_ocr_language(tag: String)` | `()` (설치된 OCR 언어 팩 삭제. Windows 표시 언어(주 언어)와 마지막 남은 언어는 거부. UAC 한 번 + `ocr-install:progress` 이벤트, 취소하면 조용히 `Ok`. 성공하면 엔진을 다시 불러와 OCR 다시 읽기) |
 | `get_system_checks()` | `SystemCheckDto { printScreenSnipping, notifications }` (각 값 `"on"\|"off"\|"unknown"`, 읽기 전용 Windows 설정 점검. 못 읽으면 `unknown`) |
 | `open_system_settings(page: String)` | `()` (허용 목록의 `ms-settings:easeofaccess-keyboard`, `ms-settings:notifications`만 열고 그 외는 거부) |
-| `get_hotkey_errors()` | `HotkeyErrorsDto { gallery, pasteLatest }` (단축키별 등록 실패 문구) |
+| `get_hotkey_errors()` | `HotkeyErrorsDto { gallery, pasteLatest, capture }` (단축키별 등록 실패 문구) |
 | `set_hotkey_suspended(suspended: bool)` | `()` (설정 창에서 단축키를 녹화하는 동안 잠시 해제) |
 | `get_organize_stats()` | `OrganizeStatsDto { unorganized }` (정리되지 않고 폴더 맨 위에 남은 장 수) |
 | `organize_existing_shots()` | `OrganizeResultDto { moved, failed }` (기존 스크린샷을 날짜 폴더로 정리) |
@@ -225,7 +228,7 @@ main에서 컴파일만 해서 데워 두고(의존성 변경 시·주 2회), �
 | M5 | WebP 옵트인 변환 | 검증 실패 시 원본 보존 테스트 통과 |
 | M6 | 클립보드 캡처, 전역 단축키, 설정 UI 완성, 첫 실행 온보딩(설정 가이드, 끝에 GitHub ⭐), 인스톨러, 업데이터 | 다른 PC에 설치해서 사용 가능 |
 
-**현재 단계: M6** 구현 완료, 실사용 확인 중. 전역 단축키(Win32 RegisterHotKey), 클립보드 이미지 저장(기본 꺼짐, `사진\Screenshots\Catchup`, Win+Shift+S 중복은 픽셀 비교로 거름), 첫 실행 안내(클립보드·WebP 선택, 끝에 GitHub ⭐), 설정 "고급"의 OCR 언어 팩 추가(일·중), 업데이터와 NSIS 설치 프로그램, 태그 릴리스 워크플로가 들어갔습니다. 남은 확인: 실제 단축키 누르기, 브라우저 복사·Win+Shift+S 저장, UAC 언어 팩 설치, 첫 릴리스 태그와 다른 PC 설치·업데이트. M5는 WebP 옵트인 변환 완료(libwebp 무손실, 실제 스크린샷 약 60% 절약, 검증 실패·크래시 복구 테스트 통과, WebP는 끌어낼 때 PNG 사본으로 넘김). M4는 전원 정책 Scheduler 완료(같은 OCR 작업에서 배터리 시 CPU 약 8.6배 감소 측정). M3는 한·영 검색 확인으로 마무리했고, 일본어 검색은 일본어 OCR 언어팩을 설치한 PC에서 확인할 예정입니다. M2는 슬랙 드래그 전송 확인만 남았습니다. 알려진 문제: OCR을 한 번 돌린 뒤 대기 메모리가 약 36MB로 예산(30MB)을 조금 넘습니다(OCR 엔진을 쉴 때 해제해 50MB에서 줄임). (진행 상황이 바뀌면 이 줄을 갱신합니다.)
+**현재 단계: M6** 구현 완료, 실사용 확인 중. 전역 단축키(Win32 RegisterHotKey), 영역 캡처(`Alt+Shift+S`, 화면을 얼려 고른 영역을 편집 창 도구로 그리고 클립보드에 복사하거나 `사진\Screenshots`에 저장), 클립보드 이미지 저장(기본 꺼짐, `사진\Screenshots\Catchup`, Win+Shift+S 중복은 픽셀 비교로 거름), 첫 실행 안내(클립보드·WebP 선택, 끝에 GitHub ⭐), 설정 "고급"의 OCR 언어 팩 추가(일·중), 업데이터와 NSIS 설치 프로그램, 태그 릴리스 워크플로가 들어갔습니다. 남은 확인: 실제 단축키 누르기, 브라우저 복사·Win+Shift+S 저장, UAC 언어 팩 설치, 첫 릴리스 태그와 다른 PC 설치·업데이트. M5는 WebP 옵트인 변환 완료(libwebp 무손실, 실제 스크린샷 약 60% 절약, 검증 실패·크래시 복구 테스트 통과, WebP는 끌어낼 때 PNG 사본으로 넘김). M4는 전원 정책 Scheduler 완료(같은 OCR 작업에서 배터리 시 CPU 약 8.6배 감소 측정). M3는 한·영 검색 확인으로 마무리했고, 일본어 검색은 일본어 OCR 언어팩을 설치한 PC에서 확인할 예정입니다. M2는 슬랙 드래그 전송 확인만 남았습니다. 알려진 문제: OCR을 한 번 돌린 뒤 대기 메모리가 약 36MB로 예산(30MB)을 조금 넘습니다(OCR 엔진을 쉴 때 해제해 50MB에서 줄임). (진행 상황이 바뀌면 이 줄을 갱신합니다.)
 
 마일스톤 범위 밖의 기능을 미리 만들지 않습니다. 필요해 보이면 TODO 주석이나 이슈로 남깁니다.
 
