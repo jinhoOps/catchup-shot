@@ -89,6 +89,15 @@ export const revealEditedPath = (path: string) => invoke<void>("reveal_edited_pa
 export const copyEditedImage = (pngBytes: ArrayBuffer | Uint8Array) =>
   invoke<void>("copy_edited_image", pngBytes);
 
+/** 영역 캡처 창이 덮을 얼린 화면(너비·높이 u32 LE + RGBA). 한 번만 가져올 수 있습니다. */
+export const getCaptureFrame = () => invoke<unknown>("get_capture_frame").then(ipcBytes);
+
+/** 얼린 화면을 다 그린 영역 캡처 창을 보이게 합니다. */
+export const showCapture = () => invoke<void>("show_capture");
+
+/** 영역 캡처 PNG를 Windows 기본 스크린샷 폴더에 저장하고 파일 이름을 돌려줍니다. */
+export const saveCapture = (pngBytes: ArrayBuffer | Uint8Array) => invoke<string>("save_capture", pngBytes);
+
 /** 허용된 프로젝트 저장소 링크만 기본 브라우저로 엽니다. */
 export const openUrl = (url: string) => invoke<void>("open_url", { url });
 

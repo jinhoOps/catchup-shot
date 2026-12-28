@@ -93,9 +93,11 @@ fn current_activity(app: &AppHandle) -> Activity {
         // 숨겨 둔 갤러리 창은 사용 중이 아닙니다. 보이는지 알 수 없으면 사용 중으로 봅니다.
         .filter(|w| w.is_visible().unwrap_or(true))
         .count();
-    let editor_open = app
-        .get_webview_window(crate::editor_window::EDITOR)
-        .is_some_and(|w| w.is_visible().unwrap_or(true));
+    // 영역 캡처 창도 그리던 내용을 잃을 수 있어 편집 창으로 봅니다.
+    let editor_open = [crate::editor_window::EDITOR, crate::capture_window::CAPTURE]
+        .iter()
+        .filter_map(|label| app.get_webview_window(label))
+        .any(|w| w.is_visible().unwrap_or(true));
     Activity {
         open_windows,
         editor_open,

@@ -27,6 +27,8 @@ export interface Settings {
   watchFolders: string[];
   galleryHotkey: string;
   pasteLatestHotkey: string;
+  /** 영역 캡처 전역 단축키(기본 Alt+Shift+S, 비어 있으면 끔) */
+  captureHotkey: string;
   galleryIdleDestroySecs: number;
   webpOptIn: boolean;
   copyWebpAsPng: boolean;
@@ -54,6 +56,7 @@ export interface Settings {
 export interface HotkeyErrors {
   gallery: string | null;
   pasteLatest: string | null;
+  capture: string | null;
 }
 
 /** Windows 설정 하나의 점검 결과. `on`/`off`는 그 Windows 설정의 켜짐 여부입니다. */

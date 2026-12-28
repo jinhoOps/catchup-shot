@@ -121,6 +121,13 @@ pub fn edited_stem_now() -> String {
         .to_string()
 }
 
+/// 현재 로컬 시각 기준 영역 캡처 파일 이름(`Screenshot YYYY-MM-DD HHMMSS`).
+pub fn capture_stem_now() -> String {
+    chrono::Local::now()
+        .format("Screenshot %Y-%m-%d %H%M%S")
+        .to_string()
+}
+
 /// 편집된 PNG 바이트가 유효한 이미지인지 확인합니다.
 pub fn validate_edited_png(png_bytes: &[u8]) -> anyhow::Result<()> {
     let img = image::load_from_memory_with_format(png_bytes, image::ImageFormat::Png)
