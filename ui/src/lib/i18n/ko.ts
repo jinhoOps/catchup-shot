@@ -394,6 +394,7 @@ export const ko = {
       large: "크게",
     },
     cutHeight: (h: number) => `높이 ${h}px`,
+    cutWidth: (w: number) => `너비 ${w}px`,
     cutFailed: "잘라내지 못했어요",
     cutApply: "잘라내고 잇기",
     cropApply: "적용",

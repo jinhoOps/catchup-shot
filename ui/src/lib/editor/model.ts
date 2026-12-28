@@ -1,5 +1,5 @@
 // 간단 스크린샷 편집기의 도형 모델, 캔버스 합성 렌더링, 지우개 적중 판정.
-import type { RowBand } from "./cut";
+import type { Kept } from "./cut";
 import { drawHighlighterStroke } from "./highlighter";
 import { constrainPoint45, distToSegment } from "./selection";
 import { drawStamp, hitTestStamp } from "./stamp";
@@ -34,8 +34,8 @@ export type EditorOp =
 export interface EditorSnapshot {
   crop: Rect;
   ops: EditorOp[];
-  /** 중간 잘라내기 뒤 원본에서 남은 행. */
-  kept: RowBand[];
+  /** 중간 잘라내기 뒤 원본에서 남은 행과 열. */
+  kept: Kept;
 }
 
 export interface Swatch {
