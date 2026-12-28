@@ -371,6 +371,7 @@ export const ko = {
       stamp: "숫자 스탬프",
       mosaic: "모자이크",
       crop: "자르기",
+      cut: "중간 잘라내기",
       ocr: "텍스트 선택",
     },
     mosaicMode: {
@@ -394,6 +395,10 @@ export const ko = {
       large: "크게",
     },
     eraserHint: "지울 표시를 클릭하거나 문지르세요",
+    cutHint: "들어낼 부분을 위아래로 드래그하세요",
+    cutHeight: (h: number) => `높이 ${h}px`,
+    cutFailed: "잘라내지 못했어요",
+    cutApply: "잘라내고 잇기",
     cropApply: "적용",
     cropCancel: "취소",
     cropReset: "원래대로",

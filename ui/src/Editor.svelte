@@ -1,5 +1,5 @@
 <script lang="ts">
-  // 간단 스크린샷 편집 창: 펜, 형광펜, 지우개, 화살표, 사각형, 숫자 스탬프, 모자이크, 자르기, Undo/Redo, 복사, Catchup 저장.
+  // 간단 스크린샷 편집 창: 펜, 형광펜, 지우개, 화살표, 사각형, 숫자 스탬프, 모자이크, 자르기, 중간 잘라내기, Undo/Redo, 복사, Catchup 저장.
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { onMount } from "svelte";
@@ -19,6 +19,18 @@ import {
   import IconButton from "./lib/components/IconButton.svelte";
   import Mark from "./lib/components/Mark.svelte";
   import Toast from "./lib/components/Toast.svelte";
+  import {
+    bandBetween,
+    composeRows,
+    cutOps,
+    cutRows,
+    hitBand,
+    mapOcrLines,
+    MIN_CUT_HEIGHT,
+    moveBand,
+    type BandHandle,
+    type RowBand,
+  } from "./lib/editor/cut";
   import { getHighlighterCursorPath, getHighlighterNib } from "./lib/editor/highlighter";
   import {
     cloneOps,
@@ -66,12 +78,16 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     { id: "stamp", icon: "number-stamp", label: t.tools.stamp },
     { id: "mosaic", icon: "mosaic", label: t.tools.mosaic },
     { id: "crop", icon: "crop", label: t.tools.crop },
+    { id: "cut", icon: "cut-middle", label: t.tools.cut },
   ];
 
   type CropHandle = "move" | "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "new";
 
   let shot = $state<ShotDto | null>(null);
+  /** 불러온 원본. `bitmap`은 여기서 `kept` 행만 이은 것이고, 잘라낸 적이 없으면 원본 그대로입니다. */
+  let source: ImageBitmap | null = null;
   let bitmap = $state<ImageBitmap | null>(null);
+  let kept = $state<RowBand[]>([]);
   let loading = $state(true);
   let loadError = $state<string | null>(null);
   let saving = $state(false);
@@ -166,7 +182,9 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   }
   let ocrMode = $state(false);
   let ocrLoading = $state(false);
-  let ocrLines = $state<OcrLine[]>([]);
+  /** 원본 이미지 좌표의 OCR 결과. 화면과 복사에는 잘라낸 부분을 뺀 `ocrLines`를 씁니다. */
+  let sourceOcrLines = $state<OcrLine[]>([]);
+  const ocrLines = $derived(mapOcrLines(sourceOcrLines, kept));
   let ocrError = $state<string | null>(null);
   let ocrSeq = 0;
 
@@ -180,6 +198,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
   let crop = $state<Rect>({ x: 0, y: 0, w: 1, h: 1 });
   let cropDraft = $state<Rect>({ x: 0, y: 0, w: 1, h: 1 });
+  let cutBand = $state<RowBand | null>(null);
   let ops = $state<EditorOp[]>([]);
   let draftOp = $state<EditorOp | null>(null);
   let selectedOpIndex = $state<number | null>(null);
@@ -270,21 +289,24 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         decoded.close();
         return;
       }
-      bitmap?.close();
+      closeBitmaps();
       shot = meta;
+      source = decoded;
       bitmap = decoded;
+      kept = [{ y: 0, h: decoded.height }];
+      cutBand = null;
       const full: Rect = { x: 0, y: 0, w: decoded.width, h: decoded.height };
       crop = { ...full };
       cropDraft = { ...full };
       ops = [];
       draftOp = null;
-      history = [{ crop: { ...full }, ops: [] }];
+      history = [{ crop: { ...full }, ops: [], kept: [{ y: 0, h: decoded.height }] }];
       historyIndex = 0;
       cancelActivePointer();
       tool = null;
       ocrMode = false;
       ocrSeq += 1;
-      ocrLines = [];
+      sourceOcrLines = [];
       ocrError = null;
       toolBeforeCrop = null;
       zoomMode = "fit";
@@ -298,10 +320,38 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     }
   }
 
+  function closeBitmaps() {
+    if (bitmap !== source) bitmap?.close();
+    source?.close();
+    source = null;
+    bitmap = null;
+  }
+
+  /** 원본에서 `next` 행만 이어 붙인 이미지로 바꿉니다. 만들지 못하면 그대로 두고 `false`. */
+  function setKept(next: readonly RowBand[]): boolean {
+    if (!source) return false;
+    const whole = next.length === 1 && next[0]?.h === source.height;
+    const composed = whole ? source : composeRows(source, next);
+    if (!composed) return false;
+    if (bitmap !== source) bitmap?.close();
+    bitmap = composed;
+    kept = next.map((row) => ({ ...row }));
+    return true;
+  }
+
+  function restoreRows(next: readonly RowBand[]) {
+    cutBand = null;
+    cutAction = null;
+    const same =
+      next.length === kept.length && next.every((row, i) => row.y === kept[i]?.y && row.h === kept[i]?.h);
+    if (!same) setKept(next);
+  }
+
   function pushSnapshot() {
     const next: EditorSnapshot = {
       crop: { ...crop },
       ops: cloneOps(ops),
+      kept: kept.map((row) => ({ ...row })),
     };
     history = [...history.slice(0, historyIndex + 1), next];
     historyIndex = history.length - 1;
@@ -312,6 +362,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     historyIndex -= 1;
     const snap = history[historyIndex];
     if (!snap) return;
+    restoreRows(snap.kept);
     crop = { ...snap.crop };
     cropDraft = { ...snap.crop };
     ops = cloneOps(snap.ops);
@@ -327,6 +378,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     historyIndex += 1;
     const snap = history[historyIndex];
     if (!snap) return;
+    restoreRows(snap.kept);
     crop = { ...snap.crop };
     cropDraft = { ...snap.crop };
     ops = cloneOps(snap.ops);
@@ -343,6 +395,8 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     shapeHoverCursor = "crosshair";
     hoverPt = null;
     ocrMode = false;
+    cutBand = null;
+    cutHoverCursor = "crosshair";
     if (next === tool) {
       if (tool === "crop") cropDraft = { ...crop };
       tool = null;
@@ -361,14 +415,15 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     selectedOpIndex = null;
     shapeHoverCursor = "crosshair";
     hoverPt = null;
+    cutBand = null;
     tool = null;
     ocrMode = true;
     ocrError = null;
-    if (ocrLines.length || !shot) return;
+    if (sourceOcrLines.length || !shot) return;
     const seq = ++ocrSeq;
     ocrLoading = true;
     try {
-      ocrLines = await recognizeShotText(shot.id);
+      sourceOcrLines = await recognizeShotText(shot.id);
     } catch (err) {
       if (seq === ocrSeq) ocrError = typeof err === "string" ? err : t.loadFailed;
     } finally {
@@ -410,6 +465,30 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   function resetCrop() {
     if (!bitmap) return;
     cropDraft = { x: 0, y: 0, w: bitmap.width, h: bitmap.height };
+  }
+
+  /** 고른 띠를 들어내고 위아래를 잇습니다. 이어서 또 잘라낼 수 있게 도구는 그대로 둡니다. */
+  function applyCut() {
+    if (!bitmap || tool !== "cut" || !cutBand) return;
+    const band = { ...cutBand };
+    const height = bitmap.height;
+    cancelActivePointer();
+    if (!setKept(cutRows(kept, band))) {
+      showError(t.cutFailed);
+      return;
+    }
+    ops = cutOps(ops, band, height);
+    crop = { ...crop, h: crop.h - band.h };
+    cropDraft = { ...crop };
+    cutBand = null;
+    cutHoverCursor = "crosshair";
+    pushSnapshot();
+  }
+
+  /** 저장·복사 전에, 고르기만 하고 적용하지 않은 자르기를 적용합니다. */
+  function applyPending() {
+    if (tool === "cut") applyCut();
+    else if (tool === "crop") applyCrop();
   }
 
   function toggleActualSize() {
@@ -470,6 +549,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     const currentCropDraft = cropDraft;
     const currentSelected = selectedOp;
     const isCrop = tool === "crop";
+    const currentBand = tool === "cut" ? cutBand : null;
 
     const dpr = window.devicePixelRatio || 1;
     const backingW = Math.max(1, Math.round(width * dpr));
@@ -492,6 +572,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       if (currentSelected) {
         drawShapeSelectionOverlay(ctx, view, currentSelected, scale);
       }
+      if (currentBand) drawCutOverlay(ctx, view, currentBand, scale);
     }
   });
 
@@ -557,6 +638,39 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         ctx.fill();
         ctx.stroke();
       }
+    }
+    ctx.restore();
+  }
+
+  function drawCutOverlay(ctx: CanvasRenderingContext2D, view: Rect, band: RowBand, scale: number) {
+    const inv = 1 / scale;
+    const top = band.y - view.y;
+    const bottom = top + band.h;
+    ctx.save();
+    ctx.fillStyle = "rgba(29, 23, 21, 0.56)";
+    ctx.fillRect(0, top, view.w, band.h);
+
+    ctx.lineWidth = 1.5 * inv;
+    for (const y of [top, bottom]) {
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "#FFFFFF";
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(view.w, y);
+      ctx.stroke();
+      ctx.setLineDash([5 * inv, 4 * inv]);
+      ctx.strokeStyle = "#D63A24";
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    const hw = 22 * inv;
+    const hh = 7 * inv;
+    ctx.fillStyle = "#FFFFFF";
+    ctx.strokeStyle = "#D63A24";
+    for (const y of [top, bottom]) {
+      ctx.fillRect(view.w / 2 - hw / 2, y - hh / 2, hw, hh);
+      ctx.strokeRect(view.w / 2 - hw / 2, y - hh / 2, hw, hh);
     }
     ctx.restore();
   }
@@ -642,13 +756,17 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     start: Point;
     changed: boolean;
   } | null = null;
+  let cutAction: { kind: BandHandle; origin: RowBand; start: Point } | null = null;
   let cropHoverCursor = $state("crosshair");
+  let cutHoverCursor = $state("crosshair");
   let shapeHoverCursor = $state("crosshair");
   const canvasCursor = $derived(
     tool === null
       ? "default"
       : tool === "crop"
         ? cropHoverCursor
+        : tool === "cut"
+          ? cutHoverCursor
         : selectedOp || tool === "stamp"
           ? shapeHoverCursor
           : showHighlighterCursor
@@ -671,6 +789,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     startPt = null;
     lastPt = null;
     cropAction = null;
+    cutAction = null;
     shapeAction = null;
     eraserRemovedAny = false;
     draftOp = null;
@@ -741,6 +860,23 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     }
   }
 
+  function hitCutBand(pt: Point): BandHandle {
+    return hitBand(cutBand, pt.y, 10 / (displayLayout.scale || 1));
+  }
+
+  function cursorForCut(handle: BandHandle): string {
+    if (handle === "new") return "crosshair";
+    return handle === "move" ? "move" : "ns-resize";
+  }
+
+  function updateCutBand(act: { kind: BandHandle; origin: RowBand; start: Point }, pt: Point) {
+    const o = act.origin;
+    if (act.kind === "move") cutBand = moveBand(o, pt.y - act.start.y, crop);
+    else if (act.kind === "top") cutBand = bandBetween(o.y + o.h, pt.y, crop);
+    else if (act.kind === "bottom") cutBand = bandBetween(o.y, pt.y, crop);
+    else cutBand = bandBetween(act.start.y, pt.y, crop);
+  }
+
   /** 스탬프 도구에서 `pt`에 있는 스탬프. 선택 표시보다 살짝 넓게 잡습니다. */
   function stampAt(pt: Point): number | null {
     return findStampAt(ops, pt, 2 / (displayLayout.scale || 1));
@@ -796,6 +932,11 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     if (tool === "crop") {
       const kind = hitCropHandle(pt, cropDraft);
       cropAction = { kind, origin: { ...cropDraft }, start: pt };
+      return;
+    }
+    if (tool === "cut") {
+      cutAction = { kind: hitCutBand(pt), origin: cutBand ? { ...cutBand } : { y: pt.y, h: 0 }, start: pt };
+      if (cutAction.kind === "new") cutBand = null;
       return;
     }
     if (tool === "eraser") {
@@ -858,6 +999,8 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     if (pointerId === null) {
       if (tool === "crop") {
         cropHoverCursor = cursorForCrop(hitCropHandle(pt, cropDraft));
+      } else if (tool === "cut") {
+        cutHoverCursor = cursorForCut(hitCutBand(pt));
       } else if (tool === "stamp") {
         shapeHoverCursor = cursorForShapeHandle(stampAt(pt) === null ? null : "move");
       } else if (selectedOp) {
@@ -894,6 +1037,10 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
     if (tool === "crop" && cropAction) {
       updateCropDraft(cropAction, pt);
+      return;
+    }
+    if (tool === "cut" && cutAction) {
+      updateCutBand(cutAction, pt);
       return;
     }
     if (tool === "eraser") {
@@ -969,6 +1116,11 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     startPt = null;
     lastPt = null;
     cropAction = null;
+    if (cutAction) {
+      cutAction = null;
+      if (cutBand && cutBand.h < MIN_CUT_HEIGHT) cutBand = null;
+      return;
+    }
 
     if (tool === "highlighter" && canvasEl) {
       const r = canvasEl.getBoundingClientRect();
@@ -1037,7 +1189,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
   async function saveImage() {
     if (!bitmap || saving || copying) return;
-    if (tool === "crop") applyCrop();
+    applyPending();
     saving = true;
     try {
       const bytes = await exportPngBytes();
@@ -1054,7 +1206,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
   async function saveImageAs() {
     if (!bitmap || saving || copying) return;
-    if (tool === "crop") applyCrop();
+    applyPending();
     saving = true;
     try {
       const bytes = await exportPngBytes();
@@ -1072,7 +1224,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
   async function copyImage() {
     if (!bitmap || saving || copying) return;
-    if (tool === "crop") applyCrop();
+    applyPending();
     copying = true;
     try {
       const bytes = await exportPngBytes();
@@ -1110,6 +1262,10 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       e.preventDefault();
       if (menu) menu = null;
       else if (tool === "crop") cancelCrop();
+      else if (tool === "cut" && cutBand) {
+        cancelActivePointer();
+        cutBand = null;
+      }
       else if (ocrMode) {
         ocrMode = false;
         window.getSelection()?.removeAllRanges();
@@ -1128,6 +1284,12 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     if ((e.key === "Delete" || e.key === "Backspace") && !ocrMode && selectedOpIndex !== null && selectedOp) {
       e.preventDefault();
       deleteSelectedShape();
+      return;
+    }
+    // 버튼에 포커스가 있을 때의 Enter는 그 버튼에 맡깁니다.
+    if (e.key === "Enter" && tool === "cut" && cutBand && !(e.target instanceof HTMLButtonElement)) {
+      e.preventDefault();
+      applyCut();
       return;
     }
     if (e.key === "Enter" && tool === "crop") {
@@ -1226,7 +1388,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       ro.disconnect();
       void unlisten.then((off) => off()).catch(() => undefined);
       clearTimeout(doneTimer);
-      bitmap?.close();
+      closeBitmaps();
     };
   });
 </script>
@@ -1488,6 +1650,27 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         <Icon name="check" size={13} />
         {t.cropApply}
       </button>
+    {:else if tool === "cut"}
+      {#if cutBand}
+        <span class="text-text-muted tabular-nums">{t.cutHeight(cutBand.h)}</span>
+        <button
+          type="button"
+          class="rounded-[4px] border border-border/60 bg-surface/45 px-[8px] py-[3px] text-text transition-colors duration-100 hover:bg-divider/70"
+          onclick={() => (cutBand = null)}
+        >
+          {t.cropCancel}
+        </button>
+        <button
+          type="button"
+          class="inline-flex items-center gap-[4px] rounded-[4px] bg-tomato px-[10px] py-[3px] font-bold text-on-tomato transition-opacity duration-100 hover:opacity-90"
+          onclick={applyCut}
+        >
+          <Icon name="check" size={13} />
+          {t.cutApply}
+        </button>
+      {:else}
+        <span class="text-text-muted">{t.cutHint}</span>
+      {/if}
     {:else if ocrMode}
       <span class="text-text-muted">{ocrLoading ? t.ocrLoading : ocrError ?? (ocrLines.length ? t.ocrHint : t.ocrEmpty)}</span>
       <button

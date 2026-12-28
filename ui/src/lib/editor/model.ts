@@ -1,11 +1,12 @@
 // 간단 스크린샷 편집기의 도형 모델, 캔버스 합성 렌더링, 지우개 적중 판정.
+import type { RowBand } from "./cut";
 import { drawHighlighterStroke } from "./highlighter";
 import { constrainPoint45, distToSegment } from "./selection";
 import { drawStamp, hitTestStamp } from "./stamp";
 
 export { constrainPoint45 };
 
-export type Tool = "pen" | "highlighter" | "eraser" | "arrow" | "rect" | "stamp" | "mosaic" | "crop";
+export type Tool = "pen" | "highlighter" | "eraser" | "arrow" | "rect" | "stamp" | "mosaic" | "crop" | "cut";
 export type MosaicMode = "brush" | "rect";
 
 export interface Point {
@@ -33,6 +34,8 @@ export type EditorOp =
 export interface EditorSnapshot {
   crop: Rect;
   ops: EditorOp[];
+  /** 중간 잘라내기 뒤 원본에서 남은 행. */
+  kept: RowBand[];
 }
 
 export interface Swatch {

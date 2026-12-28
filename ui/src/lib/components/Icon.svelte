@@ -16,6 +16,7 @@
     | "mosaic"
     | "mosaic-pen"
     | "crop"
+    | "cut-middle"
     | "scan-text"
     | "undo"
     | "redo"
@@ -131,6 +132,13 @@
   {:else if name === "crop"}
     <path d="M6 2v14a2 2 0 0 0 2 2h14" />
     <path d="M18 22V8a2 2 0 0 0-2-2H2" />
+  {:else if name === "cut-middle"}
+    <path d="M4 7V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2" />
+    <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+    <path d="M3 12h2" />
+    <path d="M19 12h2" />
+    <path d="m9.5 7.5 2.5 2.5 2.5-2.5" />
+    <path d="m9.5 16.5 2.5-2.5 2.5 2.5" />
   {:else if name === "scan-text"}
     <path d="M3 7V5a2 2 0 0 1 2-2h2" />
     <path d="M17 3h2a2 2 0 0 1 2 2v2" />

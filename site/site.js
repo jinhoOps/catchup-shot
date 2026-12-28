@@ -14,7 +14,7 @@ const EN = {
   searchHint: 'Open the gallery',
   searchAlt: 'Searching for a payment receipt in the dark-mode gallery',
   editTitle: 'Quick markup',
-  editBody: 'Pen, highlighter, arrows, rectangles, number stamps, mosaic and crop. You can also drag over text in the image to copy it. Saving creates a new PNG and leaves the original alone.',
+  editBody: 'Pen, highlighter, arrows, rectangles, number stamps, mosaic, crop and cutting out the middle. You can also drag over text in the image to copy it. Saving creates a new PNG and leaves the original alone.',
   editAlt: 'The editor with a rectangle and an arrow pointing at a receipt number',
   settingsTitle: 'Fits the way you work',
   settingsBody: 'Pick the folders to watch and how to sort them by date. Optionally save copied images or convert to lossless WebP — both are off by default.',
