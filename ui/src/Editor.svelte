@@ -21,15 +21,21 @@ import {
   import Toast from "./lib/components/Toast.svelte";
   import {
     bandBetween,
-    composeRows,
+    cloneKept,
+    composeKept,
+    cutKept,
     cutOps,
-    cutRows,
+    dragAxis,
     hitBand,
+    keepAll,
     mapOcrLines,
-    MIN_CUT_HEIGHT,
+    MIN_CUT_SIZE,
     moveBand,
+    sameKept,
+    spanOf,
+    type Band,
     type BandHandle,
-    type RowBand,
+    type Kept,
   } from "./lib/editor/cut";
   import { getHighlighterCursorPath, getHighlighterNib } from "./lib/editor/highlighter";
   import {
@@ -98,13 +104,16 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   ];
   const GROUPS = [...DRAW_SLOTS, ...IMAGE_SLOTS].filter((slot) => slot.tools.length > 1);
 
+  /** 띠를 새로 긋거나(`origin` 없음) 고른 띠를 다듬는 중. */
+  type CutAction = { kind: BandHandle; origin: Band | null; start: Point };
+
   type CropHandle = "move" | "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "new";
 
   let shot = $state<ShotDto | null>(null);
-  /** 불러온 원본. `bitmap`은 여기서 `kept` 행만 이은 것이고, 잘라낸 적이 없으면 원본 그대로입니다. */
+  /** 불러온 원본. `bitmap`은 여기서 `kept`만 이은 것이고, 잘라낸 적이 없으면 원본 그대로입니다. */
   let source: ImageBitmap | null = null;
   let bitmap = $state<ImageBitmap | null>(null);
-  let kept = $state<RowBand[]>([]);
+  let kept = $state<Kept>(keepAll(1, 1));
   let loading = $state(true);
   let loadError = $state<string | null>(null);
   let saving = $state(false);
@@ -218,7 +227,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
   let crop = $state<Rect>({ x: 0, y: 0, w: 1, h: 1 });
   let cropDraft = $state<Rect>({ x: 0, y: 0, w: 1, h: 1 });
-  let cutBand = $state<RowBand | null>(null);
+  let cutBand = $state<Band | null>(null);
   let ops = $state<EditorOp[]>([]);
   let draftOp = $state<EditorOp | null>(null);
   let selectedOpIndex = $state<number | null>(null);
@@ -313,14 +322,14 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       shot = meta;
       source = decoded;
       bitmap = decoded;
-      kept = [{ y: 0, h: decoded.height }];
+      kept = keepAll(decoded.width, decoded.height);
       cutBand = null;
       const full: Rect = { x: 0, y: 0, w: decoded.width, h: decoded.height };
       crop = { ...full };
       cropDraft = { ...full };
       ops = [];
       draftOp = null;
-      history = [{ crop: { ...full }, ops: [], kept: [{ y: 0, h: decoded.height }] }];
+      history = [{ crop: { ...full }, ops: [], kept: keepAll(decoded.width, decoded.height) }];
       historyIndex = 0;
       cancelActivePointer();
       tool = null;
@@ -347,31 +356,29 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     bitmap = null;
   }
 
-  /** 원본에서 `next` 행만 이어 붙인 이미지로 바꿉니다. 만들지 못하면 그대로 두고 `false`. */
-  function setKept(next: readonly RowBand[]): boolean {
+  /** 원본에서 `next`만 이어 붙인 이미지로 바꿉니다. 만들지 못하면 그대로 두고 `false`. */
+  function setKept(next: Kept): boolean {
     if (!source) return false;
-    const whole = next.length === 1 && next[0]?.h === source.height;
-    const composed = whole ? source : composeRows(source, next);
+    const whole = sameKept(next, keepAll(source.width, source.height));
+    const composed = whole ? source : composeKept(source, next);
     if (!composed) return false;
     if (bitmap !== source) bitmap?.close();
     bitmap = composed;
-    kept = next.map((row) => ({ ...row }));
+    kept = cloneKept(next);
     return true;
   }
 
-  function restoreRows(next: readonly RowBand[]) {
+  function restoreKept(next: Kept) {
     cutBand = null;
     cutAction = null;
-    const same =
-      next.length === kept.length && next.every((row, i) => row.y === kept[i]?.y && row.h === kept[i]?.h);
-    if (!same) setKept(next);
+    if (!sameKept(next, kept)) setKept(next);
   }
 
   function pushSnapshot() {
     const next: EditorSnapshot = {
       crop: { ...crop },
       ops: cloneOps(ops),
-      kept: kept.map((row) => ({ ...row })),
+      kept: cloneKept(kept),
     };
     history = [...history.slice(0, historyIndex + 1), next];
     historyIndex = history.length - 1;
@@ -382,7 +389,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     historyIndex -= 1;
     const snap = history[historyIndex];
     if (!snap) return;
-    restoreRows(snap.kept);
+    restoreKept(snap.kept);
     crop = { ...snap.crop };
     cropDraft = { ...snap.crop };
     ops = cloneOps(snap.ops);
@@ -398,7 +405,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     historyIndex += 1;
     const snap = history[historyIndex];
     if (!snap) return;
-    restoreRows(snap.kept);
+    restoreKept(snap.kept);
     crop = { ...snap.crop };
     cropDraft = { ...snap.crop };
     ops = cloneOps(snap.ops);
@@ -490,18 +497,18 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     cropDraft = { x: 0, y: 0, w: bitmap.width, h: bitmap.height };
   }
 
-  /** 고른 띠를 들어내고 위아래를 잇습니다. 이어서 또 잘라낼 수 있게 도구는 그대로 둡니다. */
+  /** 고른 띠를 들어내고 양쪽(가로 띠는 위아래, 세로 띠는 좌우)을 잇습니다. 이어서 또 잘라낼 수 있게 도구는 그대로 둡니다. */
   function applyCut() {
     if (!bitmap || tool !== "cut" || !cutBand) return;
     const band = { ...cutBand };
-    const height = bitmap.height;
+    const size = band.axis === "x" ? bitmap.width : bitmap.height;
     cancelActivePointer();
-    if (!setKept(cutRows(kept, band))) {
+    if (!setKept(cutKept(kept, band))) {
       showError(t.cutFailed);
       return;
     }
-    ops = cutOps(ops, band, height);
-    crop = { ...crop, h: crop.h - band.h };
+    ops = cutOps(ops, band, size);
+    crop = band.axis === "x" ? { ...crop, w: crop.w - band.len } : { ...crop, h: crop.h - band.len };
     cropDraft = { ...crop };
     cutBand = null;
     cutHoverCursor = "crosshair";
@@ -665,13 +672,16 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     ctx.restore();
   }
 
-  function drawCutOverlay(ctx: CanvasRenderingContext2D, view: Rect, band: RowBand, scale: number) {
+  function drawCutOverlay(ctx: CanvasRenderingContext2D, view: Rect, band: Band, scale: number) {
     const inv = 1 / scale;
-    const top = band.y - view.y;
-    const bottom = top + band.h;
+    const top = band.at - spanOf(view, band.axis).at;
+    const bottom = top + band.len;
+    const across = band.axis === "x" ? view.h : view.w;
     ctx.save();
+    // 세로 띠는 x와 y를 맞바꾼 좌표에서 가로 띠와 똑같이 그립니다.
+    if (band.axis === "x") ctx.transform(0, 1, 1, 0, 0, 0);
     ctx.fillStyle = "rgba(29, 23, 21, 0.56)";
-    ctx.fillRect(0, top, view.w, band.h);
+    ctx.fillRect(0, top, across, band.len);
 
     ctx.lineWidth = 1.5 * inv;
     for (const y of [top, bottom]) {
@@ -679,7 +689,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       ctx.strokeStyle = "#FFFFFF";
       ctx.beginPath();
       ctx.moveTo(0, y);
-      ctx.lineTo(view.w, y);
+      ctx.lineTo(across, y);
       ctx.stroke();
       ctx.setLineDash([5 * inv, 4 * inv]);
       ctx.strokeStyle = "#D63A24";
@@ -692,8 +702,8 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     ctx.fillStyle = "#FFFFFF";
     ctx.strokeStyle = "#D63A24";
     for (const y of [top, bottom]) {
-      ctx.fillRect(view.w / 2 - hw / 2, y - hh / 2, hw, hh);
-      ctx.strokeRect(view.w / 2 - hw / 2, y - hh / 2, hw, hh);
+      ctx.fillRect(across / 2 - hw / 2, y - hh / 2, hw, hh);
+      ctx.strokeRect(across / 2 - hw / 2, y - hh / 2, hw, hh);
     }
     ctx.restore();
   }
@@ -779,7 +789,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     start: Point;
     changed: boolean;
   } | null = null;
-  let cutAction: { kind: BandHandle; origin: RowBand; start: Point } | null = null;
+  let cutAction: CutAction | null = null;
   let cropHoverCursor = $state("crosshair");
   let cutHoverCursor = $state("crosshair");
   let shapeHoverCursor = $state("crosshair");
@@ -884,20 +894,26 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   }
 
   function hitCutBand(pt: Point): BandHandle {
-    return hitBand(cutBand, pt.y, 10 / (displayLayout.scale || 1));
+    return hitBand(cutBand, pt, 10 / (displayLayout.scale || 1));
   }
 
   function cursorForCut(handle: BandHandle): string {
     if (handle === "new") return "crosshair";
-    return handle === "move" ? "move" : "ns-resize";
+    if (handle === "move") return "move";
+    return cutBand?.axis === "x" ? "ew-resize" : "ns-resize";
   }
 
-  function updateCutBand(act: { kind: BandHandle; origin: RowBand; start: Point }, pt: Point) {
+  function updateCutBand(act: CutAction, pt: Point) {
     const o = act.origin;
-    if (act.kind === "move") cutBand = moveBand(o, pt.y - act.start.y, crop);
-    else if (act.kind === "top") cutBand = bandBetween(o.y + o.h, pt.y, crop);
-    else if (act.kind === "bottom") cutBand = bandBetween(o.y, pt.y, crop);
-    else cutBand = bandBetween(act.start.y, pt.y, crop);
+    if (!o) {
+      // 끄는 동안에는 방향을 바꾸면 띠도 따라 바뀝니다.
+      const axis = dragAxis(act.start, pt);
+      cutBand = bandBetween(axis, act.start[axis], pt[axis], crop);
+    } else if (act.kind === "move") {
+      cutBand = moveBand(o, pt[o.axis] - act.start[o.axis], crop);
+    } else {
+      cutBand = bandBetween(o.axis, act.kind === "start" ? o.at + o.len : o.at, pt[o.axis], crop);
+    }
   }
 
   /** 스탬프 도구에서 `pt`에 있는 스탬프. 선택 표시보다 살짝 넓게 잡습니다. */
@@ -958,8 +974,9 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       return;
     }
     if (tool === "cut") {
-      cutAction = { kind: hitCutBand(pt), origin: cutBand ? { ...cutBand } : { y: pt.y, h: 0 }, start: pt };
-      if (cutAction.kind === "new") cutBand = null;
+      const kind = hitCutBand(pt);
+      if (kind === "new") cutBand = null;
+      cutAction = { kind, origin: cutBand ? { ...cutBand } : null, start: pt };
       return;
     }
     if (tool === "eraser") {
@@ -1141,7 +1158,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     cropAction = null;
     if (cutAction) {
       cutAction = null;
-      if (cutBand && cutBand.h < MIN_CUT_HEIGHT) cutBand = null;
+      if (cutBand && cutBand.len < MIN_CUT_SIZE) cutBand = null;
       return;
     }
 
@@ -1712,7 +1729,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       </button>
     {:else if tool === "cut"}
       {#if cutBand}
-        <span class="text-text-muted tabular-nums">{t.cutHeight(cutBand.h)}</span>
+        <span class="text-text-muted tabular-nums">{cutBand.axis === "x" ? t.cutWidth(cutBand.len) : t.cutHeight(cutBand.len)}</span>
         <button
           type="button"
           class="rounded-[4px] border border-border/60 bg-surface/45 px-[8px] py-[3px] text-text transition-colors duration-100 hover:bg-divider/70"
