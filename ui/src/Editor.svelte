@@ -1969,11 +1969,14 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         role="toolbar"
         aria-label={t.title}
       >
-        {#each DRAW_SLOTS as slot (slot.id)}{@render toolButton(slot)}{/each}
-        <div class="mx-[4px] h-[16px] w-px bg-divider" aria-hidden="true"></div>
-        {@render historyButtons()}
-        <div class="mx-[4px] h-[16px] w-px bg-divider" aria-hidden="true"></div>
-        <IconButton icon="x" iconSize={16} label={t.captureClose} onclick={closeWindow} />
+        <button
+          type="button"
+          disabled={saving || copying}
+          title={t.captureTitle}
+          aria-busy={copying}
+          class="h-[30px] rounded-[6px] bg-tomato px-[14px] text-[13px] font-bold text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80 disabled:opacity-45"
+          onclick={() => void copyImage()}
+        >{t.capture}</button>
         <button
           type="button"
           disabled={saving || copying}
@@ -1985,14 +1988,11 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         >
           <Icon name="save" size={15} />
         </button>
-        <button
-          type="button"
-          disabled={saving || copying}
-          title={t.captureTitle}
-          aria-busy={copying}
-          class="ml-[4px] h-[30px] rounded-[6px] bg-tomato px-[14px] text-[13px] font-bold text-on-tomato transition-opacity duration-100 hover:opacity-90 active:opacity-80 disabled:opacity-45"
-          onclick={() => void copyImage()}
-        >{t.capture}</button>
+        <div class="mx-[4px] h-[16px] w-px bg-divider" aria-hidden="true"></div>
+        {#each DRAW_SLOTS as slot (slot.id)}{@render toolButton(slot)}{/each}
+        {@render historyButtons()}
+        <div class="mx-[4px] h-[16px] w-px bg-divider" aria-hidden="true"></div>
+        <IconButton icon="x" iconSize={16} label={t.captureClose} onclick={closeWindow} />
       </div>
       <div class="flex h-[38px] items-center">
         {#if activeGroup || optionTool === "mosaic" || usesColor}
