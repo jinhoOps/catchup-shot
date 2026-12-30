@@ -2,7 +2,8 @@
 //!
 //! - 앱을 실행할 때마다 잠시 뒤 백그라운드 스레드에서 한 번 확인합니다. 계속 도는 타이머는 두지 않습니다.
 //! - 실행할 때 새 버전을 찾으면 **내려받고 서명 확인까지만** 해 둡니다(릴리스 빌드만. 디버그 빌드는 알리기만
-//!   합니다). 쓰는 도중에 앱이 갑자기 꺼지지 않도록 설치는 안전한 때에만 합니다.
+//!   합니다). 쓰는 도중에 앱이 갑자기 꺼지지 않도록 설치는 안전한 때에만 합니다. 아래 두 경우는 설정의
+//!   "자동으로 업데이트"가 켜져 있을 때만이고, 꺼져 있으면 사용자가 직접 눌러야만 설치합니다.
 //!   1. 사용자가 트레이 "종료"를 누를 때: 받아 둔 업데이트가 있으면 설치하고 끝냅니다.
 //!   2. 사용자가 자리를 비웠을 때: 보이는 Catchup 창이 없고, 일괄 작업(WebP 변환·정리·OCR 언어 팩)이 없고,
 //!      시스템 입력이 [`IDLE_REQUIRED`] 이상 없을 때([`safe_to_install`]).
@@ -270,6 +271,10 @@ fn start_idle_watch(app: &AppHandle) {
                     state.watching.store(false, Ordering::SeqCst);
                     return;
                 }
+                // 받아 둔 뒤에 자동 업데이트를 껐으면 설치하지 않습니다. 다시 켜면 이어서 봅니다.
+                if !crate::settings::current(&worker_app).auto_update_check {
+                    continue;
+                }
                 let activity = current_activity(&worker_app);
                 if !safe_to_install(&activity) {
                     continue;
@@ -291,9 +296,15 @@ fn start_idle_watch(app: &AppHandle) {
     }
 }
 
-/// 트레이 "종료"에서 부릅니다. 받아 둔 업데이트가 있으면 설치하고(앱이 끝남) 없으면 그냥 종료합니다.
+/// 종료하면서 설치할지. 받아 둔 업데이트가 있고 "자동으로 업데이트"가 켜져 있을 때만 합니다.
+fn installs_on_quit(ready: bool, auto_update: bool) -> bool {
+    ready && auto_update
+}
+
+/// 트레이 "종료"에서 부릅니다. [`installs_on_quit`]이면 설치하고(앱이 끝남) 아니면 그냥 종료합니다.
 pub fn quit(app: &AppHandle) {
-    if app.state::<UpdaterState>().ready().is_none() {
+    let ready = app.state::<UpdaterState>().ready().is_some();
+    if !installs_on_quit(ready, crate::settings::current(app).auto_update_check) {
         app.exit(0);
         return;
     }
@@ -549,6 +560,14 @@ mod tests {
             ..clicked
         });
         assert!(working.is_some_and(|reason| reason.contains("작업")));
+    }
+
+    #[test]
+    fn quitting_installs_only_a_ready_update_with_auto_update_on() {
+        assert!(installs_on_quit(true, true));
+        assert!(!installs_on_quit(true, false));
+        assert!(!installs_on_quit(false, true));
+        assert!(!installs_on_quit(false, false));
     }
 
     #[test]
