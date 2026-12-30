@@ -3,9 +3,12 @@ import test from "node:test";
 import {
   cursorForShapeHandle,
   hitTestSelectedShape,
+  moveObjects,
   moveSelectedShape,
+  opsInMarquee,
   pickObject,
   resizeSelectedShape,
+  toggleSelection,
 } from "../src/lib/editor/selection.ts";
 
 test("hitTestSelectedShape detects rect corners, interior move, and outside null", () => {
@@ -96,4 +99,33 @@ test("strokes move as a whole within bounds and mosaic areas resize", () => {
   const mosaic = { kind: "mosaic", rect: { x: 10, y: 10, w: 40, h: 40 }, blockSize: 10 };
   const resized = resizeSelectedShape(mosaic, "se", { x: 80, y: 60 }, 200, 100, false);
   assert.deepEqual(resized.rect, { x: 10, y: 10, w: 70, h: 50 });
+});
+
+test("opsInMarquee takes every object the area touches, but not a rect it sits inside", () => {
+  const stamp = { kind: "stamp", at: { x: 150, y: 50 }, n: 1, color: "#D63A24", width: 20 };
+  const arrow = { kind: "arrow", from: { x: 0, y: 200 }, to: { x: 200, y: 0 }, color: "#D63A24", width: 4 };
+  const mosaic = { kind: "mosaic", rect: { x: 40, y: 80, w: 20, h: 20 }, blockSize: 10 };
+  const ops = [box(0, 0, 300, 300), pen, stamp, arrow, mosaic];
+
+  assert.deepEqual(opsInMarquee(ops, { x: 60, y: 40, w: 10, h: 20 }), [1]);
+  assert.deepEqual(opsInMarquee(ops, { x: 45, y: 40, w: 100, h: 50 }), [1, 2, 3, 4]);
+  // 화살표를 감싸는 사각형 안이어도 선에 닿지 않으면 고르지 않습니다.
+  assert.deepEqual(opsInMarquee(ops, { x: 150, y: 150, w: 40, h: 40 }), []);
+  assert.deepEqual(opsInMarquee(ops, { x: 250, y: 250, w: 100, h: 100 }), [0]);
+  // 스탬프는 원으로 봅니다(모서리만 스친 것은 제외).
+  assert.deepEqual(opsInMarquee([stamp], { x: 158, y: 58, w: 10, h: 10 }), []);
+  assert.deepEqual(opsInMarquee([{ ...pen, points: [{ x: 5, y: 5 }] }], { x: 0, y: 0, w: 4, h: 4 }), [0]);
+});
+
+test("moveObjects keeps spacing when one object reaches the edge", () => {
+  const ops = [box(10, 10, 20, 20), box(150, 10, 20, 20), pen];
+  const moved = moveObjects(ops, [0, 1], { x: 100, y: -50 }, 200, 100);
+  assert.deepEqual(moved[0].rect, { x: 40, y: 0, w: 20, h: 20 });
+  assert.deepEqual(moved[1].rect, { x: 180, y: 0, w: 20, h: 20 });
+  assert.equal(moved[2], pen);
+});
+
+test("toggleSelection adds and removes one object", () => {
+  assert.deepEqual(toggleSelection([0], 2), [0, 2]);
+  assert.deepEqual(toggleSelection([0, 2], 0), [2]);
 });

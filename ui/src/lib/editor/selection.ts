@@ -122,6 +122,77 @@ export function pickObject(
   return inside === null ? null : { index: inside, handle: "move" };
 }
 
+/** 끌어서 고른 영역 `area`에 조금이라도 닿은 주석의 번호. 사각형은 테두리만 보므로 안쪽만 끌면 잡히지 않습니다. */
+export function opsInMarquee(ops: readonly EditorOp[], area: Rect): number[] {
+  return ops.flatMap((op, i) => (touchesArea(op, area) ? i : []));
+}
+
+/** Shift·Ctrl 클릭: 이미 고른 것이면 빼고, 아니면 더합니다. */
+export function toggleSelection(selection: readonly number[], index: number): number[] {
+  return selection.includes(index) ? selection.filter((i) => i !== index) : [...selection, index];
+}
+
+function touchesArea(op: EditorOp, area: Rect): boolean {
+  switch (op.kind) {
+    case "mosaic":
+      return rectsTouch(op.rect, area);
+    case "rect": {
+      const half = op.width / 2;
+      const inner = inflate(op.rect, -half);
+      const onlyInside =
+        area.x > inner.x &&
+        area.y > inner.y &&
+        area.x + area.w < inner.x + inner.w &&
+        area.y + area.h < inner.y + inner.h;
+      return rectsTouch(inflate(op.rect, half), area) && !onlyInside;
+    }
+    case "stamp": {
+      const near = clampToArea(op.at, area);
+      return Math.hypot(op.at.x - near.x, op.at.y - near.y) <= op.width / 2;
+    }
+    case "arrow":
+      return segmentTouches(op.from, op.to, inflate(area, op.width / 2));
+    default: {
+      const grown = inflate(area, op.width / 2);
+      return op.points.some((p, i) => segmentTouches(op.points[i - 1] ?? p, p, grown));
+    }
+  }
+}
+
+function inflate(r: Rect, by: number): Rect {
+  return { x: r.x - by, y: r.y - by, w: r.w + by * 2, h: r.h + by * 2 };
+}
+
+function rectsTouch(a: Rect, b: Rect): boolean {
+  return a.x <= b.x + b.w && b.x <= a.x + a.w && a.y <= b.y + b.h && b.y <= a.y + a.h;
+}
+
+function clampToArea(p: Point, area: Rect): Point {
+  return { x: clampVal(p.x, area.x, area.x + area.w), y: clampVal(p.y, area.y, area.y + area.h) };
+}
+
+/** 선분 `a`–`b`가 `area`를 지나는지(Liang–Barsky). */
+function segmentTouches(a: Point, b: Point, area: Rect): boolean {
+  let t0 = 0;
+  let t1 = 1;
+  const sides = [
+    [a.x - b.x, a.x - area.x],
+    [b.x - a.x, area.x + area.w - a.x],
+    [a.y - b.y, a.y - area.y],
+    [b.y - a.y, area.y + area.h - a.y],
+  ] as const;
+  for (const [d, q] of sides) {
+    if (d === 0) {
+      if (q < 0) return false;
+    } else if (d < 0) {
+      t0 = Math.max(t0, q / d);
+    } else {
+      t1 = Math.min(t1, q / d);
+    }
+  }
+  return t0 <= t1;
+}
+
 /** 점들을 감싸는 사각형. */
 export function boundsOfPoints(points: readonly Point[]): Rect {
   let x1 = Infinity;
@@ -259,6 +330,60 @@ export function moveSelectedShape(
     from: { x: origin.from.x + dx, y: origin.from.y + dy },
     to: { x: origin.to.x + dx, y: origin.to.y + dy },
   };
+}
+
+/** `indexes`의 주석을 함께 옮깁니다. 하나라도 이미지 끝에 닿으면 모두 거기서 멈춰 서로의 간격이 유지됩니다. */
+export function moveObjects(
+  ops: readonly EditorOp[],
+  indexes: readonly number[],
+  delta: Point,
+  boundsW: number,
+  boundsH: number,
+): EditorOp[] {
+  let [minX, maxX, minY, maxY] = [-Infinity, Infinity, -Infinity, Infinity];
+  for (const i of indexes) {
+    const op = ops[i];
+    if (!op) continue;
+    const b = boundsOfOp(op);
+    minX = Math.max(minX, -b.x);
+    maxX = Math.min(maxX, boundsW - b.x - b.w);
+    minY = Math.max(minY, -b.y);
+    maxY = Math.min(maxY, boundsH - b.y - b.h);
+  }
+  // 이미 밖으로 나가 있는 주석은 더 나가지만 않게 합니다.
+  const dx = clampVal(delta.x, Math.min(0, minX), Math.max(0, maxX));
+  const dy = clampVal(delta.y, Math.min(0, minY), Math.max(0, maxY));
+  return ops.map((op, i) => (indexes.includes(i) ? translateOp(op, dx, dy) : op));
+}
+
+function translateOp(op: EditorOp, dx: number, dy: number): EditorOp {
+  const shift = (p: Point): Point => ({ x: p.x + dx, y: p.y + dy });
+  switch (op.kind) {
+    case "stamp":
+      return { ...op, at: shift(op.at) };
+    case "rect":
+    case "mosaic":
+      return { ...op, rect: { ...op.rect, ...shift(op.rect) } };
+    case "arrow":
+      return { ...op, from: shift(op.from), to: shift(op.to) };
+    default:
+      return { ...op, points: op.points.map(shift) };
+  }
+}
+
+/** 이동 한계를 잴 때 쓰는 사각형. 선 굵기는 넣지 않습니다. */
+function boundsOfOp(op: EditorOp): Rect {
+  switch (op.kind) {
+    case "stamp":
+      return { x: op.at.x - op.width / 2, y: op.at.y - op.width / 2, w: op.width, h: op.width };
+    case "rect":
+    case "mosaic":
+      return op.rect;
+    case "arrow":
+      return boundsOfPoints([op.from, op.to]);
+    default:
+      return boundsOfPoints(op.points);
+  }
 }
 
 export function resizeSelectedShape(
