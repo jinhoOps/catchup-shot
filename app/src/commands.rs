@@ -12,6 +12,7 @@ use catchup_core::{
 };
 use catchup_index::{ConversionStage, Cursor, Index, Shot};
 use catchup_platform_win::drag::DragOutcome;
+use catchup_platform_win::drag_cover::DragCover;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 use crate::capture_window::PendingFrame;
@@ -137,7 +138,6 @@ pub async fn start_drag(
 ) -> Result<(), String> {
     let index = storage.index.clone();
     let shot = original_shot(&index, id).map_err(readable)?;
-    let hwnd = window_handle(&window).map_err(readable)?;
     let drag_dir = storage.drag_dir.clone();
     let copy_webp_as_png = settings::current(&app).copy_webp_as_png;
     let path =
@@ -146,17 +146,9 @@ pub async fn start_drag(
             .map_err(|e| readable(e.into()))?
             .map_err(readable)?;
 
-    let (tx, rx) = mpsc::channel();
-    app.run_on_main_thread(move || {
-        let _ = tx.send(catchup_platform_win::drag::start_file_drag(hwnd, &path));
-    })
-    .map_err(|e| readable(e.into()))?;
-    let outcome = tauri::async_runtime::spawn_blocking(move || rx.recv())
+    let outcome = drag_files(&app, &window, vec![path])
         .await
-        .map_err(|e| readable(e.into()))?
-        .map_err(|e| readable(e.into()))?
-        .map_err(|e| readable(e.into()))?;
-
+        .map_err(readable)?;
     if outcome == DragOutcome::Dropped {
         mark_used(&app, &index, id);
     }
@@ -173,28 +165,40 @@ pub async fn start_drag_many(
     ids: Vec<i64>,
 ) -> Result<(), String> {
     let index = storage.index.clone();
-    let hwnd = window_handle(&window).map_err(readable)?;
     let files = shot_files(&app, &storage, ids).await?;
-    let paths: Vec<PathBuf> = files.iter().map(|(_, path)| path.clone()).collect();
+    let paths = files.iter().map(|(_, path)| path.clone()).collect();
 
-    let (tx, rx) = mpsc::channel();
-    app.run_on_main_thread(move || {
-        let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
-        let _ = tx.send(catchup_platform_win::drag::start_files_drag(hwnd, &refs));
-    })
-    .map_err(|e| readable(e.into()))?;
-    let outcome = tauri::async_runtime::spawn_blocking(move || rx.recv())
-        .await
-        .map_err(|e| readable(e.into()))?
-        .map_err(|e| readable(e.into()))?
-        .map_err(|e| readable(e.into()))?;
-
+    let outcome = drag_files(&app, &window, paths).await.map_err(readable)?;
     if outcome == DragOutcome::Dropped {
         for (id, _) in &files {
             mark_used(&app, &index, *id);
         }
     }
     Ok(())
+}
+
+/// 메인 스레드에서 파일을 끌고, 놓거나 취소할 때까지 기다립니다. 갤러리는 화면을 넓게 가리므로 끄는
+/// 동안 감추고, 놓은 앱이 앞으로 나왔으면 다시 보이지 않고 그대로 닫습니다.
+async fn drag_files(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    paths: Vec<PathBuf>,
+) -> anyhow::Result<DragOutcome> {
+    let hwnd = window_handle(window)?;
+    let from_gallery = window.label() == window::GALLERY;
+    let handle = app.clone();
+    let (tx, rx) = mpsc::channel();
+    app.run_on_main_thread(move || {
+        let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        let cover = from_gallery.then(|| DragCover::start(hwnd));
+        let result = catchup_platform_win::drag::start_files_drag(hwnd, &refs);
+        if cover.as_ref().is_some_and(|cover| !cover.is_foreground()) {
+            window::hide(&handle);
+        }
+        drop(cover);
+        let _ = tx.send(result);
+    })?;
+    Ok(tauri::async_runtime::spawn_blocking(move || rx.recv()).await???)
 }
 
 /// 여러 장을 파일(`CF_HDROP`)로 클립보드에 넣습니다. 끌 때와 같은 파일을 올립니다(WebP면 PNG 사본).
