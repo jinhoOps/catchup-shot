@@ -90,14 +90,16 @@ export function hitTestOp(op: EditorOp, pt: Point, tolerance: number): boolean {
 }
 
 /**
- * 객체 선택 도구로 `pt`를 눌렀을 때 잡히는 주석과 핸들. 이미 고른 주석의 크기 조절 핸들이 먼저이고,
+ * `pt`를 눌렀을 때 잡히는 주석과 핸들. 이미 고른 주석의 크기 조절 핸들이 먼저이고,
  * 다음은 가장 위에 그려진 주석, 마지막은 `pt`를 둘러싼 가장 작은 사각형입니다(빈 안쪽을 눌러도 잡히게).
+ * `insideRects`가 `false`면 사각형 안쪽은 빈 곳으로 봅니다.
  */
 export function pickObject(
   ops: readonly EditorOp[],
   selected: number | null,
   pt: Point,
   scale: number,
+  insideRects = true,
 ): { index: number; handle: ShapeHandle } | null {
   const current = selected === null ? undefined : ops[selected];
   if (selected !== null && current) {
@@ -112,7 +114,7 @@ export function pickObject(
     const op = ops[i];
     if (!op) continue;
     if (hitTestOp(op, pt, tol)) return { index: i, handle: "move" };
-    if (op.kind !== "rect") continue;
+    if (op.kind !== "rect" || !insideRects) continue;
     const { x, y, w, h } = op.rect;
     if (pt.x >= x && pt.x <= x + w && pt.y >= y && pt.y <= y + h && w * h < insideArea) {
       inside = i;
