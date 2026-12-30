@@ -69,10 +69,13 @@ import {
     cursorForShapeHandle,
     hitTestOp,
     hitTestSelectedShape,
+    moveObjects,
     moveSelectedShape,
+    opsInMarquee,
     pickObject,
     resizeSelectedShape,
     staysSelected,
+    toggleSelection,
     type ShapeHandle,
   } from "./lib/editor/selection";
   import { findStampAt, nextStampNumber } from "./lib/editor/stamp";
@@ -244,17 +247,29 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   let regionDragging = $state(false);
   let quickBarSize = $state({ w: 0, h: 0 });
   let draftOp = $state<EditorOp | null>(null);
-  let selectedOpIndex = $state<number | null>(null);
+  /** 고른 주석의 `ops` 번호. 여러 개는 객체 선택 도구로만 고릅니다. */
+  let selection = $state<number[]>([]);
+  /** 객체 선택 도구로 끌고 있는 영역. 클릭과 구분될 만큼 끌었을 때부터 있습니다. */
+  let marquee = $state<Rect | null>(null);
   let hoverPt = $state<Point | null>(null);
 
+  const selectedOps = $derived(selection.flatMap((i) => ops[i] ?? []));
+  /** 하나만 골랐을 때의 번호와 주석. 크기 조절 핸들은 이때만 있습니다. */
+  const selectedOpIndex = $derived(selection.length === 1 ? (selection[0] ?? null) : null);
   const selectedOp = $derived<EditorOp | null>(
     selectedOpIndex === null ? null : (ops[selectedOpIndex] ?? null),
   );
-  /** 옵션 줄에 보일 색·굵기의 기준 도구. 객체 선택 도구에서는 고른 주석을 그린 도구를 따릅니다. */
+  /**
+   * 옵션 줄에 보일 색·굵기의 기준 도구. 객체 선택 도구에서는 고른 주석을 그린 도구를 따릅니다.
+   * 여러 개를 골랐으면 같은 색상표를 쓰는 것끼리만 옵션을 보이고, 섞여 있으면 없습니다.
+   */
   const optionTool = $derived.by<Tool | null>(() => {
     if (tool !== "select") return tool;
-    if (!selectedOp) return null;
-    return selectedOp.kind === "mosaic-stroke" ? "mosaic" : selectedOp.kind;
+    const tools = new Set(selectedOps.map((op) => (op.kind === "mosaic-stroke" ? "mosaic" : op.kind)));
+    const [first] = tools;
+    if (!first) return null;
+    if (tools.size === 1) return first;
+    return tools.has("highlighter") || tools.has("mosaic") ? null : "pen";
   });
 
   let history = $state<EditorSnapshot[]>([]);
@@ -300,24 +315,38 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
   const zoomPercent = $derived(Math.max(1, Math.round(displayLayout.scale * 100)));
 
+  /** 고른 주석들의 공통 값. 서로 다르면 `null`(옵션 줄에서 아무것도 켜지 않음), 고른 것이 없으면 `fallback`. */
+  function commonOption<T>(values: readonly T[], fallback: T): T | null {
+    const [first = fallback] = values;
+    return values.every((value) => value === first) ? first : null;
+  }
   const activeColor = $derived(
-    selectedOp && "color" in selectedOp ? selectedOp.color : optionTool === "highlighter" ? highlighterColor : penColor,
+    commonOption(
+      selectedOps.flatMap((op) => ("color" in op ? op.color : [])),
+      optionTool === "highlighter" ? highlighterColor : penColor,
+    ),
   );
-  const activeThicknessIndex = $derived.by<0 | 1 | 2>(() => {
-    if (selectedOp && "color" in selectedOp) {
-      const key = strokeWidthKey(selectedOp.kind);
-      const idx = STROKE_WIDTHS.findIndex((w) => w[key] === selectedOp.width);
-      if (idx >= 0) return idx as 0 | 1 | 2;
-    }
-    return thicknessIndex;
-  });
-  const activeMosaicIndex = $derived.by<0 | 1 | 2>(() => {
-    if (selectedOp && "blockSize" in selectedOp) {
-      const idx = MOSAIC_SIZES.findIndex((m) => m.blockSize === selectedOp.blockSize);
-      if (idx >= 0) return idx as 0 | 1 | 2;
-    }
-    return mosaicIndex;
-  });
+  const activeThicknessIndex = $derived(
+    commonOption<number>(
+      selectedOps.flatMap((op) => {
+        if (!("color" in op)) return [];
+        const key = strokeWidthKey(op.kind);
+        const idx = STROKE_WIDTHS.findIndex((w) => w[key] === op.width);
+        return idx >= 0 ? idx : thicknessIndex;
+      }),
+      thicknessIndex,
+    ),
+  );
+  const activeMosaicIndex = $derived(
+    commonOption<number>(
+      selectedOps.flatMap((op) => {
+        if (!("blockSize" in op)) return [];
+        const idx = MOSAIC_SIZES.findIndex((m) => m.blockSize === op.blockSize);
+        return idx >= 0 ? idx : mosaicIndex;
+      }),
+      mosaicIndex,
+    ),
+  );
   const usesColor = $derived(
     optionTool === "pen" ||
       optionTool === "highlighter" ||
@@ -350,7 +379,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     // 다른 스크린샷으로 바뀌면 "폴더에서 보기"는 다시 저장한 뒤에만 보입니다.
     savedTarget = null;
     menu = null;
-    selectedOpIndex = null;
+    selection = [];
     hoverPt = null;
     try {
       const [meta, bytes] = await Promise.all([getShot(id), getShotImage(id)]);
@@ -457,7 +486,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     cropDraft = { ...snap.crop };
     ops = cloneOps(snap.ops);
     draftOp = null;
-    selectedOpIndex = null;
+    selection = [];
     shapeAction = null;
     shapeHoverCursor = "crosshair";
     if (tool === "crop") tool = toolBeforeCrop;
@@ -473,7 +502,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     cropDraft = { ...snap.crop };
     ops = cloneOps(snap.ops);
     draftOp = null;
-    selectedOpIndex = null;
+    selection = [];
     shapeAction = null;
     shapeHoverCursor = "crosshair";
     if (tool === "crop") tool = toolBeforeCrop;
@@ -482,7 +511,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   function selectTool(next: Tool) {
     cancelActivePointer();
     // 방금 그린 도형을 고른 채 객체 선택으로 바꾸면 그대로 이어서 다듬습니다.
-    if (next !== "select" || tool === "select") selectedOpIndex = null;
+    if (next !== "select" || tool === "select") selection = [];
     shapeHoverCursor = "crosshair";
     hoverPt = null;
     ocrMode = false;
@@ -506,7 +535,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
   async function enterOcrMode() {
     cancelActivePointer();
-    selectedOpIndex = null;
+    selection = [];
     shapeHoverCursor = "crosshair";
     hoverPt = null;
     cutBand = null;
@@ -596,10 +625,21 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   function setColor(hex: string) {
     if (optionTool === "highlighter") highlighterColor = hex;
     else penColor = hex;
-    if (selectedOp && "color" in selectedOp && selectedOp.color !== hex) {
-      ops = ops.map((op, i) => (i === selectedOpIndex && "color" in op ? { ...op, color: hex } : op));
-      pushSnapshot();
-    }
+    updateSelected((op) => ("color" in op && op.color !== hex ? { ...op, color: hex } : op));
+  }
+
+  /** 고른 주석을 모두 바꾸고, 하나라도 달라졌으면 실행 취소 한 단계로 남깁니다. */
+  function updateSelected(change: (op: EditorOp) => EditorOp) {
+    let changed = false;
+    const next = ops.map((op, i) => {
+      if (!selection.includes(i)) return op;
+      const updated = change(op);
+      if (updated !== op) changed = true;
+      return updated;
+    });
+    if (!changed) return;
+    ops = next;
+    pushSnapshot();
   }
 
   /** 주석의 굵기(스탬프는 지름)가 `STROKE_WIDTHS`의 어느 값인지. */
@@ -612,34 +652,30 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   function setMosaicSize(idx: 0 | 1 | 2) {
     mosaicIndex = idx;
     const { blockSize, brushWidth } = MOSAIC_SIZES[idx];
-    if (selectedOp && "blockSize" in selectedOp && selectedOp.blockSize !== blockSize) {
-      const next: EditorOp =
-        selectedOp.kind === "mosaic"
-          ? { ...selectedOp, blockSize }
-          : { ...selectedOp, blockSize, width: brushWidth };
-      ops = ops.map((op, i) => (i === selectedOpIndex ? next : op));
-      pushSnapshot();
-    }
+    updateSelected((op) => {
+      if (!("blockSize" in op) || op.blockSize === blockSize) return op;
+      return op.kind === "mosaic" ? { ...op, blockSize } : { ...op, blockSize, width: brushWidth };
+    });
   }
 
   function setThickness(idx: 0 | 1 | 2) {
     thicknessIndex = idx;
-    if (selectedOp && "color" in selectedOp && bitmap) {
-      const nextWidth = STROKE_WIDTHS[idx][strokeWidthKey(selectedOp.kind)];
-      if (selectedOp.width !== nextWidth) {
-        let next: EditorOp = { ...selectedOp, width: nextWidth };
-        // 가장자리의 스탬프를 키웠을 때 이미지 밖으로 잘리지 않게 안쪽으로 당깁니다.
-        if (next.kind === "stamp") next = moveSelectedShape(next, { x: 0, y: 0 }, bitmap.width, bitmap.height);
-        ops = ops.map((op, i) => (i === selectedOpIndex ? next : op));
-        pushSnapshot();
-      }
-    }
+    const bmp = bitmap;
+    if (!bmp) return;
+    updateSelected((op) => {
+      if (!("color" in op)) return op;
+      const width = STROKE_WIDTHS[idx][strokeWidthKey(op.kind)];
+      if (op.width === width) return op;
+      const next: EditorOp = { ...op, width };
+      // 가장자리의 스탬프를 키웠을 때 이미지 밖으로 잘리지 않게 안쪽으로 당깁니다.
+      return next.kind === "stamp" ? moveSelectedShape(next, { x: 0, y: 0 }, bmp.width, bmp.height) : next;
+    });
   }
 
-  function deleteSelectedShape() {
-    if (selectedOpIndex === null || !selectedOp) return;
-    ops = [...ops.slice(0, selectedOpIndex), ...ops.slice(selectedOpIndex + 1)];
-    selectedOpIndex = null;
+  function deleteSelected() {
+    if (!selection.length) return;
+    ops = ops.filter((_, i) => !selection.includes(i));
+    selection = [];
     shapeAction = null;
     shapeHoverCursor = "crosshair";
     pushSnapshot();
@@ -656,7 +692,11 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     const currentOps = ops;
     const currentDraft = draftOp;
     const currentCropDraft = cropDraft;
-    const currentSelected = selectedOp;
+    const currentMarquee = marquee;
+    // 영역을 끄는 동안에는 놓았을 때 골라질 주석을 미리 보여 줍니다.
+    const currentSelected = currentMarquee
+      ? [...new Set([...selection, ...opsInMarquee(currentOps, currentMarquee)])].flatMap((i) => currentOps[i] ?? [])
+      : selectedOps;
     const isCrop = tool === "crop";
     const currentBand = tool === "cut" ? cutBand : null;
 
@@ -679,26 +719,30 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       if (currentDraft?.kind === "mosaic" && currentDraft.rect.w >= 1 && currentDraft.rect.h >= 1) {
         drawMosaicGuide(ctx, currentDraft.rect, scale);
       }
-      if (currentSelected) {
-        drawShapeSelectionOverlay(ctx, view, currentSelected, scale);
-      }
+      const withHandles = !currentMarquee && currentSelected.length === 1;
+      for (const op of currentSelected) drawShapeSelectionOverlay(ctx, view, op, scale, withHandles);
+      if (currentMarquee) drawMarquee(ctx, view, currentMarquee, scale);
       if (currentBand) drawCutOverlay(ctx, view, currentBand, scale);
     }
   });
 
+  /** 선택 표시. 여러 개를 골랐을 때는 핸들 없이 점선만 그립니다. */
   function drawShapeSelectionOverlay(
     ctx: CanvasRenderingContext2D,
     view: Rect,
     op: EditorOp,
     scale: number,
+    withHandles: boolean,
   ) {
     const inv = 1 / scale;
     ctx.save();
     ctx.translate(-view.x, -view.y);
 
-    if (op.kind !== "arrow" && op.kind !== "stamp") {
+    if (op.kind !== "stamp" && (op.kind !== "arrow" || !withHandles)) {
       const resizable = op.kind === "rect" || op.kind === "mosaic";
-      const { x, y, w, h } = resizable ? op.rect : boundsOfPoints(op.points);
+      const { x, y, w, h } = resizable
+        ? op.rect
+        : boundsOfPoints(op.kind === "arrow" ? [op.from, op.to] : op.points);
       const pad = Math.max(op.kind === "mosaic" ? 0 : op.width / 2, 2 * inv) + 2 * inv;
       const gx = x - pad;
       const gy = y - pad;
@@ -715,7 +759,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       ctx.setLineDash([]);
 
       const hs = 8 * inv;
-      const corners: Point[] = resizable
+      const corners: Point[] = resizable && withHandles
         ? [
             { x, y },
             { x: x + w, y },
@@ -752,6 +796,18 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         ctx.stroke();
       }
     }
+    ctx.restore();
+  }
+
+  /** 객체 선택 도구로 끄는 영역. */
+  function drawMarquee(ctx: CanvasRenderingContext2D, view: Rect, rect: Rect, scale: number) {
+    ctx.save();
+    ctx.translate(-view.x, -view.y);
+    ctx.fillStyle = "rgba(214, 58, 36, 0.1)";
+    ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+    ctx.lineWidth = 1 / scale;
+    ctx.strokeStyle = "#D63A24";
+    ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
     ctx.restore();
   }
 
@@ -890,11 +946,15 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   let cropAction: { kind: CropHandle; origin: Rect; start: Point } | null = null;
   let shapeAction: {
     kind: ShapeHandle;
+    /** 누른 주석의 번호. */
     index: number;
-    origin: EditorOp;
+    /** 누른 순간의 `ops`. 고른 주석을 여기서부터 옮기거나 크기를 바꿉니다. */
+    origin: EditorOp[];
     start: Point;
     changed: boolean;
   } | null = null;
+  /** 객체 선택 도구의 영역 끌기. `add`면 이미 고른 것에 더하고, 끌지 않고 놓으면 `picked`를 넣거나 뺍니다. */
+  let marqueeAction: { start: Point; add: boolean; picked: number | null } | null = null;
   let cutAction: CutAction | null = null;
   let cropHoverCursor = $state("crosshair");
   let cutHoverCursor = $state("crosshair");
@@ -927,6 +987,8 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     cropAction = null;
     cutAction = null;
     shapeAction = null;
+    marqueeAction = null;
+    marquee = null;
     eraserRemovedAny = false;
     draftOp = null;
     if (regionDragging) {
@@ -1101,20 +1163,32 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     if (quick && (raw.x !== pt.x || raw.y !== pt.y)) return;
 
     // 스탬프 도구를 쓰는 동안에는 이미 찍은 스탬프를 언제든 다시 골라 옮기고, 빈 곳을 누르면 바로 다음 번호를 찍습니다.
-    if (tool === "stamp") selectedOpIndex = stampAt(pt);
+    if (tool === "stamp") {
+      const stamp = stampAt(pt);
+      selection = stamp === null ? [] : [stamp];
+    }
     const picked = tool === "select" ? pickObject(ops, selectedOpIndex, pt, displayLayout.scale) : null;
     if (tool === "select") {
-      selectedOpIndex = picked?.index ?? null;
-      if (!picked) {
+      const add = e.shiftKey || e.ctrlKey;
+      if (!picked || (add && picked.handle === "move")) {
+        if (!add) selection = [];
+        pointerId = e.pointerId;
+        canvasEl.setPointerCapture(e.pointerId);
+        startPt = pt;
+        lastPt = pt;
+        marqueeAction = { start: pt, add, picked: picked?.index ?? null };
         shapeHoverCursor = "crosshair";
         return;
       }
+      // 함께 고른 주석 중 하나를 누르면 선택을 유지해 한꺼번에 옮깁니다.
+      if (!selection.includes(picked.index)) selection = [picked.index];
     }
 
-    if (selectedOpIndex !== null && selectedOp) {
-      const hit = picked?.handle ?? hitTestSelectedShape(selectedOp, pt, displayLayout.scale);
+    const target = picked?.index ?? selectedOpIndex;
+    if (target !== null) {
+      const hit = picked?.handle ?? (selectedOp && hitTestSelectedShape(selectedOp, pt, displayLayout.scale));
       if (hit === null) {
-        selectedOpIndex = null;
+        selection = [];
         shapeAction = null;
         shapeHoverCursor = "crosshair";
         return;
@@ -1125,8 +1199,8 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       lastPt = pt;
       shapeAction = {
         kind: hit,
-        index: selectedOpIndex,
-        origin: cloneOps([selectedOp])[0] ?? selectedOp,
+        index: target,
+        origin: cloneOps(ops),
         start: pt,
         changed: false,
       };
@@ -1238,27 +1312,28 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     if (e.pointerId !== pointerId) return;
     lastPt = pt;
 
+    if (marqueeAction) {
+      const { start } = marqueeAction;
+      const moved = Math.hypot(pt.x - start.x, pt.y - start.y) * displayLayout.scale;
+      if (marquee || moved >= 4) marquee = normalizeRect(start, pt, bitmap.width, bitmap.height);
+      return;
+    }
+
     if (shapeAction) {
       // 고르기만 한 클릭이 실행 취소 기록에 남지 않게, 실제로 움직였을 때만 바꿉니다.
       if (!shapeAction.changed && pt.x === shapeAction.start.x && pt.y === shapeAction.start.y) return;
-      const nextShape =
-        shapeAction.kind === "move"
-          ? moveSelectedShape(
-              shapeAction.origin,
-              { x: pt.x - shapeAction.start.x, y: pt.y - shapeAction.start.y },
-              bitmap.width,
-              bitmap.height,
-            )
-          : resizeSelectedShape(
-              shapeAction.origin,
-              shapeAction.kind,
-              pt,
-              bitmap.width,
-              bitmap.height,
-              e.shiftKey,
-            );
-      ops = ops.map((op, i) => (i === shapeAction!.index ? nextShape : op));
-      shapeAction.changed = true;
+      if (shapeAction.kind === "move") {
+        ops = moveObjects(
+          shapeAction.origin,
+          selection,
+          { x: pt.x - shapeAction.start.x, y: pt.y - shapeAction.start.y },
+          bitmap.width,
+          bitmap.height,
+        );
+        shapeAction.changed = true;
+      } else {
+        resizeTo(shapeAction.kind, pt, e.shiftKey);
+      }
       return;
     }
 
@@ -1296,6 +1371,16 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     } else if (draftOp.kind === "mosaic") {
       draftOp = { ...draftOp, rect: normalizeRect(startPt, pt, bitmap.width, bitmap.height) };
     }
+  }
+
+  /** 누른 주석의 핸들을 `pt`까지 끕니다. */
+  function resizeTo(handle: Exclude<ShapeHandle, "move">, pt: Point, shiftKey: boolean) {
+    const act = shapeAction;
+    const origin = act?.origin[act.index];
+    if (!act || !origin || !bitmap) return;
+    const resized = resizeSelectedShape(origin, handle, pt, bitmap.width, bitmap.height, shiftKey);
+    ops = ops.map((op, i) => (i === act.index ? resized : op));
+    act.changed = true;
   }
 
   function updateCropDraft(act: { kind: CropHandle; origin: Rect; start: Point }, pt: Point) {
@@ -1360,10 +1445,24 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       }
     }
 
+    if (marqueeAction) {
+      const { add, picked } = marqueeAction;
+      if (marquee) {
+        selection = [...new Set([...selection, ...opsInMarquee(ops, marquee)])];
+      } else if (add && picked !== null) {
+        selection = toggleSelection(selection, picked);
+      }
+      marqueeAction = null;
+      marquee = null;
+      return;
+    }
+
     if (shapeAction) {
-      const wasChanged = shapeAction.changed;
+      const { changed, index } = shapeAction;
       shapeAction = null;
-      if (wasChanged) pushSnapshot();
+      if (changed) pushSnapshot();
+      // 함께 고른 것 중 하나를 옮기지 않고 누르기만 했으면 그것만 고릅니다.
+      else if (selection.length > 1) selection = [index];
       return;
     }
 
@@ -1389,7 +1488,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     if (valid) {
       ops = [...ops, committed];
       if (staysSelected(committed)) {
-        selectedOpIndex = ops.length - 1;
+        selection = [ops.length - 1];
         if (committed.kind === "stamp") shapeHoverCursor = "move";
       }
       pushSnapshot();
@@ -1506,11 +1605,12 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         cancelActivePointer();
         cutBand = null;
       }
+      else if (marqueeAction) cancelActivePointer();
       else if (ocrMode) {
         ocrMode = false;
         window.getSelection()?.removeAllRanges();
-      } else if (selectedOpIndex !== null) {
-        selectedOpIndex = null;
+      } else if (selection.length) {
+        selection = [];
         shapeAction = null;
         shapeHoverCursor = "crosshair";
       } else if (tool !== null) {
@@ -1521,9 +1621,9 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       }
       return;
     }
-    if ((e.key === "Delete" || e.key === "Backspace") && !ocrMode && selectedOpIndex !== null && selectedOp) {
+    if ((e.key === "Delete" || e.key === "Backspace") && !ocrMode && selection.length) {
       e.preventDefault();
-      deleteSelectedShape();
+      deleteSelected();
       return;
     }
     // 도구 버튼을 누른 뒤에도 포커스가 버튼에 남으므로, 영역 캡처의 Enter는 포커스와 상관없이 캡처입니다.
@@ -1552,17 +1652,8 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       pointerId !== null &&
       lastPt
     ) {
-      if (shapeAction && shapeAction.kind !== "move" && bitmap) {
-        const nextShape = resizeSelectedShape(
-          shapeAction.origin,
-          shapeAction.kind,
-          lastPt,
-          bitmap.width,
-          bitmap.height,
-          true,
-        );
-        ops = ops.map((op, i) => (i === shapeAction!.index ? nextShape : op));
-        shapeAction.changed = true;
+      if (shapeAction && shapeAction.kind !== "move") {
+        resizeTo(shapeAction.kind, lastPt, true);
         return;
       }
       if (startPt && draftOp) {
@@ -1734,7 +1825,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         </button>
       {/each}
     </div>
-    {#if (tool !== "cut" || cutBand) && (tool !== "select" || selectedOp)}
+    {#if (tool !== "cut" || cutBand) && (tool !== "select" || optionTool)}
       <div class="h-[14px] w-px bg-divider/70" aria-hidden="true"></div>
     {/if}
   {/if}
@@ -2103,10 +2194,10 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     onpointerdown={(e) => {
       if (
         e.button === 0 &&
-        selectedOpIndex !== null &&
+        selection.length &&
         (!canvasEl || (e.target instanceof Node && !canvasEl.contains(e.target)))
       ) {
-        selectedOpIndex = null;
+        selection = [];
         shapeAction = null;
         shapeHoverCursor = "crosshair";
       }
