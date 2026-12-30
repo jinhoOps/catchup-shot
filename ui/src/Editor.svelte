@@ -78,7 +78,14 @@ import {
     toggleSelection,
     type ShapeHandle,
   } from "./lib/editor/selection";
-  import { findStampAt, nextStampNumber } from "./lib/editor/stamp";
+  import {
+    findStampAt,
+    nextStampNumber,
+    stampFontSize,
+    stampInk,
+    stampRing,
+    type StampOp,
+  } from "./lib/editor/stamp";
   import { ko } from "./lib/i18n/ko";
   import { showError, showToast } from "./lib/toast.svelte";
 import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./lib/types";
@@ -358,9 +365,29 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   const highlighterWidth = $derived(STROKE_WIDTHS[thicknessIndex].highlighter);
   const highlighterNib = $derived(getHighlighterNib(highlighterWidth));
   const highlighterCursorPath = $derived(getHighlighterCursorPath(highlighterWidth));
-  const showHighlighterCursor = $derived(
-    tool === "highlighter" && !ocrMode && !menu && !!bitmap && hoverPt !== null,
+  /** 커서 대신 실제로 그려질 모양과 크기를 보여 주는 도구. */
+  const previewTool = $derived(
+    tool === "highlighter" || tool === "stamp" || (tool === "mosaic" && mosaicMode === "brush") ? tool : null,
   );
+  /** 지우개로 지금 누르면 지워질 주석. 닿은 주석을 통째로 지우므로 미리 표시합니다. */
+  const eraseTarget = $derived.by<EditorOp | null>(() => {
+    if (tool !== "eraser" || !hoverPt || ocrMode || menu) return null;
+    const index = eraserHit(hoverPt);
+    return index === null ? null : (ops[index] ?? null);
+  });
+  /** 지금 커서 자리에 보일 미리보기. 스탬프는 이미 찍은 것 위(이동 커서)에서는 숨깁니다. */
+  const cursorPreview = $derived.by(() => {
+    if (!previewTool || !hoverPt || !bitmap || ocrMode || menu) return null;
+    if (previewTool === "highlighter") {
+      return { kind: previewTool, at: hoverPt, radius: Math.max(highlighterNib.halfExtentX, highlighterNib.halfExtentY) };
+    }
+    if (previewTool === "mosaic") {
+      return { kind: previewTool, at: hoverPt, radius: MOSAIC_SIZES[mosaicIndex].brushWidth / 2 };
+    }
+    if (shapeHoverCursor !== "crosshair") return null;
+    const op = newStamp(hoverPt, bitmap);
+    return { kind: previewTool, at: op.at, radius: op.width / 2, op };
+  });
 
   const headerSizeLabel = $derived(
     bitmap
@@ -697,6 +724,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     const currentSelected = currentMarquee
       ? [...new Set([...selection, ...opsInMarquee(currentOps, currentMarquee)])].flatMap((i) => currentOps[i] ?? [])
       : selectedOps;
+    const currentErase = eraseTarget;
     const isCrop = tool === "crop";
     const currentBand = tool === "cut" ? cutBand : null;
 
@@ -710,7 +738,9 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     if (!ctx) return;
 
     ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
-    renderComposite(ctx, bmp, view, currentOps, currentDraft);
+    // 모자이크는 흐리게 하면 가린 내용이 비치므로 점선만 두릅니다.
+    const faded = currentErase && !("blockSize" in currentErase) ? currentErase : null;
+    renderComposite(ctx, bmp, view, currentOps, currentDraft, faded);
 
     if (quick) drawRegionOverlay(ctx, bmp.width, bmp.height, regionPicked || regionDragging ? currentCropDraft : null, scale);
     if (isCrop) {
@@ -721,6 +751,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       }
       const withHandles = !currentMarquee && currentSelected.length === 1;
       for (const op of currentSelected) drawShapeSelectionOverlay(ctx, view, op, scale, withHandles);
+      if (currentErase) drawShapeSelectionOverlay(ctx, view, currentErase, scale, false);
       if (currentMarquee) drawMarquee(ctx, view, currentMarquee, scale);
       if (currentBand) drawCutOverlay(ctx, view, currentBand, scale);
     }
@@ -970,11 +1001,11 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
           ? cutHoverCursor
         : tool === "select" && shapeHoverCursor === "crosshair"
           ? "default"
+        : cursorPreview
+          ? "none"
         : tool === "select" || selectedOp || tool === "stamp"
           ? shapeHoverCursor
-          : showHighlighterCursor
-            ? "none"
-            : "crosshair",
+          : "crosshair",
   );
 
   function cancelActivePointer() {
@@ -1092,16 +1123,37 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     return findStampAt(ops, pt, 2 / (displayLayout.scale || 1));
   }
 
-  function eraseAt(pt: Point) {
+  /** `pt`에 새로 찍을 스탬프. 가장자리에서는 잘리지 않게 안쪽으로 당깁니다. */
+  function newStamp(pt: Point, bmp: ImageBitmap): StampOp {
+    const width = STROKE_WIDTHS[thicknessIndex].stamp;
+    const op: StampOp = { kind: "stamp", at: pt, n: nextStampNumber(ops), color: penColor, width };
+    const fitted = moveSelectedShape(op, { x: 0, y: 0 }, bmp.width, bmp.height);
+    return fitted.kind === "stamp" ? fitted : op;
+  }
+
+  /** 커서 미리보기 자리를 옮깁니다. 영역 캡처에서 고른 영역 밖은 그릴 수 없으므로 보통 커서로 둡니다. */
+  function updateHover(e: PointerEvent) {
+    if ((!previewTool && tool !== "eraser") || ocrMode || menu || !bitmap) return;
+    const raw = clientToImage(e);
+    const pt = clampPoint(raw);
+    hoverPt = quick && pointerId === null && (raw.x !== pt.x || raw.y !== pt.y) ? null : pt;
+  }
+
+  /** `pt`에서 지우개에 닿는 가장 위 주석의 번호. */
+  function eraserHit(pt: Point): number | null {
     const tol = 10 / (displayLayout.scale || 1);
     for (let i = ops.length - 1; i >= 0; i -= 1) {
       const op = ops[i];
-      if (op && hitTestOp(op, pt, tol)) {
-        ops = [...ops.slice(0, i), ...ops.slice(i + 1)];
-        eraserRemovedAny = true;
-        return;
-      }
+      if (op && hitTestOp(op, pt, tol)) return i;
     }
+    return null;
+  }
+
+  function eraseAt(pt: Point) {
+    const index = eraserHit(pt);
+    if (index === null) return;
+    ops = ops.filter((_, i) => i !== index);
+    eraserRemovedAny = true;
   }
 
   /** 영역을 끌 때의 좌표. 마우스는 마지막 픽셀까지만 가므로, 화면 끝에 닿으면 끝까지 고른 것으로 봅니다. */
@@ -1249,12 +1301,8 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         width: spec.shape,
       };
     } else if (tool === "stamp") {
-      draftOp = moveSelectedShape(
-        { kind: "stamp", at: pt, n: nextStampNumber(ops), color: penColor, width: spec.stamp },
-        { x: 0, y: 0 },
-        bitmap.width,
-        bitmap.height,
-      );
+      draftOp = newStamp(pt, bitmap);
+      shapeHoverCursor = "move";
     } else if (tool === "mosaic") {
       const mosaicSpec = MOSAIC_SIZES[mosaicIndex];
       if (mosaicMode === "brush") {
@@ -1291,9 +1339,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       return;
     }
     const pt = clampPoint(clientToImage(e));
-    if (tool === "highlighter" && !ocrMode && !menu) {
-      hoverPt = pt;
-    }
+    updateHover(e);
     if (pointerId === null) {
       if (tool === "crop") {
         cropHoverCursor = cursorForCrop(hitCropHandle(pt, cropDraft));
@@ -1438,7 +1484,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       return;
     }
 
-    if (tool === "highlighter" && canvasEl) {
+    if ((previewTool || tool === "eraser") && canvasEl) {
       const r = canvasEl.getBoundingClientRect();
       if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) {
         hoverPt = null;
@@ -1993,44 +2039,72 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     {onpointerdown}
     {onpointermove}
     {onpointerup}
-    onpointerenter={(e) => {
-      if (tool === "highlighter" && !ocrMode && !menu && bitmap) {
-        hoverPt = clampPoint(clientToImage(e));
-      }
-    }}
+    onpointerenter={updateHover}
     onpointerleave={() => {
       if (pointerId === null) hoverPt = null;
     }}
     onpointercancel={onpointerup}
   ></canvas>
-  {#if showHighlighterCursor && hoverPt}
-    {@const pad = Math.ceil(Math.max(highlighterNib.halfExtentX, highlighterNib.halfExtentY)) + 4}
+  {#if cursorPreview}
+    {@const pad = Math.ceil(cursorPreview.radius) + 4}
     {@const box = pad * 2}
-    {@const px = (hoverPt.x - viewRect.x) * displayLayout.scale}
-    {@const py = (hoverPt.y - viewRect.y) * displayLayout.scale}
+    {@const px = (cursorPreview.at.x - viewRect.x) * displayLayout.scale}
+    {@const py = (cursorPreview.at.y - viewRect.y) * displayLayout.scale}
     <svg
       aria-hidden="true"
-      data-highlighter-cursor="true"
+      data-cursor-preview={cursorPreview.kind}
       class="pointer-events-none absolute top-0 left-0 z-10 overflow-visible"
       style="width: {box * displayLayout.scale}px; height: {box * displayLayout.scale}px; transform: translate3d({px}px, {py}px, 0) translate(-50%, -50%);"
       viewBox="{-pad} {-pad} {box} {box}"
     >
-      <path
-        d={highlighterCursorPath}
-        fill="none"
-        stroke="rgba(255, 255, 255, 0.85)"
-        stroke-width="2.6"
-        vector-effect="non-scaling-stroke"
-      />
-      <path
-        d={highlighterCursorPath}
-        fill={highlighterColor}
-        fill-opacity="0.24"
-        stroke="#1D1715"
-        stroke-width="1.25"
-        vector-effect="non-scaling-stroke"
-      />
-      <circle cx="0" cy="0" r={1.25 / Math.max(displayLayout.scale, 0.25)} fill="#1D1715" />
+      {#if cursorPreview.op}
+        {@const { color, n, width } = cursorPreview.op}
+        {@const ink = stampInk(color)}
+        {@const ring = stampRing(width)}
+        <!-- 아직 찍지 않은 것이 구분되게 옅게 보입니다. -->
+        <g opacity="0.65">
+          <circle r={width / 2} fill={color} />
+          <circle r={width / 2 - ring / 2} fill="none" stroke={ink} stroke-width={ring} />
+          <text
+            y="0.355em"
+            text-anchor="middle"
+            fill={ink}
+            font-weight="700"
+            font-size={stampFontSize(n, width)}>{n}</text>
+        </g>
+      {:else if cursorPreview.kind === "mosaic"}
+        <circle
+          r={cursorPreview.radius}
+          fill="none"
+          stroke="rgba(255, 255, 255, 0.85)"
+          stroke-width="3"
+          vector-effect="non-scaling-stroke"
+        />
+        <circle
+          r={cursorPreview.radius}
+          fill="none"
+          stroke="#1D1715"
+          stroke-width="1.25"
+          vector-effect="non-scaling-stroke"
+        />
+      {:else}
+        <path
+          d={highlighterCursorPath}
+          fill="none"
+          stroke="rgba(255, 255, 255, 0.85)"
+          stroke-width="2.6"
+          vector-effect="non-scaling-stroke"
+        />
+        <path
+          d={highlighterCursorPath}
+          fill={highlighterColor}
+          fill-opacity="0.24"
+          stroke="#1D1715"
+          stroke-width="1.25"
+          vector-effect="non-scaling-stroke"
+        />
+        <circle cx="0" cy="0" r={1.25 / Math.max(displayLayout.scale, 0.25)} fill="#1D1715" />
+      {/if}
     </svg>
   {/if}
 {/snippet}
