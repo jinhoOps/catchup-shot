@@ -35,12 +35,22 @@ export function stampInk(hex: string): string {
   return luminance > 0.35 ? INK_DARK : INK_LIGHT;
 }
 
+/** 스탬프 테두리 굵기. */
+export function stampRing(width: number): number {
+  return Math.max(1.5, width * 0.06);
+}
+
+/** 자릿수가 늘어도 원 안에 들어가는 숫자 크기. */
+export function stampFontSize(n: number, width: number): number {
+  const digits = String(n).length;
+  return width * (digits === 1 ? 0.62 : digits === 2 ? 0.5 : 0.36);
+}
+
 export function drawStamp(ctx: CanvasRenderingContext2D, op: StampOp) {
   const { at, width, color } = op;
   const ink = stampInk(color);
   const text = String(op.n);
-  const ring = Math.max(1.5, width * 0.06);
-  const fontScale = text.length === 1 ? 0.62 : text.length === 2 ? 0.5 : 0.36;
+  const ring = stampRing(width);
 
   ctx.save();
   ctx.fillStyle = color;
@@ -56,7 +66,7 @@ export function drawStamp(ctx: CanvasRenderingContext2D, op: StampOp) {
   ctx.stroke();
 
   ctx.fillStyle = ink;
-  ctx.font = `700 ${width * fontScale}px ${FONT_FAMILY}`;
+  ctx.font = `700 ${stampFontSize(op.n, width)}px ${FONT_FAMILY}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "alphabetic";
   // 글꼴 기준선이 아니라 실제 숫자 모양의 가운데를 원 중심에 맞춥니다.
