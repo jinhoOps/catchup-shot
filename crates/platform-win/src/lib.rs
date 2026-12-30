@@ -1,4 +1,4 @@
-//! Windows 전용 연동: 파일 드래그 아웃, 클립보드 이미지 넣기([`clipboard`])와 새 이미지 감시
+//! Windows 전용 연동: 파일 드래그 아웃([`drag`])과 끄는 동안 창 감추기([`drag_cover`]), 클립보드 이미지 넣기([`clipboard`])와 새 이미지 감시
 //! ([`clipboard_watch`]), 전역 단축키([`hotkey`]), 탐색기에서 보기·웹 링크 열기·관리자 권한 실행([`shell`]),
 //! 작업 표시줄 테마, 입력 유휴 시간([`idle`]), 화면 찍기([`screen`]), 알림 토스트 위치([`toast`]), 트레이 아이콘 늘 보이기([`tray_promote`]), Windows 시스템 옵션 점검([`system_check`]), 폴더 선택 대화 상자, 로그인 시 자동 실행, 전원 상태 알림, EcoQoS.
 //!
@@ -12,6 +12,7 @@ pub mod clipboard_watch;
 mod com;
 pub mod dialog;
 pub mod drag;
+pub mod drag_cover;
 pub mod ecoqos;
 pub mod hotkey;
 pub mod idle;
