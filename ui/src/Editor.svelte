@@ -369,6 +369,12 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   const previewTool = $derived(
     tool === "highlighter" || tool === "stamp" || (tool === "mosaic" && mosaicMode === "brush") ? tool : null,
   );
+  /** 지우개로 지금 누르면 지워질 주석. 닿은 주석을 통째로 지우므로 미리 표시합니다. */
+  const eraseTarget = $derived.by<EditorOp | null>(() => {
+    if (tool !== "eraser" || !hoverPt || ocrMode || menu) return null;
+    const index = eraserHit(hoverPt);
+    return index === null ? null : (ops[index] ?? null);
+  });
   /** 지금 커서 자리에 보일 미리보기. 스탬프는 이미 찍은 것 위(이동 커서)에서는 숨깁니다. */
   const cursorPreview = $derived.by(() => {
     if (!previewTool || !hoverPt || !bitmap || ocrMode || menu) return null;
@@ -718,6 +724,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     const currentSelected = currentMarquee
       ? [...new Set([...selection, ...opsInMarquee(currentOps, currentMarquee)])].flatMap((i) => currentOps[i] ?? [])
       : selectedOps;
+    const currentErase = eraseTarget;
     const isCrop = tool === "crop";
     const currentBand = tool === "cut" ? cutBand : null;
 
@@ -731,7 +738,9 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     if (!ctx) return;
 
     ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
-    renderComposite(ctx, bmp, view, currentOps, currentDraft);
+    // 모자이크는 흐리게 하면 가린 내용이 비치므로 점선만 두릅니다.
+    const faded = currentErase && !("blockSize" in currentErase) ? currentErase : null;
+    renderComposite(ctx, bmp, view, currentOps, currentDraft, faded);
 
     if (quick) drawRegionOverlay(ctx, bmp.width, bmp.height, regionPicked || regionDragging ? currentCropDraft : null, scale);
     if (isCrop) {
@@ -742,6 +751,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       }
       const withHandles = !currentMarquee && currentSelected.length === 1;
       for (const op of currentSelected) drawShapeSelectionOverlay(ctx, view, op, scale, withHandles);
+      if (currentErase) drawShapeSelectionOverlay(ctx, view, currentErase, scale, false);
       if (currentMarquee) drawMarquee(ctx, view, currentMarquee, scale);
       if (currentBand) drawCutOverlay(ctx, view, currentBand, scale);
     }
@@ -1123,22 +1133,27 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
   /** 커서 미리보기 자리를 옮깁니다. 영역 캡처에서 고른 영역 밖은 그릴 수 없으므로 보통 커서로 둡니다. */
   function updateHover(e: PointerEvent) {
-    if (!previewTool || ocrMode || menu || !bitmap) return;
+    if ((!previewTool && tool !== "eraser") || ocrMode || menu || !bitmap) return;
     const raw = clientToImage(e);
     const pt = clampPoint(raw);
     hoverPt = quick && pointerId === null && (raw.x !== pt.x || raw.y !== pt.y) ? null : pt;
   }
 
-  function eraseAt(pt: Point) {
+  /** `pt`에서 지우개에 닿는 가장 위 주석의 번호. */
+  function eraserHit(pt: Point): number | null {
     const tol = 10 / (displayLayout.scale || 1);
     for (let i = ops.length - 1; i >= 0; i -= 1) {
       const op = ops[i];
-      if (op && hitTestOp(op, pt, tol)) {
-        ops = [...ops.slice(0, i), ...ops.slice(i + 1)];
-        eraserRemovedAny = true;
-        return;
-      }
+      if (op && hitTestOp(op, pt, tol)) return i;
     }
+    return null;
+  }
+
+  function eraseAt(pt: Point) {
+    const index = eraserHit(pt);
+    if (index === null) return;
+    ops = ops.filter((_, i) => i !== index);
+    eraserRemovedAny = true;
   }
 
   /** 영역을 끌 때의 좌표. 마우스는 마지막 픽셀까지만 가므로, 화면 끝에 닿으면 끝까지 고른 것으로 봅니다. */
@@ -1469,7 +1484,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       return;
     }
 
-    if (previewTool && canvasEl) {
+    if ((previewTool || tool === "eraser") && canvasEl) {
       const r = canvasEl.getBoundingClientRect();
       if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) {
         hoverPt = null;

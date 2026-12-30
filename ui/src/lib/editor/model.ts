@@ -126,13 +126,18 @@ export function constrainSquareEnd(from: Point, to: Point): Point {
   };
 }
 
-/** 크롭 영역(`crop`) 기준으로 원본 비트맵과 모든 주석을 캔버스에 그립니다. */
+/** 흐리게 그릴 때 남기는 진하기. */
+const FADED_ALPHA = 0.35;
+let backdropCanvas: HTMLCanvasElement | null = null;
+
+/** 크롭 영역(`crop`) 기준으로 원본 비트맵과 모든 주석을 캔버스에 그립니다. `faded`는 흐리게 그릴 주석입니다. */
 export function renderComposite(
   ctx: CanvasRenderingContext2D,
   bitmap: ImageBitmap,
   crop: Rect,
   ops: readonly EditorOp[],
   draftOp: EditorOp | null = null,
+  faded: EditorOp | null = null,
 ) {
   ctx.save();
   ctx.clearRect(0, 0, crop.w, crop.h);
@@ -140,11 +145,27 @@ export function renderComposite(
   ctx.drawImage(bitmap, 0, 0);
 
   for (const op of ops) {
-    drawOp(ctx, bitmap, op);
+    if (op === faded) drawFaded(ctx, () => drawOp(ctx, bitmap, op));
+    else drawOp(ctx, bitmap, op);
   }
   if (draftOp) {
     drawOp(ctx, bitmap, draftOp);
   }
+  ctx.restore();
+}
+
+/** 그리기 전 화면을 위에 옅게 덮어, 겹쳐 칠하거나 곱하기로 섞는 주석도 고르게 흐려지게 합니다. */
+function drawFaded(ctx: CanvasRenderingContext2D, draw: () => void) {
+  const { width, height } = ctx.canvas;
+  backdropCanvas ??= document.createElement("canvas");
+  backdropCanvas.width = width;
+  backdropCanvas.height = height;
+  backdropCanvas.getContext("2d")?.drawImage(ctx.canvas, 0, 0);
+  draw();
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1 - FADED_ALPHA;
+  ctx.drawImage(backdropCanvas, 0, 0);
   ctx.restore();
 }
 
