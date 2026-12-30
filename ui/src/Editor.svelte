@@ -254,12 +254,14 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
   let regionDragging = $state(false);
   let quickBarSize = $state({ w: 0, h: 0 });
   let draftOp = $state<EditorOp | null>(null);
-  /** 고른 주석의 `ops` 번호. 여러 개는 객체 선택 도구로만 고릅니다. */
+  /** 고른 주석의 `ops` 번호. 그리는 도구를 켠 동안에는 하나만 고릅니다. */
   let selection = $state<number[]>([]);
-  /** 객체 선택 도구로 끌고 있는 영역. 클릭과 구분될 만큼 끌었을 때부터 있습니다. */
+  /** 주석을 고르려고 끌고 있는 영역. 클릭과 구분될 만큼 끌었을 때부터 있습니다. */
   let marquee = $state<Rect | null>(null);
   let hoverPt = $state<Point | null>(null);
 
+  /** 이미 있는 주석을 고르는 중인지. 편집 창에서는 도구를 고르지 않아도 객체 선택 도구와 똑같이 움직입니다. */
+  const selecting = $derived(tool === "select" || (tool === null && !quick && !ocrMode));
   const selectedOps = $derived(selection.flatMap((i) => ops[i] ?? []));
   /** 하나만 골랐을 때의 번호와 주석. 크기 조절 핸들은 이때만 있습니다. */
   const selectedOpIndex = $derived(selection.length === 1 ? (selection[0] ?? null) : null);
@@ -267,11 +269,11 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     selectedOpIndex === null ? null : (ops[selectedOpIndex] ?? null),
   );
   /**
-   * 옵션 줄에 보일 색·굵기의 기준 도구. 객체 선택 도구에서는 고른 주석을 그린 도구를 따릅니다.
+   * 옵션 줄에 보일 색·굵기의 기준 도구. 객체 선택 도구이거나 도구가 없으면 고른 주석을 그린 도구를 따릅니다.
    * 여러 개를 골랐으면 같은 색상표를 쓰는 것끼리만 옵션을 보이고, 섞여 있으면 없습니다.
    */
   const optionTool = $derived.by<Tool | null>(() => {
-    if (tool !== "select") return tool;
+    if (tool !== null && tool !== "select") return tool;
     const tools = new Set(selectedOps.map((op) => (op.kind === "mosaic-stroke" ? "mosaic" : op.kind)));
     const [first] = tools;
     if (!first) return null;
@@ -374,6 +376,12 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     if (tool !== "eraser" || !hoverPt || ocrMode || menu) return null;
     const index = eraserHit(hoverPt);
     return index === null ? null : (ops[index] ?? null);
+  });
+  /** 영역 캡처에서 도구 없이 지금 누르면 골라질 주석. 영역을 옮기는 것과 구분되게 미리 표시합니다. */
+  const grabTarget = $derived.by<EditorOp | null>(() => {
+    if (!quick || tool !== null || !hoverPt || menu) return null;
+    const hit = regionObjectAt(hoverPt);
+    return hit && !selection.includes(hit.index) ? (ops[hit.index] ?? null) : null;
   });
   /** 지금 커서 자리에 보일 미리보기. 스탬프는 이미 찍은 것 위(이동 커서)에서는 숨깁니다. */
   const cursorPreview = $derived.by(() => {
@@ -725,6 +733,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       ? [...new Set([...selection, ...opsInMarquee(currentOps, currentMarquee)])].flatMap((i) => currentOps[i] ?? [])
       : selectedOps;
     const currentErase = eraseTarget;
+    const currentGrab = grabTarget;
     const isCrop = tool === "crop";
     const currentBand = tool === "cut" ? cutBand : null;
 
@@ -752,6 +761,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       const withHandles = !currentMarquee && currentSelected.length === 1;
       for (const op of currentSelected) drawShapeSelectionOverlay(ctx, view, op, scale, withHandles);
       if (currentErase) drawShapeSelectionOverlay(ctx, view, currentErase, scale, false);
+      if (currentGrab) drawShapeSelectionOverlay(ctx, view, currentGrab, scale, false);
       if (currentMarquee) drawMarquee(ctx, view, currentMarquee, scale);
       if (currentBand) drawCutOverlay(ctx, view, currentBand, scale);
     }
@@ -984,26 +994,28 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     start: Point;
     changed: boolean;
   } | null = null;
-  /** 객체 선택 도구의 영역 끌기. `add`면 이미 고른 것에 더하고, 끌지 않고 놓으면 `picked`를 넣거나 뺍니다. */
+  /** 주석을 고르려고 빈 곳에서 끄는 동작. `add`면 이미 고른 것에 더하고, 끌지 않고 놓으면 `picked`를 넣거나 뺍니다. */
   let marqueeAction: { start: Point; add: boolean; picked: number | null } | null = null;
   let cutAction: CutAction | null = null;
   let cropHoverCursor = $state("crosshair");
   let cutHoverCursor = $state("crosshair");
   let shapeHoverCursor = $state("crosshair");
   const canvasCursor = $derived(
-    tool === null
-      ? quick
-        ? cropHoverCursor
-        : "default"
+    selecting
+      ? shapeHoverCursor === "crosshair"
+        ? "default"
+        : shapeHoverCursor
+      : tool === null
+        ? quick
+          ? cropHoverCursor
+          : "default"
       : tool === "crop"
         ? cropHoverCursor
         : tool === "cut"
           ? cutHoverCursor
-        : tool === "select" && shapeHoverCursor === "crosshair"
-          ? "default"
         : cursorPreview
           ? "none"
-        : tool === "select" || selectedOp || tool === "stamp"
+        : selectedOp || tool === "stamp"
           ? shapeHoverCursor
           : "crosshair",
   );
@@ -1043,8 +1055,8 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
   function clampPoint(p: Point): Point {
     if (!bitmap) return p;
-    // 영역 캡처에서 그릴 때는 고른 영역 밖으로 나가지 않습니다(밖은 결과에 담기지 않음).
-    const area = quick && tool !== null ? crop : { x: 0, y: 0, w: bitmap.width, h: bitmap.height };
+    // 영역 캡처에서 그리거나 주석을 옮길 때는 고른 영역 밖으로 나가지 않습니다(밖은 결과에 담기지 않음).
+    const area = quick && (tool !== null || shapeAction) ? crop : { x: 0, y: 0, w: bitmap.width, h: bitmap.height };
     return {
       x: Math.max(area.x, Math.min(area.x + area.w, p.x)),
       y: Math.max(area.y, Math.min(area.y + area.h, p.y)),
@@ -1170,6 +1182,15 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     return regionPicked ? hitCropHandle(pt, crop) : "new";
   }
 
+  /**
+   * 영역 캡처에서 도구 없이 `pt`를 누르면 골라질 주석. 영역 조절이 우선이라 영역 가장자리와 바깥에서는 고르지 않고,
+   * 큰 사각형을 그려도 영역을 옮길 수 있게 사각형은 테두리만 봅니다.
+   */
+  function regionObjectAt(pt: Point): { index: number; handle: ShapeHandle } | null {
+    if (regionHandleAt(pt) !== "move") return null;
+    return pickObject(ops, selectedOpIndex, pt, displayLayout.scale, false);
+  }
+
   function startRegion(e: PointerEvent, pt: Point) {
     const kind = regionHandleAt(pt);
     pointerId = e.pointerId;
@@ -1203,15 +1224,26 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
   function onpointerdown(e: PointerEvent) {
     if (e.button !== 0 || !bitmap || !canvasEl) return;
-    if (tool === null) {
-      if (!quick || pointerId !== null) return;
-      e.preventDefault();
-      startRegion(e, regionPoint(e));
-      return;
-    }
+    if (tool === null && !selecting && (!quick || pointerId !== null)) return;
     e.preventDefault();
     const raw = clientToImage(e);
     const pt = clampPoint(raw);
+    const add = e.shiftKey || e.ctrlKey;
+
+    const onRegion = quick && tool === null ? regionObjectAt(pt) : null;
+    if (quick && tool === null) {
+      hoverPt = null;
+      if (!onRegion) {
+        if (!add) selection = [];
+        startRegion(e, regionPoint(e));
+        return;
+      }
+      if (add && onRegion.handle === "move") {
+        selection = toggleSelection(selection, onRegion.index);
+        return;
+      }
+      if (!selection.includes(onRegion.index)) selection = [onRegion.index];
+    }
     if (quick && (raw.x !== pt.x || raw.y !== pt.y)) return;
 
     // 스탬프 도구를 쓰는 동안에는 이미 찍은 스탬프를 언제든 다시 골라 옮기고, 빈 곳을 누르면 바로 다음 번호를 찍습니다.
@@ -1219,9 +1251,8 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
       const stamp = stampAt(pt);
       selection = stamp === null ? [] : [stamp];
     }
-    const picked = tool === "select" ? pickObject(ops, selectedOpIndex, pt, displayLayout.scale) : null;
-    if (tool === "select") {
-      const add = e.shiftKey || e.ctrlKey;
+    const picked = selecting ? pickObject(ops, selectedOpIndex, pt, displayLayout.scale) : onRegion;
+    if (selecting) {
       if (!picked || (add && picked.handle === "move")) {
         if (!add) selection = [];
         pointerId = e.pointerId;
@@ -1324,10 +1355,14 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
 
   function onpointermove(e: PointerEvent) {
     if (!bitmap) return;
-    if (tool === null) {
+    if (tool === null && !selecting && !shapeAction) {
       if (!quick) return;
       const at = regionPoint(e);
-      if (pointerId === null) cropHoverCursor = cursorForCrop(regionHandleAt(at));
+      if (pointerId === null) {
+        const hit = regionObjectAt(at);
+        hoverPt = at;
+        cropHoverCursor = hit ? cursorForShapeHandle(hit.handle) : cursorForCrop(regionHandleAt(at));
+      }
       if (pointerId !== e.pointerId || !cropAction) return;
       // 제자리 클릭이 고른 영역을 지우지 않게, 조금이라도 끌었을 때부터 바꿉니다.
       if (!regionDragging) {
@@ -1345,7 +1380,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
         cropHoverCursor = cursorForCrop(hitCropHandle(pt, cropDraft));
       } else if (tool === "cut") {
         cutHoverCursor = cursorForCut(hitCutBand(pt));
-      } else if (tool === "select") {
+      } else if (selecting) {
         const picked = pickObject(ops, selectedOpIndex, pt, displayLayout.scale);
         shapeHoverCursor = cursorForShapeHandle(picked?.handle ?? null);
       } else if (tool === "stamp") {
@@ -1473,7 +1508,7 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     pointerId = null;
     startPt = null;
     lastPt = null;
-    if (quick && tool === null) {
+    if (quick && tool === null && !shapeAction) {
       finishRegion();
       return;
     }
@@ -2252,14 +2287,12 @@ import { EVENTS, type EditorOpenPayload, type OcrLine, type ShotDto } from "./li
     </div>
   </header>
 
-  <!-- 도구 옵션 줄 (도구가 선택된 편집 모드에서만 표시). 지우개는 옵션이 없지만, 줄을 숨기면 이미지가 움직여 빈 채로 둡니다. -->
-  {#if tool !== null || ocrMode}
-    <div
-      class="flex h-[38px] shrink-0 items-center justify-center gap-[12px] border-b border-divider/65 bg-surface/35 px-[16px] text-[12px] backdrop-blur-sm"
-    >
-      {@render toolOptions()}
-    </div>
-  {/if}
+  <!-- 도구 옵션 줄. 줄이 생겼다 없어지면 이미지가 움직여 누르던 주석이 튀므로, 옵션이 없어도 자리를 늘 둡니다. -->
+  <div
+    class="flex h-[38px] shrink-0 items-center justify-center gap-[12px] border-b border-divider/65 bg-surface/35 px-[16px] text-[12px] backdrop-blur-sm"
+  >
+    {@render toolOptions()}
+  </div>
 
   <!-- 캔버스 작업 영역 -->
   <main

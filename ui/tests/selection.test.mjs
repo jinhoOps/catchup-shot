@@ -85,6 +85,15 @@ test("pickObject prefers drawn objects, then the smallest enclosing rect", () =>
   assert.equal(pickObject(ops, null, { x: 300, y: 300 }, 1), null);
 });
 
+test("pickObject can treat the inside of a rect as empty", () => {
+  const ops = [box(0, 0, 200, 200), pen];
+  assert.equal(pickObject(ops, null, { x: 150, y: 150 }, 1, false), null);
+  assert.equal(pickObject(ops, 0, { x: 150, y: 150 }, 1, false), null);
+  assert.deepEqual(pickObject(ops, null, { x: 0, y: 150 }, 1, false), { index: 0, handle: "move" });
+  assert.deepEqual(pickObject(ops, 0, { x: 200, y: 200 }, 1, false), { index: 0, handle: "se" });
+  assert.deepEqual(pickObject(ops, null, { x: 60, y: 51 }, 1, false), { index: 1, handle: "move" });
+});
+
 test("pickObject keeps the selected object's resize handle on top", () => {
   const ops = [box(50, 50, 100, 100), pen];
   assert.deepEqual(pickObject(ops, null, { x: 50, y: 50 }, 1), { index: 1, handle: "move" });
